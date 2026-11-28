@@ -151,14 +151,27 @@ public:
     // unknown when no controller is set or it has not answered.
     RadioReport radio_channel();
 
-    // The automatic modes until stage 5 (greybeard-ale #18): routing, machine
-    // answers, auto-QSL and the BBS's ACKs work for MARS only and keep the
-    // refusals they had (ask 37, ask 40). Why an automatic send to `call`
-    // would go to the amateur world ("" when it would not): one of this
-    // station's own amateur addresses, heard on the amateur channels
-    // (station_view.h amateur_calls), or marked amateur in the book. Operator
-    // sends never ask this: the route function decides them.
-    std::string world_refusal(const std::string& call) const;
+    // The services worked now (docs/api.md, "The services worked"): the
+    // settings row `services`, each a table marked worked. Until set: every
+    // table marked worked.
+    void set_services_on(const std::vector<std::string>& on);
+    bool service_on(const std::string& name) const;
+    std::vector<std::string> services_on() const;
+
+    // A station's service: its book entry's, else the service whose identity
+    // file or word log names its call (station_view.h service_calls). "" when
+    // neither knows it. *why says how it is known.
+    std::string call_service(const std::string& call, std::string* why = nullptr) const;
+    // The automatic modes are the tables' (docs/api.md, "Automatic modes come
+    // from the table"). Why an automatic send of `service` in `mode`
+    // (routing, machine, auto_qsl, or "ack" for the core's ACKs and answers)
+    // to `call` may not go ("" when it may): the service has no table, is
+    // off, or does not allow the mode, or the station is of a service that
+    // does not. Operator sends never ask this: the route function decides them.
+    std::string auto_refusal(const std::string& call, const std::string& service, const std::string& mode) const;
+    // The station alone: why `call`'s own service allows no `mode` ("" when it
+    // does, or the station's service is not known).
+    std::string station_refusal(const std::string& call, const std::string& mode) const;
 
     // Next value of a named counter, 1..wrap (see Store::next_counter).
     int64_t next_counter(const std::string& key, int64_t wrap);
@@ -191,7 +204,8 @@ public:
     // (ALL) never waits: it goes out for whoever is listening.
     bool waits_for_link(const std::string& station) const;
     // The station book (ops.h): nets hear stations through it. Set before start().
-    void set_ops(std::shared_ptr<Ops> ops) { ops_ = std::move(ops); }
+    // The book and plan refuse a service with no table (valid means "has a table").
+    void set_ops(std::shared_ptr<Ops> ops);
     Ops* ops() const { return ops_.get(); }
     // The station's codress keys (keys.h). Set before start(); none: codress
     // is neither sent nor read.
@@ -406,6 +420,9 @@ private:
     std::shared_ptr<TunerKeying> tuner_ = std::make_shared<TunerKeying>(nullptr);
     std::shared_ptr<Ops> ops_;
     std::shared_ptr<const Services> services_;
+    mutable std::mutex on_mu_;
+    bool on_set_ = false;
+    std::set<std::string> on_;
     // The service the bytes being read now were heard in: what store_in and
     // the answers they make take (caller holds mu_).
     std::string rx_service_;

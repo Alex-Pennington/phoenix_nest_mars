@@ -20,7 +20,7 @@ namespace {
 // The column kinds of docs/services.md, "The columns".
 // There is no sideband column: all digital traffic is USB, and a table that
 // still carries radio.default_sideband is refused as an unknown key.
-enum class K { Bool, Num, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId };
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId };
 
 struct Col {
     const char* key;
@@ -49,7 +49,9 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"encryption", K::Bool},
           {"key_source", K::StrOrNull},
           {"acks", K::Str},
-          {"automatic_modes", K::StrList}}},
+          {"automatic_modes", K::StrList},
+          {"reference_old_s", K::PosInt},
+          {"names_private", K::Bool}}},
         {"receive",
          {{"scan_plan", K::StrOrNull},
           {"schedule_source", K::StrOrNull},
@@ -103,6 +105,7 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     switch (kind) {
     case K::Bool: ok = v.type == JsonValue::Type::Bool; break;
     case K::Num: ok = v.type == JsonValue::Type::Number; break;
+    case K::PosInt: ok = v.type == JsonValue::Type::Number && v.n == std::floor(v.n) && v.n > 0; break;
     case K::Str: ok = v.type == JsonValue::Type::String; break;
     case K::StrOrNull: ok = v.type == JsonValue::Type::String || v.type == JsonValue::Type::Null; break;
     case K::StrList: ok = is_str_list(v); break;
@@ -153,6 +156,10 @@ bool Service::offers(const std::string& format) const {
     return std::find(formats.begin(), formats.end(), format) != formats.end();
 }
 
+bool Service::allows(const std::string& mode) const {
+    return std::find(automatic_modes.begin(), automatic_modes.end(), mode) != automatic_modes.end();
+}
+
 std::string no_table(const std::string& name) {
     if (name.empty()) return "no service named";
     return "no table for service `" + (valid_service_name(name) ? name : std::string("(not a service name)")) + "`";
@@ -197,6 +204,9 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
 
     const JsonValue& keying = *v.get("keying");
     const JsonValue& msgs = *v.get("messages");
+    const JsonValue& radio = *v.get("radio");
+    const JsonValue& recv = *v.get("receive");
+    const JsonValue& data = *v.get("data");
     Service s;
     s.name = stem;
     s.display_name = v.get("display_name")->s;
@@ -206,6 +216,20 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.encryption = msgs.get("encryption")->b;
     s.automatic_modes = strs(*msgs.get("automatic_modes"));
     s.station_id = keying.get("station_id")->type != JsonValue::Type::Null;
+    if (s.station_id) {
+        const JsonValue& id = *keying.get("station_id");
+        s.id_interval_s = id.get("interval_s")->n;
+        s.id_margin_s = id.get("margin_s")->n;
+        s.id_form = id.get("form")->s;
+        s.id_wpm = id.get("wpm")->n;
+    }
+    s.acks = msgs.get("acks")->s;
+    s.reference_old_s = static_cast<long long>(msgs.get("reference_old_s")->n);
+    s.names_private = msgs.get("names_private")->b;
+    s.waveforms = strs(*radio.get("waveforms"));
+    s.trim = str_or_empty(recv.get("trim"));
+    s.park_channel = str_or_empty(recv.get("park_channel"));
+    s.word_log = data.get("word_log")->s;
     s.identity_file = str_or_empty(keying.get("identity_file"));
     s.call_pattern = str_or_empty(keying.get("call_pattern"));
     s.listen_only_without_call = keying.get("listen_only_without_call")->b;

@@ -307,7 +307,7 @@ int main() {
     // real call, RI, name or frequency. Read straight through the importer.
     auto imp = [&](const std::string& bytes) {
         std::string err;
-        auto res = marsio::import_file(*ops, bytes, "auto", "shape test", &err);
+        auto res = marsio::import_file(*ops, bytes, "auto", "shape test", &err, "mars");
         return res.empty() ? marsio::SheetResult{} : res[0];
     };
     const std::string ab_head =

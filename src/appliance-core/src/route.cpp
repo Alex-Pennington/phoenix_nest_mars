@@ -65,6 +65,11 @@ Route route(const Services* services, Ops* ops, const RouteAsk& ask) {
         r.no_table = valid_service_name(svc);  // a name with no table yet; "(none)" is no name
         return r;
     }
+    if (ask.on ? !ask.on->count(svc) : !services->find(svc)->worked) {
+        Route r = refused("refused: the " + svc + " service is off on this station");
+        r.no_table = true;  // it waits, and goes when the service is turned on
+        return r;
+    }
 
     if (!dest.empty() && dest != svc)
         return refused("refused: crossing: " + an(svc) + " message to " + an(dest) + " station (" +

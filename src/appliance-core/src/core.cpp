@@ -201,8 +201,104 @@ Route Core::route_for(const std::string& service, const std::string& to, const s
     a.to = to;
     a.channel = channel;
     a.route_service = route_service;
+    std::set<std::string> on;
+    {
+        std::lock_guard<std::mutex> g(on_mu_);
+        if (on_set_) {
+            on = on_;
+            a.on = &on;
+        }
+    }
     std::shared_ptr<const Services> s = std::atomic_load(&services_);
     return route(s.get(), ops_.get(), a);
+}
+
+void Core::set_ops(std::shared_ptr<Ops> ops) {
+    ops_ = std::move(ops);
+    if (ops_)
+        ops_->set_service_check([this](const std::string& name) {
+            std::shared_ptr<const Services> s = std::atomic_load(&services_);
+            return s && s->valid(name);
+        });
+}
+
+void Core::set_services_on(const std::vector<std::string>& on) {
+    std::lock_guard<std::mutex> g(on_mu_);
+    on_ = std::set<std::string>(on.begin(), on.end());
+    on_set_ = true;
+}
+
+bool Core::service_on(const std::string& name) const {
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    const Service* sv = s ? s->find(name) : nullptr;
+    if (!sv || !sv->worked) return false;
+    std::lock_guard<std::mutex> g(on_mu_);
+    return !on_set_ || on_.count(name) > 0;
+}
+
+std::vector<std::string> Core::services_on() const {
+    std::vector<std::string> out;
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    if (s)
+        for (const Service* x : s->all())
+            if (service_on(x->name)) out.push_back(x->name);
+    return out;
+}
+
+std::string Core::call_service(const std::string& call, std::string* why) const {
+    std::string c;
+    for (char ch : call)
+        if (ch != '@' && !std::isspace(static_cast<unsigned char>(ch)))
+            c += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (c.empty() || is_broadcast(c)) return "";
+    if (ops_)
+        if (auto e = ops_->book_find(c); e && !e->world.empty()) {
+            if (why) *why = "the station book has " + e->name + " in the " + e->world + " service";
+            return e->world;
+        }
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    auto known = sv::service_calls(s.get());
+    if (auto it = known.find(c); it != known.end()) {
+        if (why) *why = it->second.why;
+        return it->second.service;
+    }
+    return "";
+}
+
+namespace {
+// Whether a service's table allows an automatic mode; "ack" is the core's own
+// ACKs and answers: its `acks`, or (until stage 5 sets `acks`) machine answers.
+bool table_allows(const Service& sv, const std::string& mode) {
+    if (mode == "ack") return sv.acks_traffic() || sv.allows("machine");
+    return sv.allows(mode);
+}
+std::string mode_words(const std::string& mode) {
+    return mode == "ack" ? std::string("automatic ACKs or answers") : "the automatic mode " + mode;
+}
+}  // namespace
+
+std::string Core::station_refusal(const std::string& call, const std::string& mode) const {
+    std::string why;
+    const std::string svc = call_service(call, &why);
+    if (svc.empty()) return "";
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    const Service* sv = s ? s->find(svc) : nullptr;
+    if (sv && table_allows(*sv, mode)) return "";
+    return call + " is a station of the " + svc + " service (" + why + "), whose table allows no " + mode_words(mode);
+}
+
+std::string Core::auto_refusal(const std::string& call, const std::string& service, const std::string& mode) const {
+    if (service.empty()) return "it has no service (the message it answers has none, or its station is not in the book)";
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    const Service* sv = s ? s->find(service) : nullptr;
+    if (!sv) return no_table(service);
+    if (!service_on(service)) return "the " + service + " service is off on this station";
+    if (!table_allows(*sv, mode)) return "the " + service + " service's table allows no " + mode_words(mode);
+    std::string why;
+    const std::string theirs = call_service(call, &why);
+    if (!theirs.empty() && theirs != service)
+        return call + " is a station of the " + theirs + " service (" + why + "), not of the " + service + " service";
+    return station_refusal(call, mode);
 }
 
 RadioReport Core::radio_channel() {
@@ -220,25 +316,6 @@ std::string Core::heard_service(const std::string& source) {
     const int64_t hz = dial_tag_hz(source);
     if (!hz || !ops_) return "";
     return ops_->channels().service_for(hz);
-}
-
-std::string Core::world_refusal(const std::string& call) const {
-    std::string c;
-    for (char ch : call)
-        if (ch != '@' && !std::isspace(static_cast<unsigned char>(ch)))
-            c += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    if (c.empty() || is_broadcast(c)) return "";
-    auto refuse = [&](const std::string& why) {
-        return c + " is an amateur station (" + why +
-               "); the MARS message center never sends to the amateur world";
-    };
-    auto am = sv::amateur_calls();
-    if (auto it = am.find(c); it != am.end()) return refuse(it->second);
-    if (ops_) {
-        if (auto e = ops_->book_find(c); e && e->world == "amateur")
-            return refuse("the station book has " + e->name + " in the amateur world");
-    }
-    return "";
 }
 
 std::string Core::submit_codress(const std::string& to, char prec, const std::string& codress,
@@ -626,14 +703,9 @@ void Core::tick() {
 
     if (!acks_.empty()) {
         Answer a = acks_.front();
-        // The airtime point: nothing goes to the amateur world (ask 37). An
-        // ACK is an automatic send: MARS only until stage 5, so one answering
-        // a message of another service, or of none, never goes.
-        std::string why = world_refusal(a.f.dst);
-        if (why.empty() && !a.orderwire && a.world != "mars")
-            why = "it answers " + (a.world.empty() ? std::string("a message with no service")
-                                                   : "a message of the " + a.world + " service") +
-                  ": until stage 5 the core ACKs MARS traffic only";
+        // The airtime point: an ACK is an automatic send, so the table of the
+        // message it answers must allow it, and so must the station's own.
+        std::string why = a.orderwire ? station_refusal(a.f.dst, "ack") : auto_refusal(a.f.dst, a.world, "ack");
         if (!why.empty()) {
             acks_.pop_front();
             log(a.orderwire ? "" : a.f.id, "not sent to " + a.f.dst + ": " + why);
@@ -686,7 +758,7 @@ void Core::tick() {
         if (rt.no_table) {
             // Its service has no table (an upgrade before the tables are
             // installed): it waits queued, with the reason, and is never failed for it.
-            const std::string wait = "waits: " + no_table(next->world);
+            const std::string wait = "waits: " + rt.refusal.substr(rt.refusal.rfind("refused: ", 0) == 0 ? 9 : 0);
             store_.schedule_retry(next->id, now_utc() + 5, wait);
             if (told_no_table_.insert(next->id).second) log(next->id, wait + "; it goes once the table is there");
             return;
@@ -819,6 +891,14 @@ void Core::handle_tx_done(bool ok, const std::string& err) {
 void Core::set_gale_key(std::shared_ptr<GaleKey> g) {
     gk_ = std::move(g);
     if (!gk_) return;
+    gk_->set_standing_check([this](const std::string& mode, const std::string& service) -> std::string {
+        std::shared_ptr<const Services> s = std::atomic_load(&services_);
+        const Service* sv = s ? s->find(service) : nullptr;
+        if (!sv) return no_table(service);
+        if (!sv->allows(mode)) return "its table allows no automatic mode " + mode;
+        if (!service_on(service)) return "the " + service + " service is off on this station";
+        return "";
+    });
     gk_->set_log([this](const std::string& id, const std::string& text) {
         std::lock_guard<std::mutex> lk(mu_);
         log(id, text);
@@ -847,12 +927,9 @@ bool Core::key_checks(const Store::KeyRow& r, std::string* error, const std::str
         return fail(r.burst + " has no channel (none picked, and the controller reported none when it was "
                               "written): never handed down; requeue it once one is set");
     if (!r.mode.empty()) {
-        // An automatic send: MARS only until stage 5, as before (ask 40).
-        if (r.world != "mars")
-            return fail(r.burst + " is an item of the " + (r.world.empty() ? std::string("(no)") : r.world) +
-                        " service: until stage 5 the core keys automatic sends in MARS only");
-        if (std::string why = world_refusal(r.dst); !why.empty())
-            return fail("not keyed to " + r.dst + ": " + why + " (ask 40)");
+        // An automatic send: its service's table must allow the mode.
+        if (std::string why = auto_refusal(r.dst, r.world, r.mode); !why.empty())
+            return fail("not keyed to " + r.dst + ": " + why);
     }
     // The route function: the burst's, the message's, the destination's and
     // the channel's services are one.
@@ -937,17 +1014,11 @@ void Core::key_answers(bool machine_on) {
             ++it;
             continue;
         }
-        std::string why;
-        if (a.world.empty())
-            why = "it has no service (the message it answers has none, or its station is not in the book)";
-        else if (a.world != "mars")
-            why = "it is of the " + a.world + " service: until stage 5 the core keys automatic sends in MARS only";
-        else if (std::string w = world_refusal(a.dst); !w.empty())
-            why = w + " (ask 40)";
-        else if (a.channel.empty() && !sis_link())
+        std::string why = auto_refusal(a.dst, a.world, "machine");
+        if (why.empty() && a.channel.empty() && !sis_link())
             why = "the controller reported no channel when it was written: never handed down";
-        else if (Route rt = route_for(a.world, a.dst, a.channel); !rt.ok)
-            why = rt.refusal;
+        if (why.empty())
+            if (Route rt = route_for(a.world, a.dst, a.channel); !rt.ok) why = rt.refusal;
         if (!why.empty()) {
             // Never to be keyed: said once, and not held any longer.
             log(a.about, a.what + " (" + burst + ") not handed to the controller: " + why);
@@ -965,7 +1036,8 @@ void Core::key_answers(bool machine_on) {
                 auto x = answer_bursts_.find(it.burst);
                 if (x == answer_bursts_.end()) return false;
                 x->second.queued = false;
-                if (emcon_ || x->second.asked || !world_refusal(x->second.dst).empty()) return false;
+                if (emcon_ || x->second.asked || !auto_refusal(x->second.dst, x->second.world, "machine").empty())
+                    return false;
                 // The route function again, as it goes.
                 if (!route_for(x->second.world, x->second.dst, x->second.channel).ok) return false;
                 x->second.asked = true;
@@ -1446,21 +1518,24 @@ void Core::heard(const std::string& who) {
     std::string src = who;
     if (src.size() > 3 && src.compare(src.size() - 3, 3, "-CM") == 0) src.resize(src.size() - 3);
     if (src.empty() || src == cfg_.station || is_broadcast(src)) return;
-    // Audit C: a station of the amateur world is never checked into a MARS
-    // net, and a net takes only stations heard on its own channel (the one
-    // the radio was last set to through the tuner calls).
-    if (ops_ && world_refusal(src).empty()) {
+    // Audit C: a net takes only stations heard on its own channel (the one
+    // the radio was last set to through the tuner calls), and never a station
+    // of another service than the net's. The station's service: its book
+    // entry's, else what its calls are known by, else where it was heard.
+    if (ops_) {
         const std::string ch = tuner_ ? tuner_->current_channel() : std::string();
-        ops_->heard(src, ch);
-        // Ask 30: with book-auto-add-heard on, a MARS station heard that the
-        // book doesn't know goes in it, as a station of the MARS world.
-        if (settings::value("book-auto-add-heard") == "yes" && !ops_->book_find(src)) {
+        std::string svc = call_service(src);
+        if (svc.empty()) svc = rx_service_;
+        ops_->heard(src, ch, svc);
+        // Ask 30: with book-auto-add-heard on, a station heard that the book
+        // doesn't know goes in it, in the service of the channel it was heard on.
+        if (settings::value("book-auto-add-heard") == "yes" && !ops_->book_find(src) && !rx_service_.empty()) {
             BookEntry e;
             e.name = src;
             e.kind = "station";
             e.call = src;
             e.source = "heard";
-            e.world = "mars";
+            e.world = rx_service_;
             std::string err;
             if (ops_->book_put(e, &err)) log("", "heard " + src + ": added to the book");
         }
@@ -1468,16 +1543,21 @@ void Core::heard(const std::string& who) {
     // Traffic that went unanswered goes again now the station is on frequency.
     auto un = store_.out_to(src, "unacked");
     if (un.empty()) return;
-    // Ask 40: never to a station now known to be of the amateur world.
-    if (std::string why = world_refusal(src); !why.empty()) {
-        for (auto& m : un) {
-            store_.set_state(m.id, "failed", why);
-            log(m.id, "not sent again: " + why);
+    // Each goes again on its own route: a station now known to be of another
+    // service is a crossing, refused, never sent again.
+    size_t again = 0;
+    for (auto& m : un) {
+        Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
+        if (!rt.ok && !rt.no_table) {
+            store_.set_state(m.id, "failed", rt.refusal);
+            log(m.id, "not sent again: " + rt.refusal);
+            continue;
         }
-        return;
+        store_.requeue(m.id, false);
+        ++again;
     }
-    for (auto& m : un) store_.requeue(m.id, false);
-    log("", "heard " + src + ": sending its " + std::to_string(un.size()) + " unacked message(s) again");
+    if (!again) return;
+    log("", "heard " + src + ": sending its " + std::to_string(again) + " unacked message(s) again");
 }
 
 void Core::no_ack(const Message& m, const std::string& why) {

@@ -200,14 +200,17 @@ private:
     void command(const Held& m, const std::string& text, bool enciphered);
     std::vector<Held> pool();
     bool held_for(const Held& m, const Settings& s, const std::vector<std::string>& guard);
-    std::string answer(const std::string& to, const std::string& body, const std::string& what);
+    std::string answer(const std::string& to, const std::string& body, const std::string& what,
+                       const std::string& service = "");
+    std::string msg_service(const std::string& msg_id);
+    std::string answer_service_;  // the service of the message being answered now
     void count_auto(const std::string& kind, const std::string& id);
     std::optional<Rule> rule_for(const Held& m, const std::vector<Rule>& rs, const Settings& s);
     Routed route_one(const Held& m, const Rule& r, const Settings& s, bool dry_run);
     bool send_routed(Routed& rt);
-    // Ask 40: why the BBS must not answer, list, pull or route a message (its
-    // world isn't mars, or it came from a station of the amateur world), or "".
-    std::string world_block(const std::string& msg_id, const std::string& src);
+    // Why the BBS must not answer, list, pull or route a message (its service's
+    // table, or its station's, allows no such automatic mode), or "".
+    std::string world_block(const std::string& msg_id, const std::string& src, const std::string& mode = "machine");
     // Routed messages whose outgoing copy failed or went unacked: on to the
     // rule's next ALE address, or failed when none is left.
     void next_ale();

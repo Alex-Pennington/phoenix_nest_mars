@@ -376,18 +376,19 @@ int main() {
         // chan lines name a channel and give its world.
         write(gale / "plans/scan.plan", std::string(kPlan) + "chan 4864213 07DALE amateur plus auto\n");
         sv::ChannelNames n2(*core);
-        CHECK(n2.name(4864.213) == "07DALE" && n2.world(4864.213) == "amateur" && n2.world(17532.975).empty());
+        CHECK(n2.name(4864.213) == "07DALE" && n2.service(4864.213) == "amateur" && n2.service(17532.975).empty());
 
-        // The amateur world's words: their own log and their own addresses.
-        fs::create_directories(gale / "amateur");
+        // A service's words: their own log (its table's data.word_log folder)
+        // and their own addresses (its identity file).
+        fs::create_directories(gale / "amateur/words");
         std::string aw;
         for (auto& l : {word(now - 8, 4864.213, "TO", "N0C", 9.0, 1), word(now - 7.6, 4864.213, "DATA", "ALL", 9.0, 1),
                         word(now - 7.4, 4864.213, "TIS", "K0T", 9.0, 1), word(now - 7.2, 4864.213, "DATA", "EST", 9.0, 1)})
             aw += l + "\n";
-        write(gale / "amateur/words-20991231.jsonl", aw);
+        write(gale / "amateur/words/words-20991231.jsonl", aw);
         write(gale / "amateur/own_address.txt", "N0CALL\n");
         v = parsed(api(*core, R"({"cmd":"word_feed","world":"amateur"})"));
-        CHECK(okv(v) && str(v, "world") == "amateur" && bl(v, "amateur_own_address_file"));
+        CHECK(okv(v) && str(v, "world") == "amateur" && str(v, "service") == "amateur" && bl(v, "identity_file"));
         CHECK(sub(v, "transmissions").arr.size() == 1);
         if (sub(v, "transmissions").arr.size() == 1) {
             JsonValue t = sub(v, "transmissions").arr[0];
@@ -634,10 +635,10 @@ int main() {
         // Never MARS's own-address file.
         {
             sv::Paths pm = p;
-            pm.amateur_own = (gale / "own_address.txt").string();
+            pm.service_own["amateur"] = (gale / "own_address.txt").string();
             sv::set_paths(pm);
             v = parsed(api(*core, R"({"cmd":"identity_set","addresses":"N0CALL"})"));
-            CHECK(!okv(v) && contains(str(v, "error"), "separate"));
+            CHECK(!okv(v) && contains(str(v, "error"), "each service keeps its own"));
             sv::set_paths(p);
         }
         fs::remove_all(gale / "amateur");

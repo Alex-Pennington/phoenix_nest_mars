@@ -27,11 +27,10 @@ struct Channel {
     // record written before these fields existed reads as 1 and 1.
     int ant_rx = 0;       // the port the receiver listens on
     int ant_tx = 0;       // the port each transmit, tune and tuner memory is on
-    // Station design v1.9: the world the channel belongs to, mars or amateur.
-    // "" on a channel being put means "not given": the plan keeps what it
-    // held, or mars for a new channel. A record written before this field
-    // existed reads as mars. The core's routing and automatic sends use only
-    // mars channels (ask 40); an amateur channel is there to listen on.
+    // The service the channel belongs to: a name with a table. "" on a
+    // channel being put means "not given": the plan keeps what it held, and a
+    // new channel must name one. A record written before this field has none,
+    // never a default.
     std::string world;
     // The channel's HFLink label (an amateur channel's everyday name), or "".
     // Never a frequency. On a channel being put, label_given false keeps the
@@ -51,11 +50,11 @@ public:
     bool remove(const std::string& name);
     std::vector<Channel> list();
     std::optional<Channel> get(const std::string& name);
-    // The designator of a MARS channel on a frequency, when the plan holds
-    // one (within 50 Hz). An amateur channel is never a MARS designator.
+    // The designator of a channel with no label on a frequency, when the plan
+    // holds one (within 50 Hz). A labelled channel is named by its label.
     std::string designator_for(int64_t hz);
-    // The name to show for a frequency: a MARS channel's designator, an
-    // amateur channel's HFLink label (its designator when it has none), or "".
+    // The name to show for a frequency: a channel's designator, else a
+    // labelled channel's label, or "".
     std::string display_name_for(int64_t hz);
     // The service of the plan's channel on a dial (within 50 Hz), or "" when
     // none is there, or channels of two services share it.

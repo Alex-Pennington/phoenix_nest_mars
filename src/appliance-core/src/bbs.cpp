@@ -243,8 +243,8 @@ Engine::Engine(Core& core) : core_(core), clock_(system_now) {
          " match TEXT NOT NULL, route TEXT NOT NULL, ale TEXT NOT NULL, key TEXT NOT NULL DEFAULT '',"
          " sched TEXT NOT NULL DEFAULT '', compress INTEGER NOT NULL DEFAULT 0,"
          " mark_processed INTEGER NOT NULL DEFAULT 1)");
-    // Ask 37: every rule carries its world, and only mars is ever routed.
-    if (!has_column("bbs_rule", "world")) exec("ALTER TABLE bbs_rule ADD COLUMN world TEXT NOT NULL DEFAULT 'mars'");
+    // Every rule carries its service; a rule written before has none, never a default.
+    if (!has_column("bbs_rule", "world")) exec("ALTER TABLE bbs_rule ADD COLUMN world TEXT NOT NULL DEFAULT ''");
     exec("CREATE TABLE IF NOT EXISTS bbs_routed (msg_id TEXT PRIMARY KEY, rule INTEGER NOT NULL, state TEXT NOT NULL,"
          " out_id TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0,"
          " why TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
@@ -373,7 +373,7 @@ bool Engine::set(const std::map<std::string, std::string>& kv, std::string* erro
             if (!c.empty() && (is_broadcast(c) || c == "ALL" || c.compare(0, 4, "ALL-") == 0))
                 return fail(error, "ack_to can't be ALL: give one station, or leave it empty to answer the sender");
             if (!c.empty() && !valid_station(c)) return fail(error, "ack_to must be a call sign");
-            if (std::string w = core_.world_refusal(c); !c.empty() && !w.empty())
+            if (std::string w = c.empty() ? std::string() : core_.station_refusal(c, "ack"); !w.empty())
                 return fail(error, "refused: ack_to " + w);
             put[k] = c;
         } else if (k == "max_errors") {
@@ -660,22 +660,26 @@ std::vector<Engine::Held> Engine::pool() {
         h.body = s.blob(4);
         h.state = s.text(5);
         h.created = s.i64(6);
-        // Ask 40: traffic from a station of the amateur world is never held
-        // for QRU, pulled or routed on into MARS.
-        if (!core_.world_refusal(strip_cm(h.src)).empty()) continue;
+        // Traffic of a service whose table allows no machine mode, or from a
+        // station of one, is never held for QRU, pulled or routed on.
+        if (!world_block(h.id, h.src).empty()) continue;
         out.push_back(h);
     }
     return out;
 }
 
-std::string Engine::world_block(const std::string& msg_id, const std::string& src) {
-    {
-        Stmt q(db_, "SELECT world FROM messages WHERE id = ?");
-        q.bind(1, msg_id);
-        if (q.step() && q.text(0) != "mars")
-            return "it is an item of the " + q.text(0) + " world; the MARS BBS never handles it";
-    }
-    if (std::string why = core_.world_refusal(strip_cm(src)); !why.empty()) return "it came from " + why;
+std::string Engine::msg_service(const std::string& msg_id) {
+    Stmt q(db_, "SELECT world FROM messages WHERE id = ?");
+    q.bind(1, msg_id);
+    return q.step() ? q.text(0) : std::string();
+}
+
+std::string Engine::world_block(const std::string& msg_id, const std::string& src, const std::string& mode) {
+    // The message's service's table must allow the automatic mode, and so must
+    // its station's (docs/api.md, "Automatic modes come from the table").
+    const std::string svc = msg_service(msg_id);
+    if (std::string why = core_.auto_refusal(strip_cm(src), svc, mode); !why.empty())
+        return "it is an item of " + (svc.empty() ? std::string("no service") : "the " + svc + " service") + ": " + why;
     return "";
 }
 
@@ -744,13 +748,18 @@ void Engine::count_auto(const std::string& kind, const std::string& id) {
 }
 
 // Queues one automatic answer if the gate allows. Returns its id, or "".
-std::string Engine::answer(const std::string& to, const std::string& body, const std::string& what) {
+std::string Engine::answer(const std::string& to, const std::string& body, const std::string& what,
+                           const std::string& service) {
     std::string dst = strip_cm(to);
+    // The answer's service: the message it answers, else the station's own.
+    std::string svc = service.empty() ? answer_service_ : service;
+    if (svc.empty()) svc = core_.call_service(dst);
+    const std::string mode = what.compare(0, 4, "QSL ") == 0 ? "auto_qsl" : "machine";
     if (!valid_station(dst) || is_broadcast(dst) || dst.compare(0, 4, "ALL-") == 0) {
         core_.note("BBS: no answer to " + to + " (" + what + "): answers never go to ALL");
         return "";
     }
-    if (std::string w = core_.world_refusal(dst); !w.empty()) {
+    if (std::string w = core_.auto_refusal(dst, svc, mode); !w.empty()) {
         core_.note("BBS: not answering " + dst + " (" + what + "): " + w);
         return "";
     }
@@ -760,9 +769,8 @@ std::string Engine::answer(const std::string& to, const std::string& body, const
         return "";
     }
     std::string err;
-    // Machine answers are an automatic mode: MARS only until stage 5, as the
-    // world_refusal above already holds (greybeard-ale #18).
-    std::string id = core_.submit(dst, 'R', body, &err, SendOpts::in("mars"));
+    // Machine answers are an automatic mode, in the service its table allows (above).
+    std::string id = core_.submit(dst, 'R', body, &err, SendOpts::in(svc));
     if (id.empty()) {
         core_.note("BBS: answer to " + dst + " (" + what + ") refused: " + err);
         return "";
@@ -1061,13 +1069,14 @@ bool Engine::send_routed(Routed& rt) {
         save();
         return false;
     }
-    // Ask 40: checked again when it goes, so a rule, a re-run or a sitting
-    // that comes due later can't carry amateur traffic into MARS. Routing is
-    // an automatic mode: MARS only until stage 5 (greybeard-ale #18).
-    std::string why_block = world_block(rt.msg_id, src);
-    if (why_block.empty() && rule->world != "mars")
-        why_block = "its rule is of the " + (rule->world.empty() ? std::string("(no)") : rule->world) +
-                    " service: until stage 5 the BBS routes MARS traffic only";
+    // Checked again when it goes, so a rule, a re-run or a sitting that comes
+    // due later can't carry traffic across services. Routing is an automatic
+    // mode: the message's and the rule's service must be one, and its table
+    // must allow routing.
+    std::string why_block = world_block(rt.msg_id, src, "routing");
+    if (why_block.empty() && rule->world != msg_service(rt.msg_id))
+        why_block = "refused: crossing: its rule is of the " + (rule->world.empty() ? std::string("(no)") : rule->world) +
+                    " service, the message of the " + msg_service(rt.msg_id) + " service";
     if (std::string why = why_block; !why.empty()) {
         rt.state = "refused";
         rt.why = why;
@@ -1210,7 +1219,9 @@ void Engine::process(const std::string& id) {
         h.created = q.i64(5);
     }
     if (h.state != "received" && h.state != "overheard") return;
-    // Ask 40: no machine answer, QSL or route for amateur-world traffic.
+    // No machine answer, QSL or route for traffic of a service whose table
+    // allows no machine mode.
+    answer_service_ = msg_service(id);
     if (std::string why = world_block(id, h.src); !why.empty()) {
         core_.note("BBS: " + id + " not answered or routed: " + why);
         return;
@@ -1350,7 +1361,7 @@ void Engine::pump() {
             ++it;
             continue;
         }
-        answer(it->to, it->text, "QSL " + it->msg_id);
+        answer(it->to, it->text, "QSL " + it->msg_id, msg_service(it->msg_id));
         it = qsls_.erase(it);
     }
     // Routed traffic whose time has come and whose gate is open.

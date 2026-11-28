@@ -32,7 +32,7 @@ struct BookEntry {
     std::vector<std::string> members;  // collective: names of stations or collectives
     std::string note;     // short, no personal details
     std::string source;   // "local" or what the import said
-    std::string world;  // the entry's service (mars or amateur until stage 2); required, never a default
+    std::string world;  // the entry's service: one with a table; required, never a default
 };
 
 struct Resolved {
@@ -174,6 +174,10 @@ public:
 
     // Tests set the clock; default is the system clock.
     void set_clock(std::function<int64_t()> now);
+    // Whether a service has a table. Unset (a bare Ops in a test): any
+    // service-shaped name. Never a default service.
+    void set_service_check(std::function<bool(const std::string&)> f) { service_ok_ = std::move(f); }
+    bool service_known(const std::string& name) const;
     int64_t now() const;
     const std::string& station() const { return station_; }
     // The channel plan (channels.h), kept in its own file beside the database.
@@ -218,7 +222,11 @@ public:
     // own channel that is (a net that names no channel: only while it is the
     // one net open), and not after the net's sitting ended. Returns the nets
     // it was checked into.
-    std::vector<std::string> heard(const std::string& station, const std::string& channel);
+    // service: the station's (its book entry's, or where it was heard; "" not
+    // known). A net with a service of its own (its channel's) takes only a
+    // station of that service.
+    std::vector<std::string> heard(const std::string& station, const std::string& channel,
+                                   const std::string& service = "");
 
     // Net schedules.
     bool sched_put(NetSchedule s, std::string* error);
@@ -267,6 +275,7 @@ private:
     std::map<std::string, int64_t> told_;  // schedule name + what was said -> sitting start
     std::string rx_dir_, rx_last_, rx_failed_;
     std::string canonical(const std::string& station);
+    std::function<bool(const std::string&)> service_ok_;
     std::string station_;
     std::function<int64_t()> clock_;
     std::unique_ptr<ChannelPlan> channels_;

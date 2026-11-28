@@ -2,6 +2,7 @@
 
 #include "json.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -140,7 +141,8 @@ bool unix_request(const std::string& path, const std::string& line, int timeout_
     return true;
 }
 
-LinkMonitor::LinkMonitor(std::string socket_path, int poll_ms) : path_(std::move(socket_path)), poll_ms_(poll_ms) {
+LinkMonitor::LinkMonitor(std::string socket_path, int poll_ms, bool via_controller)
+    : path_(std::move(socket_path)), poll_ms_(poll_ms), via_controller_(via_controller) {
     st_.socket = path_;
     st_.error = "not read yet";
 }
@@ -175,11 +177,58 @@ void LinkMonitor::poll_once() {
         next = st_;
     }
     next.polled_at = now_s();
-    bool ok = unix_request(path_, "status", 2000, &reply, &err) && parse_link_status(reply, &next);
+    bool ok = false;
+    std::vector<std::string> held_on;  // the controller's list now
+    bool held_known = false;
+    if (!via_controller_) {
+        ok = unix_request(path_, "status", 2000, &reply, &err) && parse_link_status(reply, &next);
+        if (ok) next.raw = reply;
+    } else if (unix_request(path_, R"({"cmd":"scan_status"})", 2000, &reply, &err)) {
+        JsonValue v;
+        const JsonValue* okv = nullptr;
+        if (!parse_json(reply, v) || !v.is_object() || !(okv = v.get("ok")) || okv->type != JsonValue::Type::Bool ||
+            !okv->b) {
+            err = "the station controller's scan_status: " +
+                  (v.is_object() && !str_of(v.get("reason")).empty() ? str_of(v.get("reason")) : std::string("no good reply"));
+        } else {
+            if (const JsonValue* sv = v.get("services"); sv && sv->is_object()) {
+                next.services_raw = json_text(*sv);
+                held_known = true;
+                for (auto& [name, x] : sv->obj)
+                    if (const JsonValue* on = x.get("on"); on && on->type == JsonValue::Type::Bool && on->b)
+                        held_on.push_back(name);
+            }
+            const JsonValue* rx = nullptr;
+            if (const JsonValue* rs = v.get("receivers"); rs && rs->is_array())
+                for (auto& r : rs->arr)
+                    if (const JsonValue* sc = r.get("scanner"); sc && sc->is_object()) {
+                        rx = &r;
+                        break;
+                    }
+            if (!rx) {
+                err = "the station controller reports no receiver that scans";
+            } else {
+                JsonValue sc = *rx->get("scanner");
+                JsonValue t;
+                t.type = JsonValue::Type::Bool;
+                t.b = true;
+                sc.obj["ok"] = t;
+                const std::string text = json_text(sc);
+                next.radio = str_of(rx->get("radio"));
+                const JsonValue* reach = rx->get("reachable");
+                const bool up = reach && reach->type == JsonValue::Type::Bool && reach->b;
+                if (parse_link_status(text, &next)) {
+                    next.raw = text;
+                    ok = up;
+                    if (!up) err = "the scanner isn't answering the station controller: " + str_of(rx->get("why"));
+                }
+            }
+        }
+    }
     if (ok) {
-        next.raw = reply;
         next.reachable = true;
         next.last_ok_at = next.polled_at;
+        next.error.clear();
     } else {
         next.reachable = false;
         if (!err.empty()) next.error = err;
@@ -187,8 +236,48 @@ void LinkMonitor::poll_once() {
         next.links.clear();
         next.links_reported = false;
     }
-    std::lock_guard<std::mutex> g(mu_);
-    st_ = next;
+    std::vector<std::string> want;
+    bool resend = false;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        st_ = next;
+        if (via_controller_ && have_on_ && held_known) {
+            std::vector<std::string> a = held_on, b = on_;
+            std::sort(a.begin(), a.end());
+            std::sort(b.begin(), b.end());
+            if (a != b && next.polled_at - on_sent_at_ >= 30) {
+                resend = true;
+                want = on_;
+                on_sent_at_ = next.polled_at;
+            }
+        }
+    }
+    if (resend) send_services_on(want);
+}
+
+std::string LinkMonitor::send_services_on(const std::vector<std::string>& on) {
+    JsonWriter w;
+    w.begin_object().field("cmd", "services_on").begin_array("on");
+    for (auto& s : on) w.field("", s);
+    w.end_array().end_object();
+    std::string reply, err;
+    if (!unix_request(path_, w.str(), 3000, &reply, &err)) return "the station controller didn't answer: " + err;
+    JsonValue v;
+    if (!parse_json(reply, v) || !v.is_object()) return "the station controller's answer isn't JSON";
+    const JsonValue* ok = v.get("ok");
+    if (ok && ok->type == JsonValue::Type::Bool && ok->b) return "told";
+    return "the station controller refused it: " + str_of(v.get("reason"));
+}
+
+std::string LinkMonitor::set_services_on(const std::vector<std::string>& on) {
+    if (!via_controller_) return "no station controller carries the scan (the scanner's own socket)";
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        have_on_ = true;
+        on_ = on;
+        on_sent_at_ = now_s();
+    }
+    return send_services_on(on);
 }
 
 LinkState LinkMonitor::state() const {

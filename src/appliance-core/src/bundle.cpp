@@ -150,7 +150,7 @@ std::string radio_text(const std::string& s) {
 }
 
 Bundle collect(Ops& ops, const std::vector<std::pair<std::string, std::string>>& links, const std::string& label,
-               std::vector<std::string>* changed) {
+               std::vector<std::string>* changed, const std::string& service) {
     auto note = [&](const std::string& s) {
         if (changed) changed->push_back(s);
     };
@@ -173,6 +173,7 @@ Bundle collect(Ops& ops, const std::vector<std::pair<std::string, std::string>>&
     Bundle b;
     b.label = radio_text(label);
     for (auto& e : ops.book_list()) {
+        if (e.world != service) continue;  // a bundle is one service's: never another's entries
         if (!name_ok("book entry", e.name)) continue;
         BookEntry o = e;
         o.ale = ale_out(e.ale);
@@ -189,8 +190,8 @@ Bundle collect(Ops& ops, const std::vector<std::pair<std::string, std::string>>&
         b.book.push_back(o);
     }
     for (auto& c : ops.channels().list()) {
-        // A bundle is MARS traffic: an amateur channel never goes in it (asks 37, 40).
-        if (c.world == "amateur") continue;
+        // A bundle is one service's: another service's channel never goes in it.
+        if (c.world != service) continue;
         if (!name_ok("channel", c.name)) continue;
         Channel o;
         o.name = c.name;
@@ -473,7 +474,7 @@ bool open_freqs(const Bundle& b, const station::Identity& me, std::vector<std::p
 }
 
 FreqApplied apply_freqs(const Bundle& b, const std::vector<std::pair<std::string, int64_t>>& freqs, ChannelPlan& plan,
-                        bool may_change, const std::string& source) {
+                        bool may_change, const std::string& source, const std::string& service) {
     FreqApplied a;
     for (auto& f : freqs) {
         auto have = plan.get(f.first);
@@ -483,15 +484,15 @@ FreqApplied apply_freqs(const Bundle& b, const std::vector<std::pair<std::string
                 ++a.same;
                 continue;
             }
-            // A MARS bundle never changes a channel this station keeps for the amateur world.
-            if (!may_change || have->world == "amateur") {
+            // A bundle never changes a channel this station keeps for another service.
+            if (!may_change || have->world != service) {
                 ++a.kept;
                 continue;
             }
             n = *have;
         } else {
             n.name = f.first;
-            n.world = "mars";  // a MARS bundle's channel (see the book entries above)
+            n.world = service;  // the bundle's service's channel (see the book entries above)
             for (auto& c : b.channels)
                 if (c.name == f.first) {
                     n.mode = c.mode;
@@ -534,14 +535,18 @@ bool part_head(const std::string& text, std::string& tag, int& n, int& of) {
 
 std::string part_body(const std::string& text) { return parts::body(text); }
 
-Applied apply(const Bundle& b, Ops& ops, const std::string& source) {
+Applied apply(const Bundle& b, Ops& ops, const std::string& source, const std::string& service) {
     Applied a;
     for (auto e : b.book) {
         auto old = ops.book_get(e.name);
         e.source = source;
-        // A startup bundle is the MARS net's (bundle.h): its entries are of
-        // that service until stage 2 takes it from the bundle (greybeard-ale #18).
-        if (e.world.empty()) e.world = old ? old->world : "mars";
+        // A bundle's entries are of its service; one this station keeps for
+        // another service is left as it is.
+        if (old && old->world != service) {
+            a.problems.push_back("book entry " + e.name + ": kept, it is of the " + old->world + " service");
+            continue;
+        }
+        e.world = service;
         std::string err;
         if (old && same_entry(*old, e)) {
             ++a.book_same;
@@ -559,7 +564,7 @@ Applied apply(const Bundle& b, Ops& ops, const std::string& source) {
             a.need_frequency.push_back(c.name);
             continue;
         }
-        if (have->world == "amateur") continue;  // kept for the amateur world: a MARS bundle leaves it
+        if (have->world != service) continue;  // kept for another service: this bundle leaves it
         Channel n = *have;
         if (!c.mode.empty()) n.mode = c.mode;
         if (!c.use.empty()) n.use = c.use;

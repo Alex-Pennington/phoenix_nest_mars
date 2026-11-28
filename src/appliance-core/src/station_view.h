@@ -50,6 +50,8 @@
 namespace pna {
 
 class Core;
+class Services;
+struct Service;
 
 namespace sv {
 
@@ -57,12 +59,12 @@ struct Paths {
     std::string gale_dir;
     std::string words, scan_log, wwv_dir, gps, health, engine_status, lqa_db, favourites, own, scan_plan, radio,
         captures, captures_fallback, store_root;
-    // The amateur world's own addresses (greybeard-ale docs/amateur-world.md),
-    // never MARS's own_address.txt. Default amateur/own_address.txt.
-    std::string amateur_own;
-    // The amateur world's word log prefix (its words never land in MARS's);
-    // default amateur/words.
-    std::string amateur_words;
+    // Each service's identity file and word log come from its table
+    // (keying.identity_file under gale_dir; data.word_log, "<terminal>/" under
+    // terminal_dir, default gale_dir). A host setting overrides either for one
+    // service: --SERVICE-own-address FILE, --SERVICE-words PREFIX.
+    std::string terminal_dir;
+    std::map<std::string, std::string> service_own, service_words;
     // The receive event log (greybeard-ale docs/rx-events.md): its folder of
     // rx-YYYYMMDD.jsonl day files, default modem-rx; and its writer's
     // fallback folder (no default: not read).
@@ -78,7 +80,7 @@ Paths paths();  // resolved
 struct Word {
     double unix = 0, khz = 0, sinad = 0;
     std::string type, chars, engine;
-    std::string world;  // mars or amateur; "" when the log doesn't say (older logs)
+    std::string service;  // the word's own service ("world" for one release); "" when the log doesn't say
     bool gap = false;
     int window = 0;  // 0: not given
 };
@@ -96,7 +98,8 @@ struct Transmission {
     std::vector<std::string> called;
     std::string kind;              // sounding, call, call-partial, call-end, unknown
     std::vector<std::string> amd;  // AMD texts
-    std::string world;             // its words' world, else its channel's, else mars
+    std::string service;           // its words' service, else its channel's, else its log's, else ""
+
 };
 std::vector<Transmission> group_words(const std::vector<Word>& words);
 
@@ -121,22 +124,29 @@ public:
     explicit ChannelNames(Core& core);
     std::string name(double khz) const;
     std::string name_hz(int64_t hz) const;
-    // The world of a channel in the plan's "chan" lines: mars, amateur, or ""
-    // when the plan doesn't say.
-    std::string world(double khz) const;
+    // The service of a channel: the channel plan's channel on that dial, else
+    // the scanner plan's "chan" line, else "" when neither says.
+    std::string service(double khz) const;
 
 private:
     Core& core_;
     std::map<int64_t, std::string> labels_;              // scanner plan labels, by Hz
-    std::map<int64_t, std::string> worlds_;              // chan line worlds, by Hz
+    std::map<int64_t, std::string> services_;            // chan line services, by Hz
     std::vector<std::vector<int64_t>> windows_;          // scanner plan dials, Hz
 };
 
-// The amateur world's calls the station knows of, each with why: this
-// station's own amateur addresses, and every call heard in the amateur word
-// log (as caller or called). Read again only when those files change. The
-// MARS message center never sends to one of them (ask 37).
-std::map<std::string, std::string> amateur_calls();
+// A service's word log prefix and identity file ("" when its table names none).
+std::string service_words(const Paths& p, const Service& s);
+std::string service_own(const Paths& p, const Service& s);
+
+// The calls known to be of a service, each with its service and why: the
+// service's own identity, and every call heard in its word log (as caller or
+// called). Read again only when those files change. A call two services
+// claim is left out: it can't be placed.
+struct KnownCall {
+    std::string service, why;
+};
+std::map<std::string, KnownCall> service_calls(const Services* services);
 
 // Copies a scanner reply object with every frequency named or dropped: a
 // member whose key holds "khz" becomes the same key with "label" for "khz"
@@ -154,9 +164,9 @@ std::string name_channels(const std::string& reply_json, const ChannelNames& nam
 std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
 // identity_set in training (ask 39): the addresses checked as identity_set
-// checks them, and nothing written. The amateur address file is the whole
-// box's and the scanner reads it live, so practice never changes it.
-std::string identity_check(std::map<std::string, std::string>& req);
+// checks them, and nothing written. The identity files are the whole box's
+// and the scanner reads them live, so practice never changes them.
+std::string identity_check(Core& core, std::map<std::string, std::string>& req);
 
 }  // namespace sv
 }  // namespace pna

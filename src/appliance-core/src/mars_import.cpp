@@ -13,11 +13,11 @@
 
 namespace pna {
 
-// The files this module reads (MARS rosters, frequency cards, checkerboards,
-// call lists) are MARS's: what they hold is of that service. Stage 2 takes
-// the service from the import request instead (greybeard-ale #18).
-constexpr const char* kMarsFiles = "mars";
 namespace marsio {
+
+// The service the files being imported are of: the import request's
+// (import_file), never a default. What they hold takes it.
+thread_local std::string g_import_service;
 
 namespace {
 
@@ -278,7 +278,7 @@ void stations(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields&
         }
         if (!seen.insert(book_key(e.name)).second) continue;  // CALL and CALL/M: once
         std::string err;
-        if (e.world.empty()) e.world = kMarsFiles;
+        if (e.world.empty()) e.world = g_import_service;
         if (!ops.book_put(e, &err)) {
             r.problems.push_back(where + err);
             continue;
@@ -299,7 +299,7 @@ void stations(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields&
     // Collectives named in the file, then one per group or region column value.
     for (auto& c : collectives) {
         std::string err;
-        if (c.world.empty()) c.world = kMarsFiles;
+        if (c.world.empty()) c.world = g_import_service;
         if (ops.book_put(c, &err)) {
             ++r.imported;
             r.names.push_back(book_key(c.name));
@@ -320,7 +320,7 @@ void stations(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields&
         e.note = kind == "roster" ? "FROM THE ROSTER" : "FROM THE ADDRESS BOOK";
         e.source = source;
         std::string err;
-        if (e.world.empty()) e.world = kMarsFiles;
+        if (e.world.empty()) e.world = g_import_service;
         if (ops.book_put(e, &err)) r.names.push_back(g);
     }
 }
@@ -364,7 +364,7 @@ void freqs(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields& f,
     }
     std::vector<std::string> errs;
     for (auto& c : cs)
-        if (c.world.empty()) c.world = kMarsFiles;
+        if (c.world.empty()) c.world = g_import_service;
     ops.channels().put_all(cs, &errs);
     for (auto& e : errs) r.problems.push_back(e);
     for (auto& c : cs)
@@ -720,7 +720,7 @@ bool channel_list(Ops& ops, const std::vector<Row>& rows, const std::string& sou
     }
     std::vector<std::string> errs;
     for (auto& c : cs)
-        if (c.world.empty()) c.world = kMarsFiles;
+        if (c.world.empty()) c.world = g_import_service;
     ops.channels().put_all(cs, &errs);
     for (auto& e : errs) r.problems.push_back(e);
     for (auto& c : cs)
@@ -865,8 +865,13 @@ int utc_minutes(const std::string& raw) {
 }
 
 std::vector<SheetResult> import_file(Ops& ops, const std::string& bytes, const std::string& kind_in,
-                                     const std::string& source_in, std::string* error) {
+                                     const std::string& source_in, std::string* error, const std::string& service) {
     std::vector<SheetResult> out;
+    if (service.empty()) {
+        if (error) *error = "service: name the service these files are of";
+        return out;
+    }
+    g_import_service = service;
     std::vector<Table> tables;
     if (!read_tables(bytes, tables, error)) return out;
     std::string kind = kind_in.empty() ? "auto" : kind_in;

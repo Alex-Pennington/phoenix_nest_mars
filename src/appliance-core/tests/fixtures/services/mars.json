@@ -27,7 +27,9 @@
     "encryption": true,
     "key_source": null,
     "acks": "none",
-    "automatic_modes": ["routing", "machine", "auto_qsl"]
+    "automatic_modes": ["routing", "machine", "auto_qsl"],
+    "reference_old_s": 259200,
+    "names_private": true
   },
   "receive": {
     "scan_plan": null,

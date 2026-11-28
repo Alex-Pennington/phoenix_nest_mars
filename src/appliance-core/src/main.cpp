@@ -62,6 +62,8 @@ void log_line(const std::string& station, const std::string& text) {
     std::cout << ts << " [" << station << "] " << text << std::endl;
 }
 
+std::shared_ptr<const Services> g_services;  // read once at start
+
 void usage() {
     std::cout <<
         "appliance-core: headless MARS station core\n\n"
@@ -163,7 +165,12 @@ void usage() {
         "  --lock KIND           refuse every change to a kind of record from the kiosk\n"
         "                        (repeatable): channels, schedule, book, key-tape, cipher,\n"
         "                        cards, handouts, forms, guide, bbs-rules\n"
-        "  --book-auto-add-heard yes|no  add MARS stations heard to the book (default no;\n"
+        "  --book-auto-add-heard yes|no  add stations heard to the book, in the service of\n"
+        "                        the channel heard on (default no; the operator sets it)\n"
+        "  --scan-via controller|scanner  with --link controller, the scan is asked of the\n"
+        "                        station controller (default) or, until it carries it,\n"
+        "                        of ale-scan's own --link-socket\n"
+        "  --services LIST       the services worked (default: every table marked worked;\n"
         "                        the operator sets it from the kiosk)\n\n"
         "The radio side, read for gale-web (station_view.h; channels go by name, never\n"
         "by frequency). Each defaults to GALE-DIR/its usual name; a file that isn't\n"
@@ -176,14 +183,23 @@ void usage() {
         "  --engine-status FILE  engine_status.json   --lqa-db FILE   lqa.sqlite (read only)\n"
         "  --favourites FILE     favourites.txt       --own-address FILE  own_address.txt\n"
         "  --scan-plan FILE      plans/scan.plan (channel labels)\n"
-        "  --amateur-own-address FILE  amateur/own_address.txt (the amateur world's own\n"
-        "                        addresses; identity_set writes it)\n"
-        "  --amateur-words PREFIX  the amateur world's word log (default GALE-DIR/amateur/words)\n"
+        "  --terminal-dir DIR    the station's directory on the data store: <terminal>/ in a\n"
+        "                        service table's data folders (default GALE-DIR)\n"
+        "  --SERVICE-own-address FILE  one service's identity file (default: its table's\n"
+        "                        keying.identity_file under GALE-DIR; identity_set writes it)\n"
+        "  --SERVICE-words PREFIX  one service's word log (default: its table's\n"
+        "                        data.word_log folder, words-YYYYMMDD.jsonl in it)\n"
         "  --modem-rx DIR        the receive event log's day files (default GALE-DIR/modem-rx)\n"
         "  --modem-rx-fallback DIR  its writer's fallback while the store fails (default: not read)\n"
         "  --radio-file FILE     radio.json           (captures: --captures, else GALE-DIR/captures)\n"
         "  --store-root DIR      the data store's mount point: replies say whether it is\n"
         "                        mounted (default: not checked)\n";
+    // One line for each service table found, so an installer can see each flag.
+    if (g_services && !g_services->all().empty()) {
+        std::cout << "\nThe service tables found (" << g_services->dir() << "):\n";
+        for (const Service* x : g_services->all())
+            std::cout << "  --" << x->name << "-words PREFIX  --" << x->name << "-own-address FILE\n";
+    }
 }
 
 struct Station {
@@ -206,6 +222,9 @@ struct Station {
 };
 
 std::shared_ptr<LinkMonitor> g_link;
+std::vector<Core*> g_cores;  // every station's core: the services worked go to each
+std::map<std::string, std::string> g_service_words, g_service_own;
+std::string g_scan_via = "controller";  // --scan-via: controller (with link = controller) or scanner  // --SERVICE-words, --SERVICE-own-address
 std::string g_tuner_socket;
 std::string g_rx_schedule_dir;          // ask 28: "" writes no gale-rx schedule file
 std::vector<std::string> g_lock_kinds;  // ask 26: kinds of record the host locked
@@ -214,7 +233,6 @@ int g_gale_key_timeout_ms = kControllerTimeoutMs;
 std::string g_services_dir = "/etc/greybeard-ale/services";
 bool g_services_unlocked = false;
 std::string g_rx_service;  // the service of a channel-less link's traffic
-std::shared_ptr<const Services> g_services;  // read once at start
 std::shared_ptr<GaleKey> g_gale_key;  // for the greybeard-ale station only: its bursts are in the outbox
 sv::Paths g_view;  // the radio side's files (station_view.h)
 bool g_link_gate = false;
@@ -273,6 +291,8 @@ bool start_station(Station& s, CoreConfig cfg, std::unique_ptr<ModemDriver> mode
     // The station book (address book, nets, duty, log, reports) in the same file.
     s.core->set_ops(std::make_shared<Ops>(name, db));
     s.core->set_services(g_services);
+    s.core->set_services_on(settings::services_worked());
+    g_cores.push_back(s.core.get());
     if (g_link) s.core->set_link_monitor(g_link);
     // The LDG tuner (tuner.h). Transmit stays pinned to gale-tx/WAV: the core
     // keys nothing, holds no keyer and refuses a tune.
@@ -394,6 +414,22 @@ int main(int argc, char** argv) {
         if (config_map.count(k)) return config_map[k];
         return def;
     };
+    {
+        // The service tables, read once at start (services.h), before the
+        // operator's settings: the services worked are checked against them.
+        // A refused file is said and skipped; the other services still load.
+        g_services_dir = from("services-dir", g_services_dir);
+        g_services_unlocked = from("services-unlocked", "") == "yes";
+        Services::Options so;
+        so.require_root = !g_services_unlocked;
+        std::vector<std::string> refused;
+        g_services = Services::load(g_services_dir, so, &refused);
+        for (auto& r : refused) std::cerr << "services: " << r << "\n";
+        settings::set_services(g_services, [](const std::vector<std::string>& on) {
+            for (Core* c : g_cores) c->set_services_on(on);
+            return g_link ? g_link->set_services_on(on) : std::string("no station controller carries the scan");
+        });
+    }
     std::vector<std::string> op_skipped;
     auto op_map = settings::load_operator(from("db-dir", "."), &op_skipped);
     for (auto& why : op_skipped)
@@ -442,7 +478,7 @@ int main(int argc, char** argv) {
             else if (a == "--no-link-gate") link_gate = false;
             else if (a == "--rx-schedule-dir") g_rx_schedule_dir = next();
             else if (a == "--lock") g_lock_kinds.push_back(next());
-            else if (a == "--world" || a == "--tx-world" || a == "--ptt-line" || a == "--cat-ptt" ||
+            else if (a == "--world" || a == "--tx-world" || a == "--services" || a == "--ptt-line" || a == "--cat-ptt" ||
                      a == "--engineering-readouts" || a == "--keying-file" || a == "--book-auto-add-heard") {
                 // Read by settings.h (the keying rows are gale-key's): checked below.
                 std::string v = next(), norm, why;
@@ -502,8 +538,21 @@ int main(int argc, char** argv) {
             else if (a == "--lqa-db") g_view.lqa_db = next();
             else if (a == "--favourites") g_view.favourites = next();
             else if (a == "--own-address") g_view.own = next();
-            else if (a == "--amateur-own-address") g_view.amateur_own = next();
-            else if (a == "--amateur-words") g_view.amateur_words = next();
+            else if (a == "--terminal-dir") g_view.terminal_dir = next();
+            else if (a == "--scan-via") {
+                g_scan_via = next();
+                if (g_scan_via != "controller" && g_scan_via != "scanner") {
+                    std::cerr << "--scan-via: controller or scanner\n";
+                    return 2;
+                }
+            }
+            else if (a.size() > 2 && a.rfind("--", 0) == 0 && service_path_key(a.substr(2))) {
+                // --SERVICE-words, --SERVICE-own-address: checked against the tables below.
+                const std::string k = a.substr(2);
+                const bool words = k.size() > 6 && k.compare(k.size() - 6, 6, "-words") == 0;
+                const std::string svc = k.substr(0, k.size() - (words ? 6 : 12));
+                (words ? g_service_words : g_service_own)[svc] = next();
+            }
             else if (a == "--modem-rx") g_view.modem_rx = next();
             else if (a == "--modem-rx-fallback") g_view.modem_rx_fallback = next();
             else if (a == "--scan-plan") g_view.scan_plan = next();
@@ -588,22 +637,24 @@ int main(int argc, char** argv) {
         }
         if (!check_only && !settings::write_keying(static_cast<int64_t>(std::time(nullptr)), &why))
             std::cerr << "keying settings: " << why << " (gale-key reads them from keying_settings)\n";
-        if (!check_only && !settings::sync_world(&why)) std::cerr << "world: " << why << "\n";
     }
     {
         sv::Paths vp = g_view;
+        for (auto* m : {&g_service_words, &g_service_own})
+            for (auto& [svc, _] : *m)
+                if (!g_services->valid(svc)) {
+                    std::cerr << "--" << svc << (m == &g_service_words ? "-words" : "-own-address") << ": "
+                              << no_table(svc) << "\n";
+                    return 2;
+                }
+        vp.service_words = g_service_words;
+        vp.service_own = g_service_own;
         if (vp.captures.empty()) vp.captures = captures;
         vp.captures_fallback = captures_fallback;
         sv::set_paths(vp);
     }
     {
-        // The service tables, read once at start (services.h). A refused file
-        // is said and skipped; the other services still load.
-        Services::Options so;
-        so.require_root = !g_services_unlocked;
-        std::vector<std::string> refused;
-        g_services = Services::load(g_services_dir, so, &refused);
-        for (auto& r : refused) std::cerr << "services: " << r << "\n";
+        // The service tables, as read above.
         std::string names;
         for (const Service* x : g_services->all()) names += (names.empty() ? "" : ", ") + x->name;
         std::cerr << "services: " << (names.empty() ? std::string("none: every send is refused") : names) << " ("
@@ -613,7 +664,22 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (!link_socket.empty()) {
+    // The scanner: with the station controller (link = controller) the core
+    // asks the controller for the scan (scan_status, scan_*, services_on),
+    // never the scanner; otherwise ale-scan's own socket (--link-socket).
+    if (link_kind == "controller" && g_scan_via == "controller" && !g_gale_key_socket.empty() &&
+        g_gale_key_socket != "none") {
+        if (!link_socket.empty() && link_socket != g_gale_key_socket)
+            std::cerr << "link-socket: the scanner is reached through the station controller ("
+                      << g_gale_key_socket << "), not " << link_socket << "\n";
+        g_link = std::make_shared<LinkMonitor>(g_gale_key_socket, link_poll_ms < 200 ? 200 : link_poll_ms, true);
+        g_link->start();
+        g_link_gate = link_gate;
+        if (!check_only) {
+            const std::string told = g_link->set_services_on(settings::services_worked());
+            std::cerr << "services worked: said to the station controller: " << told << "\n";
+        }
+    } else if (!link_socket.empty()) {
         g_link = std::make_shared<LinkMonitor>(link_socket, link_poll_ms < 200 ? 200 : link_poll_ms);
         g_link->start();
         g_link_gate = link_gate;
@@ -878,12 +944,12 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 // One SIS connection per service whose table transmits: SAP 13,
-                // and SAP 14 where automatic modes run (MARS only until stage 5).
+                // and SAP 14 where its table allows any automatic mode.
                 auto link = std::make_shared<SisControllerLink>(sis);
                 for (const Service* x : g_services->all())
                     if (x->transmit) {
                         link->add(x->name, false);
-                        if (x->name == "mars") link->add(x->name, true);
+                        if (!x->automatic_modes.empty()) link->add(x->name, true);
                     }
                 g_gale_key = std::make_shared<GaleKey>(
                     std::make_shared<GaleKeySocket>(g_gale_key_socket, g_gale_key_timeout_ms), g.outbox_dir);

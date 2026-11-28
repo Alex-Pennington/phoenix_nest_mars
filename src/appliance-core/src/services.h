@@ -15,8 +15,8 @@
 //    "no table for service `NAME`", never read as MARS or any default.
 //  - nothing here logs a range or a frequency.
 //
-// The core reads only the columns it uses (identity, messages, and whether an
-// ID goes out); it checks the rest only for their shape.
+// The core reads only the columns it uses (identity, messages, the ID rule, the
+// waveforms, trim and park, and the word log); it checks the rest only for their shape.
 #pragma once
 
 #include <map>
@@ -38,7 +38,18 @@ struct Service {
     std::string identity_file;                 // keying.identity_file, "" for null
     std::string call_pattern;                  // keying.call_pattern, "" for null
     bool listen_only_without_call = false;     // keying.listen_only_without_call
+    double id_interval_s = 0, id_margin_s = 0, id_wpm = 0;  // keying.station_id, when set
+    std::string id_form;
+    std::string acks;                          // messages.acks: "none", or how the core ACKs
+    long long reference_old_s = 0;             // messages.reference_old_s
+    bool names_private = false;                // messages.names_private
+    std::vector<std::string> waveforms;        // radio.waveforms
+    std::string trim;                          // receive.trim, "" for null
+    std::string park_channel;                  // receive.park_channel, "" for null (a label)
+    std::string word_log;                      // data.word_log (a folder; "<terminal>/" leads a store path)
     bool offers(const std::string& format) const;
+    bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
+    bool acks_traffic() const { return acks != "none"; }
 };
 
 class Services {

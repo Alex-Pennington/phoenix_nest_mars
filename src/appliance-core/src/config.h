@@ -21,6 +21,8 @@ const std::vector<std::string>& config_keys();
 // names the line, on an unknown key, a missing value or a bad yes/no.
 bool read_config_text(const std::string& text, std::vector<std::string>* args, std::string* error,
                       const std::string& home = "");
+// SERVICE-words or SERVICE-own-address, SERVICE shaped like a service name.
+bool service_path_key(const std::string& key);
 bool read_config(const std::string& path, std::vector<std::string>* args, std::string* error);
 
 }  // namespace pna
