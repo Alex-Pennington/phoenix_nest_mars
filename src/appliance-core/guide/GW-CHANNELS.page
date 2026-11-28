@@ -9,8 +9,9 @@ BEGIN_TEXT
 The channels this station uses, each by its plan label (a designator).
 This is the one screen that shows a channel's frequency, and where it is
 changed; every other screen names a channel by its label, and frequencies
-never leave the box. Each channel is of the MARS world or the amateur
-world. Nets, schedules and sends use MARS channels only.
+never leave the box. Each channel is of one service. A net, a schedule
+and a send take the service of their channel, and a message goes only on
+a channel of its own service.
 
 A channel's label is what a net, a schedule and the tuner go by. When the
 radio is set to a channel through the tuner, nets that name that channel

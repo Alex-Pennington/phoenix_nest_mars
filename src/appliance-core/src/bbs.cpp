@@ -645,7 +645,7 @@ bool Engine::move_rule(int64_t id, const std::string& dir, int to, std::string* 
 
 std::vector<Engine::Held> Engine::pool() {
     std::vector<Held> out;
-    Stmt s(db_, "SELECT id, src, dst, prec, body, state, created_at FROM messages WHERE direction = 'in' AND world = 'mars'"
+    Stmt s(db_, "SELECT id, src, dst, prec, body, state, created_at FROM messages WHERE direction = 'in'"
                 " AND state IN ('received', 'overheard')"
                 // Traffic the operator discarded in the in box (api_inbox.h) isn't held.
                 " AND id NOT IN (SELECT msg_id FROM inbox_flags WHERE done = 'discarded')"

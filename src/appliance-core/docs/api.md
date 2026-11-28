@@ -973,7 +973,10 @@ terminal image runs the core in `/var/lib/gale/local`), `words` (a prefix: the
 file itself, else the newest `PREFIX-YYYYMMDD.jsonl`, else `PREFIX.jsonl`),
 `scan-log`, `wwv-dir`, `gps-status` (`gps/status.json`), `health-file`,
 `engine-status`, `lqa-db` (read only), `favourites`, `own-address`,
-`scan-plan` (`plans/scan.plan`), `radio-file`, `modem-rx` (`modem-rx`, the
+`scan-plan` (`plans/scan.plan`), `radio-file`, `terminal-dir` (the station's
+directory on the store, `<terminal>/` in a service table's folders; default
+GALE-DIR), each service's `SERVICE-words` and `SERVICE-own-address` (see
+Services), `modem-rx` (`modem-rx`, the
 receive event log's folder); recordings come from `captures` (else
 `GALE-DIR/captures`). `modem-rx-fallback` (no default: not read) is where the
 event log's writer goes while the store fails. On Gangleri they point under
@@ -2176,7 +2179,7 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   through the Wireshark dissector as leaving 13 to 15. Corrected from Annex F itself; 13 and 14
   are in either range.* On each service's socket the operator's sender binds
   SAP 13, and the automatic sender (routing, machine answers, ACKs, orderwires) binds SAP 14 where
-  the service has automatic modes: MARS only until stage 5. The controller treats SAP 14 as
+  the service's table allows any automatic mode (`automatic_modes`). The controller treats SAP 14 as
   control automatic. Each sender has its own connection, bound with S_BIND_REQUEST: non-ARQ,
   no delivery confirmation, in order, no retransmission (A.2.2.3, Figure A-3). A dropped
   connection binds again every 3 s.
@@ -2235,8 +2238,8 @@ it in memory only, until its result comes. It is keyed under the standing mode
 
 - its service is that of the message it answers, else that of the station it
   goes to in the book. With neither, it is never keyed. It goes through
-  the route function like every send. Until stage 5 it is keyed only where
-  automatic modes run today (see Services);
+  the route function like every send. It is keyed only where its service's
+  table allows it, and the station's own service's too (see Services);
 - its channel is the one the core was on when it was written. With the
   controller, the controller chooses it, and it goes on SAP 14;
 - with no `machine` grant it stays unkeyed, in the outbox or, with the
