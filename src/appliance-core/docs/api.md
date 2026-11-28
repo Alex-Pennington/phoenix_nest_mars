@@ -317,11 +317,45 @@ The tables have no sideband column: all digital traffic is USB. A table that sti
 `radio.default_sideband` is refused whole, "unknown key radio.default_sideband", as
 greybeard-ale's `tools/services.py` refuses it.
 
-- `services_list {}` returns `{ok, services[]}`. Each entry has the table's columns that carry
-  no frequency: `service`, `display_name`, `worked`, `transmit`, `formats`, `encryption`,
-  `automatic_modes`, `listen_only` (true when the service needs a call and has none) and
-  `station_id` (whether an ID goes out). The kiosk shows this list and never edits it. The
-  tables are shipped and locked.
+- `services_list {}` returns `{ok, services[], worked[]}`, one entry per table, by name. The
+  kiosk reads every per-service rule it shows from here, and names no service of its own. It
+  shows this list and never edits it: the tables are shipped and locked. Each entry carries the
+  table's columns that hold no frequency, and what the station makes of them now:
+
+  ```
+  {"service":"S","display_name":"D","worked":true,"can_turn_on":true,"transmit":true,
+   "keys":true,"listen_only":false,"listen_only_without_call":true,
+   "identity":true,"identity_found":true,"addresses":["CALL"],"own_error":null,
+   "station_id":true,"id":{"interval_s":600,"margin_s":30,"form":"cw","wpm":20},
+   "formats":["PLAIN"],"encryption":false,"acks":"none","automatic_modes":[],
+   "waveforms":["110a"],"trim":"auto_only","park_channel":"LABEL",
+   "reference_old_s":259200,"names_private":true}
+  ```
+
+  - `worked`: the station works this service now. It is the table's `worked` and the
+    operator's on/off together (the settings row `services`, below). `can_turn_on` is the
+    table's `worked`: when false the operator can never turn the service on, and `worked` is
+    false. `worked[]` at the top is the names of the services worked now.
+  - `transmit`: the table's `transmit`, whether the service may transmit from this station.
+    `keys`: whether a send of this service can key now: worked, `transmit`, and not
+    `listen_only`.
+  - `listen_only_without_call`: the table's rule; `listen_only`: that rule is in force now,
+    because the service's identity file holds no call that matches its `call_pattern`.
+  - `identity`: the table names an identity file (`identity_get` and `identity_set` work for
+    the service); `identity_found`: the file is there; `addresses`: the calls in it;
+    `own_error`: why the file could not be read, or null.
+  - `station_id`: an ID goes out. `id` is the ID rule, `{interval_s, margin_s, form, wpm}`,
+    or null when the service sends none.
+  - `formats`, `encryption`, `acks`, `automatic_modes` and `waveforms`: the table's columns.
+  - `trim`: the trim rule the scanner offers for this service (`auto_only`), or null for none.
+  - `park_channel`: the label of the channel the radio rests on for the service, or null.
+    A label, never a frequency.
+  - `reference_old_s`: the table's `messages.reference_old_s`, the age in seconds (a whole
+    number above 0) after which a reference item of this service is marked old on the screen.
+    `names_private`: the table's `messages.names_private`, true when this service's names (its
+    book's stations and nets) must never go out in a send of another service; the kiosk's
+    names check reads it. Both are required columns of greybeard-ale `docs/services.md`: a
+    table without either is refused whole, as the loader refuses it.
 - **`service` on every record.** Every address-book entry (`book_put`, `book_get`,
   `book_list`, and a `service` column in `book_import`/`book_export`), routing rule
   (`route_list`, `route_set`), channel (`channels_list`, `channels_get_full`, `channel_put`) and
@@ -391,11 +425,33 @@ greybeard-ale's `tools/services.py` refuses it.
   It is no longer a label the core was told.
 - **`world` is an alias for `service` for one release.** A request carrying `world` and no
   `service` is read as `service`, and replies carry both. Carrying both with different values is
-  refused. `both` is never a service.
-
-**Automatic modes stay as they are until stage 5.** Routing, machine answers, auto-QSL and the
-BBS's automatic ACKs work for MARS only, and they keep the refusals they have today. The table
-column `automatic_modes` decides them from stage 5 on (greybeard-ale #18).
+  refused. `both` is never a service. Every call takes it, and every call refuses a service
+  with no table, the reads included: there is no call left that reads an old world mark. The
+  files the core writes carry `service` only; a file written before (a book import, a bundle)
+  is read with `world` as `service`.
+- **The services worked.** The station works the services the settings row `services` names
+  (Settings, below), each one a service whose table has `worked` true. A service turned off is
+  still listed by `services_list`, with `worked` false, and its records stay. Until it is
+  turned on again, every send of it is refused before the y, on every send path: `refused:
+  the S service is off on this station`. Traffic of it already queued waits, with that reason,
+  and goes when it is turned on. Traffic heard in it is still stored. Turning a service off or on
+  is said to the station controller, which takes the service's channels out of the scan or puts
+  them back (Keying, below).
+- **Each service's identity and word log come from its table.** The identity file is the
+  table's `keying.identity_file`, under GALE-DIR. The word log is the table's `data.word_log`
+  folder: `<terminal>/` is the station's directory on the data store (`terminal-dir`, default
+  GALE-DIR), and any other relative path is under GALE-DIR. Its day files are
+  `words-YYYYMMDD.jsonl` in that folder. A host setting overrides either for one service:
+  `--SERVICE-own-address FILE` and `--SERVICE-words PREFIX`, for any SERVICE with a table
+  (`appliance-core --help` lists one line for each table it finds). A flag for a service with no
+  table stops the core at start. A service whose table names no identity file has none: its
+  calls are the station's own address (`own-address`).
+- **Automatic modes come from the table.** Whether routing, machine answers or auto-QSL may run
+  in a service is its table's `automatic_modes`; whether the core ACKs its traffic is its
+  table's `acks` (`none`: never). An automatic send to a station of a service that does not
+  allow the mode is refused: the station's service is its book entry's, else the service whose
+  identity file or word log names its call. The standing grants and their refusals stay as they
+  are until stage 5.
 
 ## compose_templates
 
@@ -622,10 +678,11 @@ Times are UTC unix seconds.
   (collectives expanded, each station once), `unknown` (names the book doesn't
   have) and `loops` (collectives that contain themselves).
 
-With the setting `book-auto-add-heard` on (ask 30; off by default), a MARS
+With the setting `book-auto-add-heard` on (ask 30; off by default), a
 station the core hears (any frame from it) that the book doesn't know is
-added as a `station`, its call its name, `source` `heard`, `world` `mars`.
-An entry already there is left as it is, and a station of the amateur world
+added as a `station`, its call its name, `source` `heard`, with the `service`
+of the channel it was heard on. An entry already there is left as it is, and a
+station heard where no service is known (no channel of the plan on its dial)
 is never added.
 
 `send` uses the book: a station name goes to its call, and a collective sends
@@ -638,8 +695,9 @@ and it is marked sent once it is on the air. No station may be called ALL.
 - `net_open` `{name, roster, exercise, ncs, note, channel}` returns `id`
   (NET-n) and the net. `roster` can name collectives; they are expanded when
   the net opens. `ncs` defaults to this station. `channel` (optional) is the
-  net's channel by its designator, one in the channel plan and of the MARS
-  world (an amateur channel is refused, ask 40). A net opened
+  net's channel by its designator, one in the channel plan. A net has the
+  service of its channel, else the request's `service`, else none; the net
+  shows it as `service`. A net opened
   from a schedule takes the schedule's channel, and its sitting's end. The
   net shows `channel` and `sitting_end` (0: none).
 - `net_checkin` `{net, station, traffic, remark}` checks a station in by hand.
@@ -661,7 +719,9 @@ it was heard on checks that station in with `via: "radio"` (audit C):
   open; with two or more open, it takes nobody by radio.
 - A net opened from a schedule during its sitting takes nobody by radio
   after the sitting's end, though it stays open.
-- A station of the amateur world (see Services) is never checked in.
+- A station of another service than the net's (its book entry's, else the
+  channel it was heard on) is never checked in by radio (see Services). A
+  net with no service takes a station of any service.
 
 A station that checked out isn't put back in by radio. The operator can
 still check anyone in by hand. `status` adds `net`, the open net's id.
@@ -786,7 +846,7 @@ available to copy.
   `frequency` sent empty is refused. A mode, use or antenna left out keeps
   the old one; a mode left out or blank is `USB` on a new channel. The
   CHANNEL form leaves out a mode left blank, so it never resets a held
-  sideband. `service` is `mars` or `amateur` (`world` is read for one
+  sideband. `service` is a service with a table (`world` is read for one
   release); left out, it keeps the channel's, and a new channel needs one.
   `label` is the channel's HFLink label: 1
   to 16 letters, digits or `- / . _`, with a letter, never a frequency, kept
@@ -803,7 +863,8 @@ available to copy.
   `channels_get_full` reads it back.
 - `channel_remove {name}`: takes a channel out of the plan.
 - `sched_put` also takes `channel`, a designator, and `sched_list` returns it.
-  A frequency there is refused, and so is an amateur channel (ask 40).
+  A frequency there is refused. The schedule's nets take the channel's
+  service.
 
 ## Tuner: the LDG AT-200PC through the core
 
@@ -927,9 +988,9 @@ is not the store.
 `{"cmd":"scanner_status"}` returns `{ok, source, reachable, polled_at,
 last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
 
-- `view`: `incoming` (a call to our own address in its world, MARS or
-  amateur, heard in the last 60 s; then `incoming {caller, channel, world,
-  end}`), `scanning`, `hold`, `recording`, `wwv`,
+- `view`: `incoming` (a call to our own address in its service, heard in
+  the last 60 s; then `incoming {caller, channel, service, world, end}`,
+  `world` the same value for one release), `scanning`, `hold`, `recording`, `wwv`,
   `starting`, `stopping`, or `no scanner` (no `link-socket`, or it isn't
   answering).
 - `scanner`: the scanner's whole status reply (greybeard-ale
@@ -947,11 +1008,14 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
   docs/amateur-world.md) sends `channel_labels` and a count; an older one
   sent `channels_khz`, which is named here and dropped (a dial named nowhere
   is `W<window>C<n>` by its place in the reply's `window`, as above). That older form is
-  read for one more release only. The newer scanner's world fields pass
-  through as they are: `world` (`mars`, `amateur` or `both`),
-  `channel_worlds`, `cycle_s`, `cycle_long`, `amateur_channels`,
-  `amateur_auto_channels`, `trim_available`, `trim_channels`, and with an
-  identity file `own`, `listen_only`, `own_error`.
+  read for one more release only. The scanner's service fields pass
+  through as they are: `channel_services` (each window channel's service,
+  null for none), `services`, `cycle_s`, `cycle_long`, `trim_available`,
+  `trim_channels`, and with an identity file `own`, `listen_only`,
+  `own_error`. From a scanner that still sends the retired world fields,
+  `channel_worlds` is passed as `channel_services` (for one release), and
+  `world` (`mars`, `amateur` or `both`) is dropped: the services worked are
+  in `services_list`.
   Fields the scanner adds later pass through, named the same way. Null
   before the first good reply; when the scanner stops answering, the last
   one stays with `scanner_stale: true`.
@@ -982,14 +1046,15 @@ empty or malformed channel or plan name, no `link-socket`.
 
 `{"cmd":"scanner_trim","on":"Y"}` (or `"N"`; `true`/`false` too) turns the
 scanner's 15 s trim on or off. The trim and the rule for it are the
-scanner's (greybeard-ale docs/amateur-world.md, "The trim"): with it on the
-scanner visits only the amateur channels where automatic control is allowed,
-never drops a MARS channel or a net slot, and keeps the setting across its
-restarts. The core holds no part of it. It forwards `trim on` or `trim off`
+scanner's, offered per service by the table's `receive.trim` (`services_list`
+shows it): with it on the scanner visits only the channels of a service with a
+trim rule that the rule keeps (`auto_only`: those where automatic control is
+allowed), never drops a channel of a service with no trim rule or a net slot,
+and keeps the setting across its restarts. The core holds no part of it. It forwards `trim on` or `trim off`
 to the scanner's control socket, as it does the orders above, and returns
 the scanner's reply, named the same way: `{ok:true, trim_active, windows,
 channels}` (`channels` a count), or `{ok:false, error}` as the scanner gives
-it (in the mars world the scanner has no trim file and refuses it).
+it (with no service worked that has a trim rule the scanner refuses it).
 `scanner_status` shows `trim_available`, `trim_channels` and `trim_active`
 from the scanner's own status. Nothing transmits.
 
@@ -1013,21 +1078,33 @@ the operator edits every other setting, the station call included.
   `records` is each kind of record and its class (ask 26, below). Each row:
   `{key, group, label, type, class, gate, applies, choices?, min?, max?,
   unit?, value, default, source, pending_restart, help?, warning?}`, or for
-  an `action` row (`amateur-calls`, `cipher`) `call` in place of the value:
+  an `action` row (`service-calls`, `cipher`) `call` in place of the value:
   the call that sets it. `type` is `text`, `int`, `bool` (`yes`/`no`),
   `choice`, `call`, `list` or `action`. `source` is `operator`, `command
-  line`, `config`, `world file` or `default`. `applies` is `now` or
+  line`, `config` or `default`. `applies` is `now` or
   `restart`; `pending_restart` is true when the saved value differs from the
-  one in force since start. `group` filters (Station, Worlds, Keying,
+  one in force since start. `group` filters (Station, Services, Keying,
   Display, Traffic, Book); locked rows show only with `all:"Y"`.
 - `settings_set {key, value, confirm?}`: `key` takes `-` or `_`
-  (`ptt_line`). A row with `gate:"confirm"` (station, world, and
+  (`ptt_line`). A row with `gate:"confirm"` (station, and
   cat-ptt when turned on) answers `{ok:false, confirm_needed:true, warning}`
   until it is sent again with `confirm:"Y"`. Reply: `{ok, key, value,
   changed, applies, restart_needed, also_set[]?, keys_made?, fingerprint?,
   note?}`. A new station call has its keys made at once (`fingerprint`) and
-  starts its own message store at the next start. A new `world` is written to
-  GALE-DIR/world, the file the scanner picks its world from.
+  starts its own message store at the next start.
+- **Turning a service off and on** is `settings_set {key:"services", value}`: `value` is the
+  names of the services to work, separated by spaces or commas (`"amateur mars"`); an empty
+  string works none. It applies now, with no confirm gate: it keys nothing. Each name must have
+  a table with `worked` true; any other is refused, naming it (`services: the S service's table
+  is not worked on this station: it cannot be turned on`, or `no table for service `S``), and
+  nothing changes. The reply adds `services[]` (worked now), `turned_on[]`, `turned_off[]` and
+  `controller` (`told`, or why the station controller was not told; the setting stands
+  either way, and the core tells it again at its next start). `settings_reset {key:"services"}`
+  works every service whose table has `worked` true, which is also the default. The row's
+  `choices` are the services whose table has `worked` true; `value` is the list in force.
+  `services_list` shows the result. For one release `settings_set {key:"world"}` is read as
+  `services`: a service name works that one alone, and `both` works every service the row
+  allows.
 - `settings_reset {key}`: drops the operator's value; the config's or the
   default stands again.
 - `keying_settings {}` returns `{ok, keying, file}`, `keying` being the
@@ -1043,12 +1120,13 @@ The new rows (asks 35, 36):
 
 | key | values | applies |
 |---|---|---|
-| `world` | `mars`, `amateur`, `both` (default: GALE-DIR/world, else mars with GALE-DIR/net_plans, else amateur) | now |
+| `services` (group Services) | the services worked, from those whose table has `worked` true (default: all of them) | now |
+| `world` | retires: the station has a list of services worked (`services`); read as `services` for one release, and never shown | now |
 | `tx-world` | retires: a send carries its own service (see Services) | now |
 | `ptt-line` | `RTS` or `DTR`; must match switch S1001 in the SCU-17; unset until chosen | now |
 | `cat-ptt` | retires: PTT is the hardware line only, and gale-key refuses to start with it on (greybeard-ale `docs/station-controller.md`) | now |
 | `engineering-readouts` | `yes`/`no`, default `no` | now |
-| `book-auto-add-heard` (group Book, ask 30) | `yes`/`no`, default `no`: MARS stations heard are added to the book | now |
+| `book-auto-add-heard` (group Book, ask 30) | `yes`/`no`, default `no`: stations heard are added to the book, in the service of the channel they were heard on | now |
 
 Two host rows are new as well, locked like the other host plumbing:
 `rx-schedule-dir` (where gale-rx's schedule files are written, ask 28) and
@@ -1060,10 +1138,20 @@ whole (temp file renamed over it) at start and on every change of a keying
 row:
 
 ```
-{"version":1,"ptt_line":"RTS"|null,"cat_ptt":false,"world":"both",
+{"version":1,"ptt_line":"RTS"|null,"cat_ptt":false,
  "engineering_readouts":false,"station":"CALL",
  "updated_at":UNIX}
 ```
+
+It no longer carries `world`, and `keying_settings` shows none. The core no longer
+writes GALE-DIR/world either: the scanner learns the services worked from the station
+controller.
+
+**Which service the station rows belong to.** None. `station` (the call in `status` and the
+settings row) is the message center's own call, the source of every message in every service.
+`own-address` is the station's own ALE address, and it is the calls of a service whose table
+names no identity file. A service whose table names one has its own calls, in that file
+(`identity_get`, below), and its station ID is sent from them.
 
 The core never keys the radio. There is no VOX setting, and none will be
 added.
@@ -1097,58 +1185,66 @@ refused:"locked", record:"channels"}`, and the core logs `refused
 channel_put: channels is locked in appliance.conf`. Reading is never
 refused. `settings_list` gives `records: [{kind, label, class, calls[]}]`.
 
-### identity_get, identity_set (the amateur world's own addresses)
+### identity_get, identity_set (each service's own calls)
 
-The calls this station answers to in the amateur world, kept apart from
-MARS's `own-address` file (greybeard-ale docs/amateur-world.md). The
-kiosk's startup call prompt saves through `identity_set`.
+The calls this station answers to and identifies with in one service, from the file its table
+names (`keying.identity_file`, under GALE-DIR, or `--SERVICE-own-address`; see Services). A
+service whose table names no file has none, and these calls refuse it: `the S service keys
+without a call of its own: its calls are the station's own address`. No service's file may be
+the station's `own-address` file. The kiosk's startup call prompt saves through `identity_set`.
 
-- `identity_get {}` returns `{ok, world:"amateur", file_found, addresses[],
-  listen_only}`.
-- `identity_set {addresses}`: `addresses` is one string, the calls separated
-  by spaces or commas (`"N0CALL N0CALL@"`); each is 1 to 15 of A-Z, 0-9 and
-  @, case-folded, duplicates dropped, at most 32. An empty string means no
-  call: the scanner listens only. The core writes the `amateur-own-address`
-  file (default GALE-DIR/amateur/own_address.txt) whole: a temp file renamed
-  over it, file mode 600, folder 700. It then sends `reload-identity` to the
-  scanner's control socket. Reply: `{ok, world, addresses[], listen_only,
-  scanner_reloaded, scanner_own[]?, scanner_own_error?, note?}`. When the
-  scanner can't be told, the save still stands and `note` says the scanner
-  reads the file at its next start.
+- `identity_get {service}` returns `{ok, service, world, file_found, addresses[], listen_only,
+  own_error}` (`world` the same value, for one release). `listen_only` is true when the table's
+  `listen_only_without_call` is set and no address matches its `call_pattern`. `own_error` is
+  why the file could not be read, or null.
+- `identity_get {}` returns `{ok, identities[]}`, one entry as above for each service whose
+  table names an identity file. For one release, when exactly one service does, the reply also
+  carries that entry's fields at the top, as before.
+- `identity_set {service, addresses}`: `addresses` is one string, the calls separated by spaces
+  or commas (`"N0CALL N0CALL@"`); each is 1 to 15 of A-Z, 0-9 and @, case-folded, duplicates
+  dropped, at most 32. An empty string means no call: a service with
+  `listen_only_without_call` then only listens. The core writes the service's file whole: a
+  temp file renamed over it, file mode 600, folder 700. It then sends `reload-identity` to the
+  scanner's control socket. Reply: `{ok, service, world, addresses[], listen_only,
+  scanner_reloaded, scanner_own[]?, scanner_own_error?, note?}`. When the scanner can't be
+  told, the save still stands and `note` says the scanner reads the file at its next start.
+  For one release `service` may be left out when exactly one service's table names an
+  identity file; otherwise it is refused: `identity_set: name the service`.
 
-Refused: a bad address (the file is left as it was) and the amateur file set
-to MARS's own-address file.
+Refused: a bad address (the file is left as it was), a service with no table or no identity
+file, and a service's file set to the station's own-address file.
 
-In training (ask 39) `identity_set` checks the addresses exactly as above and
-writes nothing: the amateur address file belongs to the whole box, not the
-practice station, and the scanner reads it live, so practice must never change
-what the real station answers to. The reply is `{ok, training:true, world,
-addresses[], listen_only, written:false, scanner_reloaded:false, note}`; a bad
-address is refused as usual. `identity_get` in training reads the real file.
+In training (ask 39) `identity_set` checks the addresses exactly as above and writes nothing:
+the identity files belong to the whole box, not the practice station, and the scanner reads
+them live, so practice must never change what the real station answers to. The reply is
+`{ok, training:true, service, world, addresses[], listen_only, written:false,
+scanner_reloaded:false, note}`; a bad address is refused as usual. `identity_get` in training
+reads the real file.
 
 ### word_feed
 
-`{"cmd":"word_feed","world":"mars","limit":50,"since":UNIX,"incoming_s":60}` returns the
-ALE transmissions in the newest word log, newest first, put back together as
-greybeard-ale's `lqa_db.py` does (per channel; a gap over 1.2 s starts a new
-one):
+`{"cmd":"word_feed","service":"S","limit":50,"since":UNIX,"incoming_s":60}` returns the
+ALE transmissions in a service's newest word log, newest first, put back together as
+greybeard-ale's `lqa_db.py` does (per channel; a gap over 1.2 s starts a new one):
 
-- `world`: which world's log this is, `mars` (the default) or `amateur`.
-  The worlds keep separate logs (`words`, and `amateur-words`, default
-  GALE-DIR/amateur/words) and never mix in one reply.
-- `transmissions[]`: `{start, end, channel, world, caller, called[], kind, words,
-  sinad, gaps, open, amd[]}`. `world` is the words' own, else the channel's
-  `chan` line in the plan, else `mars`. `kind` is `sounding`, `call`, `call-partial`,
-  `call-end` or `unknown`; `gaps` counts words decoded across lost samples;
-  `open` is true while the channel may still be adding words (5 s); `amd` holds
-  the short text messages sent in it.
-- `incoming`: the newest call to one of our own addresses in that world in
-  the last `incoming_s` seconds, `{caller, called[], channel, world, end}`,
-  or null. MARS calls are checked against the `own-address` file, amateur
-  ones against `amateur-own-address` (default
-  GALE-DIR/amateur/own_address.txt); `own_address_file` and
-  `amateur_own_address_file` say whether each was found.
-- `last_word {unix, channel, world, window, sinad, engine}`, `last_hour {words, gaps,
+- `service` (`world` for one release): whose log this is, any service with a table. Each
+  service keeps its own log (its table's `data.word_log`, or `--SERVICE-words`; see Services),
+  and no reply mixes two. With no `service` the reply is from the station's `words` log, the
+  scanner's own, and each row carries its own service. The reply says `service` (null for the
+  station's log) and `world`, the same value, for one release.
+- `transmissions[]`: `{start, end, channel, service, world, caller, called[], kind, words,
+  sinad, gaps, open, amd[]}`. `service` is the words' own (the scanner's `service`, or its
+  `world` for one release), else the service of the channel plan's channel on that dial, else
+  the log's service, else null; never a default. `world` is the same value, for one release.
+  `kind` is `sounding`, `call`, `call-partial`, `call-end` or `unknown`; `gaps` counts words
+  decoded across lost samples; `open` is true while the channel may still be adding words
+  (5 s); `amd` holds the short text messages sent in it.
+- `incoming`: the newest call to one of our own addresses in that service in the last
+  `incoming_s` seconds, `{caller, called[], channel, service, world, end}`, or null. A call is
+  checked against the calls of the transmission's service (its identity file, else the
+  station's `own-address`). `own_address_file` says whether the station's own-address file was
+  found, and `identity_file` whether the service's was (null for none).
+- `last_word {unix, channel, service, world, window, sinad, engine}`, `last_hour {words, gaps,
   local, station, remote, primary, partial}` (`partial`: the log read didn't
   reach an hour back). The counts go by each word's `engine`: `station` is the
   terminal's own engine and `remote` the overflow engine, both primary decodes
@@ -1158,11 +1254,15 @@ one):
 
 ### heard_stations
 
-`{"cmd":"heard_stations","limit":200}` returns `stations[]`: `{address, name,
-favourite, last_heard, last_channel, heard_24h, heard, channels, best_sinad}`,
+`{"cmd":"heard_stations","limit":200,"service":"S"}` returns `stations[]`: `{address, name,
+favourite, last_heard, last_channel, heard_24h, heard, channels, best_sinad, service}`,
 the most recently heard first, then favourites not heard yet (`last_heard`
 null). `source` is `lqa` (the LQA database, read only; stamps before the replay
 cut-off left out) or `word log` (no database: from the recent calls).
+`service` (`world` for one release) reads one service only: the LQA rows tagged
+with it (the database's `world` column), or that service's word log. Without it
+every service is read, and each station row says its `service` (null when its
+rows carry none). The reply says `service` too.
 Favourites come from the favourites file (`ADDRESS [name]` per line); the box
 doesn't edit it.
 
@@ -1194,7 +1294,10 @@ doesn't edit it.
 first: `{id, name, size, open, start?, seconds?, trigger?, channel?, window?,
 clock?, lost_s?, modems, payloads}`. `id`: the recording's opaque id for
 `capture_audio`, `c` and 16 hex digits taken from the sha256 of its name, so
-it is the same on every read and holds nothing of the name. `open`: no sidecar
+it is the same on every read and holds nothing of the name. `name` is the
+recording's file name with the dial the engine writes in it replaced by the
+channel's name (as everywhere above: `..._<CHANNEL>_...`), so it carries no
+frequency. Clients name a recording by `id`, never by `name`. `open`: no sidecar
 yet (being written, or cut off). `modems`: a modem verdict file is beside it;
 `payloads`: decoded payload files. Playback is `capture_audio`, below. A voice decode
 derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n 1-11), is a
@@ -2201,8 +2304,7 @@ meaning.*
 ### standing_prepare, standing_off: automatic sends
 
 Routing, machine-mode answers and auto-QSL key under a standing grant per
-mode, `machine`, `routing` or `auto_qsl`, each for one service. The core never
-asks for `amateur_auto`. A mode goes on only through the same prepare and y,
+mode, `machine`, `routing` or `auto_qsl`, each for one service. A mode goes on only through the same prepare and y,
 sent through the controller. With `link = controller` the grant, revocation
 and EMCON work exactly as below, through the controller's local `grant` and
 `revoke`, and gale-key keeps its standing-grant gate. Each written frame of a
@@ -2218,8 +2320,8 @@ controller keys it as control automatic (greybeard-ale
 
 then `key_confirm` with that `prepare_id` and `confirm` `Y` sends `grant` →
 `{"ok":true,"kind":"standing","mode":"routing","service":"S","on":true,"controller":{...}}`.
-It is refused under EMCON. Until stage 5 it is also refused for a service whose
-automatic modes do not run today (see Services).
+It is refused under EMCON, and for a service whose table's `automatic_modes` does not
+list the mode, or that is off on this station (see Services).
 `key_cancel` drops it as for a send.
 
 While a mode is on, each written burst of that mode is keyed with
