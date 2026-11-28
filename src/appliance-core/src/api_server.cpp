@@ -2793,6 +2793,21 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         }
     }
 
+    // First start's question, asked of the running station (docs/api.md,
+    // "First start"): the call is set, so no setup. The real box, training
+    // or not.
+    if (cmd == "setup_status") {
+        JsonWriter w;
+        w.begin_object()
+            .field("ok", true)
+            .field("setup_needed", false)
+            .field("call", core.station())
+            .field("next", "The call is set. The station is running.")
+            .end_object();
+        return w.str();
+    }
+    if (cmd == "setup_station") return error_reply("this box's call is already set to " + core.station());
+
     // Training: turned on and off here, on the real station.
     if (cmd == "training" || cmd == "training_status") {
         auto t = training_for(core);
@@ -3347,7 +3362,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (auto r = handle_ops(core, cmd, req)) return *r;
 
     return error_reply(
-        "unknown cmd; use status, services_list, key_prepare, standing_prepare, key_confirm, key_cancel, standing_off, key_status, scanner_status, scanner_hold, scanner_release, scanner_record, scanner_plan, word_feed, identity_get, identity_set, settings_list, settings_set, settings_reset, keying_settings, station_health, captures_list, heard_stations, tuner_status, tuner_channel, send, list, get, queue, log, emcon, cancel, hold, release, requeue, link_format, orderwire, rx_raw, overdue, send_file, get_file, send_acp127, send_acp126, send_chat, parse_acp127, "
+        "unknown cmd; use status, services_list, key_prepare, standing_prepare, key_confirm, key_cancel, standing_off, key_status, scanner_status, scanner_hold, scanner_release, scanner_record, scanner_plan, scanner_trim, receivers_status, rx_log, word_feed, identity_get, identity_set, settings_list, settings_set, settings_reset, keying_settings, station_health, captures_list, capture_audio, heard_stations, setup_status, tuner_status, tuner_channel, send, list, get, queue, log, emcon, cancel, hold, release, requeue, link_format, orderwire, rx_raw, overdue, send_file, get_file, send_acp127, send_acp126, send_chat, parse_acp127, "
         "parse_traffic, compose_templates, compose_form, compose_check, compose_send, compose_advise, key_import, keys_list, key_zeroize, key_open, cipher_status, cipher_install, cipher_remove, station_card, station_backup, station_restore, card_import, cards_list, card_check, card_send, net_tape, tape_seal, or the book's calls (docs/api.md): book_*, net_*, sched_*, duty_*, log_add, station_log, report_monthly");
 }
 
