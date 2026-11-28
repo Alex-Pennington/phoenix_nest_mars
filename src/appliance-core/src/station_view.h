@@ -32,6 +32,8 @@
 //   captures       the engine's capture folder (the core's --captures, else GALE/captures)
 //   captures-fallback  where the engine writes captures while the store fails
 //                  (the core's --captures-fallback; no default: not read)
+//   modem-rx       the receive event log's day files (default GALE/modem-rx)
+//   modem-rx-fallback  where its writer goes while the store fails (no default)
 //   store-root     the data store's mount point; when set, every reply says
 //                  whether it is mounted (no default: not checked)
 // On Gangleri they point under /srv/greybeard-store/greybeard-ale/gangleri/.
@@ -61,6 +63,10 @@ struct Paths {
     // The amateur world's word log prefix (its words never land in MARS's);
     // default amateur/words.
     std::string amateur_words;
+    // The receive event log (greybeard-ale docs/rx-events.md): its folder of
+    // rx-YYYYMMDD.jsonl day files, default modem-rx; and its writer's
+    // fallback folder (no default: not read).
+    std::string modem_rx, modem_rx_fallback;
     // Each empty one filled with its default under gale_dir ("." when empty).
     Paths resolved() const;
 };
@@ -142,7 +148,8 @@ std::map<std::string, std::string> amateur_calls();
 std::string name_channels(const std::string& reply_json, const ChannelNames& names);
 
 // The calls: scanner_status, scanner_hold, scanner_release, scanner_record,
-// scanner_plan, word_feed, station_health, captures_list, heard_stations.
+// scanner_plan, scanner_trim, word_feed, station_health, captures_list, capture_audio, rx_log,
+// receivers_status, heard_stations.
 // nullopt for any other cmd.
 std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
 

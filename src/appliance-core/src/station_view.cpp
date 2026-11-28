@@ -1,10 +1,13 @@
 #include "station_view.h"
 
 #include "channels.h"
+#include "filemsg.h"
+#include "gale_key.h"
 #include "core.h"
 #include "json.h"
 #include "link_monitor.h"
 #include "ops.h"
+#include "sha256.h"
 
 #include <sqlite3.h>
 #include <fcntl.h>
@@ -15,6 +18,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -929,6 +933,159 @@ bool voice_decode(const std::string& n) {
     return v >= 1 && v <= 11;
 }
 
+// A capture's opaque id (docs/api.md, captures_list): "c" and 16 hex digits of
+// the sha256 of its name. The name holds the dial; the id holds none of it.
+std::string capture_id(const std::string& base) { return "c" + sha256_hex(base).substr(0, 16); }
+
+// One recording in the capture folders: its folder and its name (no .wav).
+struct CaptureFile {
+    std::string dir, base;
+};
+
+// Every recording in captures, then captures-fallback (a name in both, once,
+// from the store's folder), as captures_list lists them.
+std::vector<CaptureFile> capture_files(const Paths& p) {
+    std::vector<CaptureFile> out;
+    std::set<std::string> seen;
+    std::error_code ec;
+    for (const std::string* d : {&p.captures, &p.captures_fallback}) {
+        if (d->empty() || (d == &p.captures_fallback && *d == p.captures)) continue;
+        if (!fs::is_directory(*d, ec)) continue;
+        std::vector<std::string> here;
+        for (auto& e : fs::directory_iterator(*d, ec)) {
+            std::string n = e.path().filename().string();
+            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".wav") == 0 && !voice_decode(n) && e.is_regular_file(ec))
+                here.push_back(n.substr(0, n.size() - 4));
+        }
+        std::sort(here.begin(), here.end());
+        for (auto& b : here)
+            if (seen.insert(b).second) out.push_back({*d, b});
+    }
+    return out;
+}
+
+std::optional<CaptureFile> capture_by_id(const Paths& p, const std::string& id) {
+    if (id.size() != 17 || id[0] != 'c') return std::nullopt;
+    for (auto& c : capture_files(p))
+        if (capture_id(c.base) == id) return c;
+    return std::nullopt;
+}
+
+uint32_t le32(const unsigned char* b) {
+    return static_cast<uint32_t>(b[0]) | static_cast<uint32_t>(b[1]) << 8 | static_cast<uint32_t>(b[2]) << 16 |
+           static_cast<uint32_t>(b[3]) << 24;
+}
+uint16_t le16(const unsigned char* b) { return static_cast<uint16_t>(b[0] | b[1] << 8); }
+
+// A PCM WAV's layout, read from its header: where the samples are and their form.
+struct WavInfo {
+    int rate = 0, channels = 0, bits = 0;
+    uint64_t data_at = 0, data_bytes = 0;
+};
+
+// The WAV's header, read only. Empty why: playable (16-bit PCM, 1 or 2
+// channels, 1000 to 192000 Hz).
+bool read_wav_info(std::ifstream& f, uint64_t file_size, WavInfo* w, std::string* why) {
+    unsigned char h[12];
+    if (!f.read(reinterpret_cast<char*>(h), 12) || std::memcmp(h, "RIFF", 4) != 0 || std::memcmp(h + 8, "WAVE", 4) != 0) {
+        *why = "not playable: not a RIFF WAVE file";
+        return false;
+    }
+    uint64_t at = 12;
+    bool fmt = false;
+    int format = 0;
+    while (at + 8 <= file_size) {
+        unsigned char c[8];
+        f.seekg(static_cast<std::streamoff>(at));
+        if (!f.read(reinterpret_cast<char*>(c), 8)) break;
+        uint64_t len = le32(c + 4);
+        if (std::memcmp(c, "fmt ", 4) == 0) {
+            unsigned char b[40] = {};
+            size_t n = static_cast<size_t>(std::min<uint64_t>(len, sizeof b));
+            if (n < 16 || !f.read(reinterpret_cast<char*>(b), static_cast<std::streamsize>(n))) break;
+            format = le16(b);
+            w->channels = le16(b + 2);
+            w->rate = static_cast<int>(le32(b + 4));
+            w->bits = le16(b + 14);
+            // WAVE_FORMAT_EXTENSIBLE: the sub-format's first two bytes.
+            if (format == 0xFFFE && n >= 26) format = le16(b + 24);
+            fmt = true;
+        } else if (std::memcmp(c, "data", 4) == 0) {
+            if (!fmt) break;
+            w->data_at = at + 8;
+            // A header written before the length was known says 0 or more
+            // than is there: the samples are what the file holds.
+            uint64_t have = file_size - w->data_at;
+            w->data_bytes = (len == 0 || len > have) ? have : len;
+            if (format != 1 || w->bits != 16 || w->channels < 1 || w->channels > 2 || w->rate < 1000 ||
+                w->rate > 192000) {
+                *why = "not playable: the core plays 16-bit PCM WAV, 1 or 2 channels, 1000 to 192000 Hz";
+                return false;
+            }
+            return true;
+        }
+        at += 8 + len + (len & 1);
+    }
+    *why = "not playable: no sound data in the file";
+    return false;
+}
+
+constexpr double kAudioMaxS = 60;           // max_s at most
+constexpr double kAudioDefaultS = 30;
+constexpr uint64_t kAudioMaxBytes = 720 * 1024;  // base64 of it stays under the 1 MiB frame
+
+std::string capture_audio(std::map<std::string, std::string>& req) {
+    Paths p = paths();
+    const std::string id = req["id"];
+    if (id.empty()) return error_reply("id: the recording's id, as captures_list gives it");
+    double from = 0, max_s = kAudioDefaultS;
+    if (!req["from_s"].empty() && (!plain_decimal(req["from_s"], &from) || from < 0 || !std::isfinite(from)))
+        return error_reply("from_s: seconds from the start, 0 or more");
+    if (!req["max_s"].empty() && (!plain_decimal(req["max_s"], &max_s) || max_s <= 0 || !std::isfinite(max_s)))
+        return error_reply("max_s: above 0 (at most 60 are sent)");
+    max_s = std::min(max_s, kAudioMaxS);
+    auto c = capture_by_id(p, id);
+    if (!c) return error_reply("id: no recording with that id");
+    std::error_code ec;
+    // No sidecar yet: the engine is still writing it (or it was cut off).
+    if (!fs::is_regular_file(fs::path(c->dir) / (c->base + ".json"), ec))
+        return error_reply("that recording is still being written");
+    const fs::path wav = fs::path(c->dir) / (c->base + ".wav");
+    uint64_t size = fs::file_size(wav, ec);
+    if (ec) return error_reply("that recording can't be read now");
+    std::ifstream f(wav, std::ios::binary);  // read only
+    if (!f) return error_reply("that recording can't be read now");
+    WavInfo w;
+    std::string why;
+    if (!read_wav_info(f, size, &w, &why)) return error_reply(why);
+    const uint64_t frame = static_cast<uint64_t>(w.channels) * 2;
+    const uint64_t frames = w.data_bytes / frame;
+    const uint64_t first = std::min<uint64_t>(frames, static_cast<uint64_t>(std::floor(from * w.rate)));
+    uint64_t want = static_cast<uint64_t>(std::floor(max_s * w.rate));
+    want = std::min<uint64_t>(want, kAudioMaxBytes / frame);
+    want = std::min<uint64_t>(want, frames - first);
+    std::string pcm(static_cast<size_t>(want * frame), '\0');
+    if (want) {
+        f.seekg(static_cast<std::streamoff>(w.data_at + first * frame));
+        if (!f.read(pcm.data(), static_cast<std::streamsize>(pcm.size())))
+            return error_reply("that recording can't be read now");
+    }
+    JsonWriter o;
+    o.begin_object()
+        .field("ok", true)
+        .field("id", id)
+        .field("rate", w.rate)
+        .field("channels", w.channels)
+        .raw("from_s", num_text(static_cast<double>(first) / w.rate))
+        .raw("seconds", num_text(static_cast<double>(want) / w.rate))
+        .raw("total_s", num_text(static_cast<double>(frames) / w.rate))
+        .field("done", first + want >= frames)
+        .field("pcm", filemsg::base64(pcm));
+    write_store(o, p);
+    o.end_object();
+    return o.str();
+}
+
 std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     int limit = int_arg(req, "limit", 20, 1, 200);
@@ -971,7 +1128,7 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         const std::string& dir = wav_dir[n];
         const std::set<std::string>& here = files[dir];
         std::string base = n.substr(0, n.size() - 4);
-        w.begin_object().field("name", base);
+        w.begin_object().field("id", capture_id(base)).field("name", base);
         if (fb_set) w.field("fallback", dir == p.captures_fallback);
         auto sz = fs::file_size(fs::path(dir) / n, ec);
         if (ec) w.field_null("size");
@@ -1007,6 +1164,409 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     return w.str();
 }
 
+// ---- rx_log: the receive event log (greybeard-ale docs/rx-events.md) --------
+//
+// The decoders write it; the core reads it and passes lines on. Never written.
+
+constexpr uint64_t kRxReadBytes = 4u << 20;  // a list or tail read, both folders together
+constexpr uint64_t kRxRefBytes = 16u << 20;  // a ref read
+constexpr int kRxMaxLimit = 500;
+
+// The schema's fields, in the writer's order. Nothing else is passed on.
+const char* const kRxFields[] = {"t",     "stream", "src",    "event",  "waveform", "mode", "quality_db",
+                                 "eom",   "bytes",  "sha256", "result", "why",      "ref",  "decoder"};
+
+// A number then Hz, kHz or MHz (the writer refuses one; a line holding one is
+// not sent on).
+bool rx_freq(const std::string& s) {
+    std::string l;
+    for (char c : s) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (size_t i = l.find("hz"); i != std::string::npos; i = l.find("hz", i + 1)) {
+        size_t j = i;
+        if (j > 0 && (l[j - 1] == 'k' || l[j - 1] == 'm')) --j;
+        while (j > 0 && l[j - 1] == ' ') --j;
+        if (j > 0 && std::isdigit(static_cast<unsigned char>(l[j - 1]))) return true;
+    }
+    return false;
+}
+
+struct RxLine {
+    std::string t, stream, result, ref, json;
+    uint64_t seq = 0;  // read order across both folders: a later write has a higher seq
+};
+
+// One log line as the reply carries it, or false (not a schema line, or
+// holding a frequency).
+bool rx_line(const std::string& text, RxLine* out) {
+    JsonValue v;
+    if (!parse_json(text, v) || !v.is_object()) return false;
+    for (const char* k : {"t", "stream", "event"}) {
+        const JsonValue* x = v.get(k);
+        if (!x || x->type != JsonValue::Type::String || x->s.empty()) return false;
+    }
+    JsonWriter w;
+    w.begin_object();
+    for (const char* k : kRxFields) {
+        const JsonValue* x = v.get(k);
+        if (!x) continue;
+        if (x->type == JsonValue::Type::String) {
+            if (rx_freq(x->s)) return false;
+            w.field(k, printable(x->s));
+        } else if (x->type == JsonValue::Type::Number && std::isfinite(x->n)) {
+            w.raw(k, num_text(x->n));
+        } else if (x->type == JsonValue::Type::Bool) {
+            w.field(k, x->b);
+        }
+    }
+    w.end_object();
+    out->t = printable(str(v, "t"));
+    out->stream = printable(str(v, "stream"));
+    out->result = printable(str(v, "result"));
+    out->ref = printable(str(v, "ref"));
+    out->json = w.str();
+    return true;
+}
+
+// A folder's day files, rx-YYYYMMDD.jsonl, by day (oldest first).
+std::vector<std::pair<std::string, std::string>> rx_days(const std::string& dir) {
+    std::vector<std::pair<std::string, std::string>> out;  // (day, path)
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return out;
+    for (auto& e : fs::directory_iterator(dir, ec)) {
+        std::string n = e.path().filename().string();
+        if (n.size() != 17 || n.rfind("rx-", 0) != 0 || n.compare(11, 6, ".jsonl") != 0) continue;
+        std::string day = n.substr(3, 8);
+        if (day.find_first_not_of("0123456789") != std::string::npos || !e.is_regular_file(ec)) continue;
+        out.emplace_back(day, e.path().string());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Where a folder's newest day file had got to: its day and the byte after its
+// last whole line.
+struct RxMark {
+    std::string day;  // "" none
+    uint64_t at = 0;
+};
+
+// The cursor: "m=DAY.AT;f=DAY.AT" (m the store's folder, f the fallback).
+std::string rx_cursor(const RxMark& m, const RxMark& f) {
+    auto one = [](const RxMark& x) { return (x.day.empty() ? std::string("0") : x.day) + "." + std::to_string(x.at); };
+    return "m=" + one(m) + ";f=" + one(f);
+}
+bool rx_parse_cursor(const std::string& c, RxMark* m, RxMark* f) {
+    auto one = [](const std::string& s, RxMark* x) {
+        size_t dot = s.find('.');
+        if (dot == std::string::npos) return false;
+        std::string day = s.substr(0, dot), at = s.substr(dot + 1);
+        if (day != "0" && (day.size() != 8 || day.find_first_not_of("0123456789") != std::string::npos)) return false;
+        if (at.empty() || at.size() > 15 || at.find_first_not_of("0123456789") != std::string::npos) return false;
+        x->day = day == "0" ? "" : day;
+        x->at = std::stoull(at);
+        return true;
+    };
+    size_t semi = c.find(';');
+    if (c.rfind("m=", 0) != 0 || semi == std::string::npos || c.compare(semi + 1, 2, "f=") != 0) return false;
+    return one(c.substr(2, semi - 2), m) && one(c.substr(semi + 3), f);
+}
+
+// Reads one folder's lines, newest day first, each day from `from` (the
+// cursor's day: its offset; a later day: 0) to its last whole line, while
+// *budget lasts. Days before `from.day` aren't read. *mark: where the newest
+// file had got to. *cut: lines were left unread for the budget.
+void rx_read_folder(const std::string& dir, const RxMark& from, uint64_t* budget, std::vector<RxLine>* out,
+                    uint64_t* seq, RxMark* mark, bool* cut, int* dropped) {
+    auto days = rx_days(dir);
+    bool newest = true;
+    for (auto it = days.rbegin(); it != days.rend(); ++it) {
+        if (!from.day.empty() && it->first < from.day) break;
+        if (*budget == 0) {  // nothing read here, so the mark stays where it was
+            *cut = true;
+            break;
+        }
+        std::error_code ec;
+        uint64_t size = fs::file_size(it->second, ec);
+        if (ec) continue;
+        uint64_t start = (!from.day.empty() && it->first == from.day && from.at <= size) ? from.at : 0;
+        std::ifstream f(it->second, std::ios::binary);
+        if (!f) continue;
+        uint64_t len = size - start;
+        bool cut_here = false;
+        if (len > *budget) {
+            start = size - *budget;
+            len = *budget;
+            cut_here = true;
+        }
+        std::string text(static_cast<size_t>(len), '\0');
+        f.seekg(static_cast<std::streamoff>(start));
+        if (len && !f.read(text.data(), static_cast<std::streamsize>(len))) continue;
+        *budget -= len;
+        size_t last_nl = text.rfind('\n');
+        if (newest) {
+            mark->day = it->first;
+            mark->at = last_nl == std::string::npos ? start : start + last_nl + 1;
+            newest = false;
+        }
+        if (last_nl == std::string::npos) text.clear();
+        else text.resize(last_nl + 1);  // a line still being written waits for the next read
+        size_t b = 0;
+        if (cut_here) {  // the cut fell inside a line: from the next whole one
+            size_t nl = text.find('\n');
+            b = nl == std::string::npos ? text.size() : nl + 1;
+        }
+        // In file order, so seq follows the writes.
+        std::vector<RxLine> here;
+        while (b < text.size()) {
+            size_t e = text.find('\n', b);
+            std::string line = text.substr(b, e - b);
+            b = e + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            RxLine l;
+            if (rx_line(line, &l)) here.push_back(std::move(l));
+            else ++*dropped;
+        }
+        // Older days are read later but written earlier: they go in front,
+        // so *out is in write order and seq (below) follows it.
+        out->insert(out->begin(), here.begin(), here.end());
+        if (cut_here) {
+            *cut = true;
+            break;
+        }
+    }
+    for (auto& l : *out)
+        if (l.seq == 0) l.seq = ++*seq;
+}
+
+bool rx_stream_matches(const std::string& stream, const std::string& want) {
+    return want.empty() || stream == want || (stream.size() > want.size() && stream.compare(0, want.size(), want) == 0 &&
+                                              stream[want.size()] == ':');
+}
+
+std::string rx_lines_json(const std::vector<const RxLine*>& lines) {
+    std::string s = "[";
+    for (size_t i = 0; i < lines.size(); ++i) s += (i ? "," : "") + lines[i]->json;
+    return s + "]";
+}
+
+// The recording a burst came from: a capture whose name starts with the ref's
+// UTC start (the engine names a capture by its start, then a tag).
+void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::string& ref, const std::string& source) {
+    const std::string start = ref.substr(0, ref.find('#'));
+    std::optional<CaptureFile> hit;
+    if (start.size() == 16 && start[8] == 'T' && start[15] == 'Z')
+        for (auto& c : capture_files(p))
+            if (c.base.rfind(start + "_", 0) == 0) {
+                hit = c;
+                break;
+            }
+    if (!hit) {
+        w.field_null("capture").field("why", "the recording it came from is not in the capture folders the core reads");
+        return;
+    }
+    ChannelNames names(core);
+    w.begin_object("capture").field("id", capture_id(hit->base)).field("source", printable(source));
+    JsonValue d;
+    double mt = 0;
+    std::string why;
+    bool side = read_json_file((fs::path(hit->dir) / (hit->base + ".json")).string(), &d, &mt, &why);
+    if (side && num(d, "utc_start_unix")) {
+        w.field("start", rounded(num(d, "utc_start_unix")->n));
+    } else {
+        struct tm tm {};
+        if (strptime(start.c_str(), "%Y%m%dT%H%M%SZ", &tm)) w.field("start", static_cast<long long>(timegm(&tm)));
+    }
+    if (side) {
+        if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
+        std::string label = str(d, "label");
+        if (label.empty())
+            if (auto k = num(d, "khz")) label = names.name(k->n);
+        if (!label.empty()) w.field("channel", printable(label));
+    }
+    w.end_object();
+}
+
+std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
+    Paths p = paths();
+    std::error_code ec;
+    const bool main_there = fs::is_directory(p.modem_rx, ec);
+    const bool fb_set = !p.modem_rx_fallback.empty() && p.modem_rx_fallback != p.modem_rx;
+    const bool fb_there = fb_set && fs::is_directory(p.modem_rx_fallback, ec);
+    const bool by_ref = req.count("ref") && !req["ref"].empty();
+    JsonWriter w;
+    if (!main_there && !fb_there) {
+        w.begin_object().field("ok", true).field("available", false).field("why", "no modem-rx folder at " + p.modem_rx);
+        if (by_ref) w.field("ref", printable(req["ref"]));
+        w.begin_array("lines").end_array();
+        write_store(w, p);
+        w.end_object();
+        return w.str();
+    }
+    if (by_ref) {
+        const std::string ref = req["ref"];
+        if (ref.size() > 100) return error_reply("ref: no burst with that ref in the log");
+        RxMark from;  // the ref's day on: a verdict may come the next day
+        if (ref.size() >= 8 && ref.substr(0, 8).find_first_not_of("0123456789") == std::string::npos)
+            from.day = ref.substr(0, 8);
+        uint64_t budget = kRxRefBytes, seq = 0;
+        std::vector<RxLine> all, fb;
+        RxMark m1, m2;
+        bool cut = false;
+        int dropped = 0;
+        if (main_there) rx_read_folder(p.modem_rx, from, &budget, &all, &seq, &m1, &cut, &dropped);
+        if (fb_there) rx_read_folder(p.modem_rx_fallback, from, &budget, &fb, &seq, &m2, &cut, &dropped);
+        all.insert(all.end(), fb.begin(), fb.end());
+        std::vector<const RxLine*> hit;
+        for (auto& l : all)
+            if (l.ref == ref) hit.push_back(&l);
+        if (hit.empty()) return error_reply("ref: no burst with that ref in the log");
+        std::stable_sort(hit.begin(), hit.end(), [](const RxLine* a, const RxLine* b) {
+            return a->t != b->t ? a->t < b->t : a->seq < b->seq;
+        });
+        std::string source = hit.front()->stream.substr(0, hit.front()->stream.find(':'));
+        w.begin_object().field("ok", true).field("available", true).field("ref", printable(ref)).raw("lines",
+                                                                                                    rx_lines_json(hit));
+        write_ref_capture(w, core, p, ref, source);
+        write_store(w, p);
+        w.end_object();
+        return w.str();
+    }
+    int limit = int_arg(req, "limit", 100, 1, kRxMaxLimit);
+    const std::string stream = req["stream"], result = req["result"];
+    RxMark from_m, from_f;
+    const bool tail = req.count("since") && !req["since"].empty();
+    if (tail && !rx_parse_cursor(req["since"], &from_m, &from_f))
+        return error_reply("since: a cursor from an earlier rx_log reply");
+    // A tail read starts each folder at its cursor; a folder the cursor never
+    // saw (day 0) is read whole, within the budget.
+    uint64_t budget = kRxReadBytes, seq = 0;
+    std::vector<RxLine> all, fb;
+    RxMark m1 = from_m, m2 = from_f;
+    bool cut = false;
+    int dropped = 0;
+    if (main_there) rx_read_folder(p.modem_rx, tail ? from_m : RxMark{}, &budget, &all, &seq, &m1, &cut, &dropped);
+    if (fb_there)
+        rx_read_folder(p.modem_rx_fallback, tail ? from_f : RxMark{}, &budget, &fb, &seq, &m2, &cut, &dropped);
+    all.insert(all.end(), fb.begin(), fb.end());
+    std::vector<const RxLine*> hit;
+    for (auto& l : all)
+        if (rx_stream_matches(l.stream, stream) && (result.empty() || l.result == result)) hit.push_back(&l);
+    std::stable_sort(hit.begin(), hit.end(), [](const RxLine* a, const RxLine* b) {
+        return a->t != b->t ? a->t > b->t : a->seq > b->seq;
+    });
+    const bool more = hit.size() > static_cast<size_t>(limit) || cut;
+    if (hit.size() > static_cast<size_t>(limit)) hit.resize(static_cast<size_t>(limit));
+    w.begin_object()
+        .field("ok", true)
+        .field("available", true)
+        .raw("lines", rx_lines_json(hit))
+        .field("cursor", rx_cursor(m1, m2))
+        .field("more", more);
+    if (dropped) w.field("dropped", dropped);
+    if (fb_set) w.field("store_folder", main_there).field("fallback_folder", fb_there);
+    write_store(w, p);
+    w.end_object();
+    return w.str();
+}
+
+// ---- receivers_status: where each receiver is, as its driver reports it ------
+//
+// The core decides nothing here. rsp2 is the scanner's status (link-socket),
+// ft897 the station controller's (controller-socket); both are polled already.
+// The receiver words are the receive event log's stream heads (rx-events.md).
+
+void write_rsp2(JsonWriter& w, Core& core) {
+    w.begin_object().field("receiver", "rsp2");
+    LinkMonitor* lm = core.link_monitor();
+    if (!lm) {
+        w.field("available", false).field("why", "no scanner socket is set (link-socket)").end_object();
+        return;
+    }
+    LinkState s = lm->state();
+    if (!s.reachable || s.raw.empty()) {
+        std::string why = s.polled_at == 0 ? "the scanner hasn't answered yet" : "the scanner isn't answering";
+        if (!s.error.empty()) why += ": " + no_frequency(printable(s.error));
+        w.field("available", false).field("why", why).end_object();
+        return;
+    }
+    JsonValue v;
+    parse_json(s.raw, v);
+    std::string state = s.scanner == "scan" ? "scanning" : printable(s.scanner);
+    long long window = 0;
+    if (auto x = num(v, "window")) window = rounded(x->n);
+    std::string plan = no_frequency(printable(s.plan));
+    std::string label = plan.empty() ? "" : plan + (window > 0 ? ":" + std::to_string(window) : "");
+    std::string why;
+    if (s.scanner == "scan") {
+        why = "scanning plan " + (plan.empty() ? std::string("(unnamed)") : plan) +
+              (window > 0 ? ", window " + std::to_string(window) : "");
+    } else if (s.scanner == "held" || s.scanner == "recording") {
+        const JsonValue* h = v.get("hold");
+        long long hw = window, left = -1;
+        if (h && h->is_object()) {
+            if (auto x = num(*h, "window")) hw = rounded(x->n);
+            if (auto x = num(*h, "left_s")) left = rounded(x->n);
+        }
+        why = std::string(s.scanner == "held" ? "held" : "recording") + " on window " + std::to_string(hw) +
+              (left >= 0 ? ", " + std::to_string(left) + " s left" : "");
+    } else {
+        why = "the scanner says " + state;
+    }
+    w.field("available", true).field("state", state).field("label", label).field("why", why);
+    w.end_object();
+}
+
+void write_ft897(JsonWriter& w, Core& core) {
+    w.begin_object().field("receiver", "ft897");
+    GaleKey* gk = core.gale_key();
+    if (!gk) {
+        w.field("available", false)
+            .field("why", "no station controller is set up for this station (controller-socket)")
+            .end_object();
+        return;
+    }
+    RadioReport r = core.radio_channel();
+    if (!r.known) {
+        std::string lwhy, last = gk->last_state(&lwhy);
+        std::string why = last.empty() ? "the station controller hasn't reported the radio yet"
+                                       : "the station controller hasn't reported the radio (" + printable(last) +
+                                             (lwhy.empty() ? "" : ": " + no_frequency(printable(lwhy))) + ")";
+        w.field("available", false).field("why", why).end_object();
+        return;
+    }
+    static const std::map<std::string, std::string> kStates = {
+        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
+    auto st = kStates.find(r.source);
+    std::string state = st != kStates.end() ? st->second : printable(r.source);
+    std::string label = printable(r.label);
+    w.field("available", true);
+    if (!r.radio.empty()) w.field("radio", printable(r.radio));
+    w.field("state", state).field("label", label);
+    if (!r.service.empty()) w.field("service", printable(r.service));
+    std::string why;
+    if (label.empty()) why = "the station controller reports no channel yet";
+    else if (r.source == "schedule") why = "on the scheduled net channel";
+    else if (r.source == "park") why = "holding its park channel";
+    else if (r.source == "claim") why = "on the channel a claim asked for";
+    else why = "where the station controller put it";
+    w.field("why", why);
+    if (!r.since.empty()) w.field("since", printable(r.since));
+    w.end_object();
+}
+
+std::string receivers_status(Core& core) {
+    Paths p = paths();
+    JsonWriter w;
+    w.begin_object().field("ok", true).begin_array("receivers");
+    write_rsp2(w, core);
+    write_ft897(w, core);
+    w.end_array();
+    write_store(w, p);
+    w.end_object();
+    return w.str();
+}
+
 }  // namespace
 
 // ---- public -------------------------------------------------------------------
@@ -1032,6 +1592,7 @@ Paths Paths::resolved() const {
     def(r.scan_plan, "plans/scan.plan");
     def(r.radio, "radio.json");
     def(r.captures, "captures");
+    def(r.modem_rx, "modem-rx");
     return r;
 }
 
@@ -1660,9 +2221,21 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
             return error_reply("name: a plan file name in the scanner's plan folder ([A-Za-z0-9._+-], no path)");
         return scanner_order(core, "plan " + req["name"]);
     }
+    if (cmd == "scanner_trim") {
+        // The trim is the scanner's (greybeard-ale docs/amateur-world.md):
+        // the core forwards the order and passes the reply on.
+        std::string on = req["on"];
+        for (auto& c : on) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (on == "y" || on == "yes" || on == "true" || on == "on") return scanner_order(core, "trim on");
+        if (on == "n" || on == "no" || on == "false" || on == "off") return scanner_order(core, "trim off");
+        return error_reply("on: Y to trim the amateur scan, N to scan every amateur channel again");
+    }
     if (cmd == "word_feed") return word_feed(core, req);
     if (cmd == "station_health") return station_health(core);
     if (cmd == "captures_list") return captures_list(core, req);
+    if (cmd == "capture_audio") return capture_audio(req);
+    if (cmd == "rx_log") return rx_log(core, req);
+    if (cmd == "receivers_status") return receivers_status(core);
     if (cmd == "heard_stations") return heard_stations(core, req);
     return std::nullopt;
 }

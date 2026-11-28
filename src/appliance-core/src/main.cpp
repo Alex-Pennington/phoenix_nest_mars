@@ -179,6 +179,8 @@ void usage() {
         "  --amateur-own-address FILE  amateur/own_address.txt (the amateur world's own\n"
         "                        addresses; identity_set writes it)\n"
         "  --amateur-words PREFIX  the amateur world's word log (default GALE-DIR/amateur/words)\n"
+        "  --modem-rx DIR        the receive event log's day files (default GALE-DIR/modem-rx)\n"
+        "  --modem-rx-fallback DIR  its writer's fallback while the store fails (default: not read)\n"
         "  --radio-file FILE     radio.json           (captures: --captures, else GALE-DIR/captures)\n"
         "  --store-root DIR      the data store's mount point: replies say whether it is\n"
         "                        mounted (default: not checked)\n";
@@ -502,6 +504,8 @@ int main(int argc, char** argv) {
             else if (a == "--own-address") g_view.own = next();
             else if (a == "--amateur-own-address") g_view.amateur_own = next();
             else if (a == "--amateur-words") g_view.amateur_words = next();
+            else if (a == "--modem-rx") g_view.modem_rx = next();
+            else if (a == "--modem-rx-fallback") g_view.modem_rx_fallback = next();
             else if (a == "--scan-plan") g_view.scan_plan = next();
             else if (a == "--radio-file") g_view.radio = next();
             else if (a == "--store-root") g_view.store_root = next();

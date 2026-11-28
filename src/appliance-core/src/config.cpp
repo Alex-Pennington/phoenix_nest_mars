@@ -32,7 +32,7 @@ const std::vector<std::string>& config_keys() {
         "controller-socket", "controller-timeout-ms", "services-dir", "rx-service",
         "gale-dir",    "words",       "scan-log",      "wwv-dir",     "gps-status", "health-file",
         "engine-status", "lqa-db",    "favourites",    "own-address", "scan-plan",  "radio-file", "store-root",
-        "amateur-own-address", "amateur-words", "keying-file",
+        "amateur-own-address", "amateur-words", "modem-rx", "modem-rx-fallback", "keying-file",
         "world",       "tx-world",    "ptt-line",      "cat-ptt",     "engineering-readouts",
         "book-auto-add-heard", "rx-schedule-dir", "lock"};
     return k;

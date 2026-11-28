@@ -153,7 +153,8 @@ std::vector<Row> make_table() {
     // ---- Host plumbing: locked ----
     for (auto k : {"db-dir", "outbox", "captures", "captures-fallback", "gale-dir", "words", "scan-log", "wwv-dir",
                    "gps-status", "health-file", "engine-status", "lqa-db", "favourites", "own-address", "scan-plan",
-                   "radio-file", "store-root", "amateur-own-address", "amateur-words", "keying-file", "web-root",
+                   "radio-file", "store-root", "amateur-own-address", "amateur-words", "modem-rx", "modem-rx-fallback",
+                   "keying-file", "web-root",
                    "rx-schedule-dir", "services-dir"})
         t.push_back(locked(k, "Paths", k));
     for (auto k : {"api-port", "web-port", "s5066-port", "appa-port"}) t.push_back(locked(k, "Ports", k, "int"));
