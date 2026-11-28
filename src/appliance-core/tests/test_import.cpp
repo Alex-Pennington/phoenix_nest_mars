@@ -209,7 +209,7 @@ int main() {
         "MARS Call,First Name,Last Name,Email,Phone,State,Position,Group\n"
         ",,,,,,,\n";
     std::string raw;
-    JsonValue r = call(core, {{"cmd", "mars_import"}, {"text", roster}, {"source", "roster test"}}, &raw);
+    JsonValue r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", roster}, {"source", "roster test"}}, &raw);
     const JsonValue& s0 = sheet0(r);
     CHECK(ok(r) && str(s0, "kind") == "roster" && num(s0, "header_row") == 3 && num(s0, "rows") == 3);
     CHECK(contains(strs(s0, "names"), "STA-B") && contains(strs(s0, "names"), "ALT-K"));
@@ -231,7 +231,7 @@ int main() {
                                                {"PLA", "Call Sign", "RI", "ALE Address", "Members"},
                                                {"STATION CHARLIE", "STA-C", "UHAAAC", "STAC", ""},
                                                {"TEST NET ALL", "", "", "", "STA-B; STA-C; ALT-K"}});
-    r = call(core, {{"cmd", "mars_import"}, {"data", b64(book_x)}, {"source", "book test"}});
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"data", b64(book_x)}, {"source", "book test"}});
     const JsonValue& s1 = sheet0(r);
     CHECK(ok(r) && str(s1, "kind") == "book" && str(s1, "sheet") == "Address Book" && num(s1, "imported") == 2);
     auto sc = ops->book_get("STATION CHARLIE");
@@ -250,7 +250,7 @@ int main() {
         "S1     2500.0       ALE    SCAN\n"
         "5000   2500.0       USB    BAD DESIGNATOR\n"
         "X9     LATER        USB    NO FREQUENCY YET\n";
-    r = call(core, {{"cmd", "mars_import"}, {"text", card}}, &raw);
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", card}}, &raw);
     const JsonValue& s2 = sheet0(r);
     CHECK(ok(r) && str(s2, "kind") == "freq" && num(s2, "imported") == 3 && strs(s2, "problems").size() == 2);
     CHECK(raw.find("5000.0") == std::string::npos && raw.find("10000") == std::string::npos &&
@@ -277,7 +277,7 @@ int main() {
         "Odd Net,Mon,0200Z,1 hr,NCS-A,,20000.0,\n"
         "Local Net,Mon,7:00 PM ET,60,NCS-A,P1,,\n"
         "Bad Days Net,Someday,1900Z,60,NCS-A,P1,,\n";
-    r = call(core, {{"cmd", "mars_import"}, {"text", sched}}, &raw);
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", sched}}, &raw);
     const JsonValue& s3 = sheet0(r);
     CHECK(ok(r) && str(s3, "kind") == "schedule" && num(s3, "imported") == 3 && strs(s3, "problems").size() == 2);
     CHECK(num(s3, "frequencies_withheld") == 1);
@@ -295,12 +295,12 @@ int main() {
     CHECK(!ok(r) && str(r, "error").find("designator") != std::string::npos);
 
     // 5. Something that's none of these.
-    r = call(core, {{"cmd", "mars_import"}, {"text", "just,some\ncolumns,here\n"}});
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", "just,some\ncolumns,here\n"}});
     CHECK(!ok(r));
-    r = call(core, {{"cmd", "mars_import"}, {"text", roster}, {"kind", "keys"}});
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", roster}, {"kind", "keys"}});
     CHECK(!ok(r));
     // The kind can be forced.
-    r = call(core, {{"cmd", "mars_import"}, {"text", card}, {"kind", "roster"}});
+    r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", card}, {"kind", "roster"}});
     CHECK(!ok(r));
 
     // 6. The shapes of the files MSC stations are handed, made up here: no

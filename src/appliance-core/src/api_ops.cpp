@@ -641,6 +641,9 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         std::string svc = req["service"];
         if (svc.empty() && !m.channel.empty())
             if (auto pc = ops->channels().get(m.channel)) svc = pc->world;
+        // A call-up on a plan channel of another service is a crossing (the route function).
+        if (!m.channel.empty() && ops->channels().get(m.channel))
+            if (Route rt = core.route_for(svc, kBroadcast, m.channel); !rt.ok) return err_reply(rt.refusal);
         const std::string format =
             m.procedure == acp126::Message::Procedure::Plaindress ? "ACP126_PLAINDRESS" : "ACP126_SIMPLE";
         std::string msg = core.submit(kBroadcast, m.prec, text, &err, SendOpts::in(svc, "", format));

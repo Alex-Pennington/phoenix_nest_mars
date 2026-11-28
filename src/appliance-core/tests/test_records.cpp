@@ -220,14 +220,14 @@ void channels(const fs::path& dir) {
     CHECK(ok(r) && str(r, "service") == "mars" && str(r, "world") == "mars");
     CHECK(ok(api(c, {{"cmd", "channel_remove"}, {"name", "A2"}})));
 
-    // The plan's file keeps the world and label; a record written before
-    // them reads as mars with no label.
+    // The plan's file keeps the service and label; a record written before
+    // them has no service (never a default) and no label.
     {
         std::ofstream f(dir / "ch" / "old.channels");
         f << "PNA CHANNEL PLAN 1\nP9|5000000|USB|PRIMARY|CARD|1|2\n";
     }
     ChannelPlan old((dir / "ch" / "old.channels").string());
-    CHECK(old.load(nullptr) && old.get("P9") && old.get("P9")->world == "mars" && old.get("P9")->label.empty() &&
+    CHECK(old.load(nullptr) && old.get("P9") && old.get("P9")->world.empty() && old.get("P9")->label.empty() &&
           old.get("P9")->ant_tx == 2);
     ChannelPlan again((dir / "ch" / "NCS-A.channels").string());
     CHECK(again.load(nullptr) && again.get("A1")->world == "amateur" && again.get("A1")->label == "HFL-X1");
@@ -241,27 +241,41 @@ void channels(const fs::path& dir) {
     r = api(c, {{"cmd", "form_get"}, {"form", "CHANNEL"}, {"name", "A1"}}, &raw);
     std::string world, label;
     for (auto& f : arr(r, "fields")) {
-        if (str(f, "key") == "world") world = str(f, "value");
+        if (str(f, "key") == "service") world = str(f, "value");
         if (str(f, "key") == "label") label = str(f, "value");
     }
-    CHECK(ok(r) && world == "AMATEUR" && label == "HFL-X1" && !leaks(raw, "15000"));
+    CHECK(ok(r) && world == "amateur" && label == "HFL-X1" && !leaks(raw, "15000"));
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "A1"}, {"ant_rx", "2"}});
     CHECK(ok(r) && A.ops->channels().get("A1")->hz == 15000000 && A.ops->channels().get("A1")->ant_rx == 2 &&
           A.ops->channels().get("A1")->world == "amateur");
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P5"}});
     CHECK(!ok(r) && !A.ops->channels().get("P5"));
 
-    // Ask 40: a MARS net, its schedule and its call-up go on MARS channels only.
-    CHECK(!ok(api(c, {{"cmd", "net_open"}, {"name", "TEST NET"}, {"channel", "A1"}})));
-    CHECK(!ok(api(c, {{"cmd", "sched_put"}, {"name", "TEST NET"}, {"days", "TUE"}, {"time", "1900"}, {"channel", "A1"}})));
-    CHECK(A.ops->sched_list().empty());
+    // A net and its schedule take their channel's service; a call-up of
+    // another service on it is a crossing, refused by the route function.
+    r = api(c, {{"cmd", "net_open"}, {"name", "HAM NET"}, {"channel", "A1"}});
+    CHECK(ok(r) && str(r, "id").size() > 0);
+    {
+        bool amateur_net = false;
+        const JsonValue nl = api(c, {{"cmd", "net_list"}});
+        for (auto& n : arr(nl, "nets")) amateur_net = amateur_net || str(n, "service") == "amateur";
+        CHECK(amateur_net);
+        CHECK(ok(api(c, {{"cmd", "net_close"}, {"net", str(r, "id")}})));
+    }
+    CHECK(ok(api(c, {{"cmd", "sched_put"}, {"name", "HAM NET"}, {"days", "TUE"}, {"time", "1900"}, {"channel", "A1"}})));
+    {
+        const JsonValue sv = api(c, {{"cmd", "sched_list"}});
+        auto sl = arr(sv, "schedules");
+        CHECK(sl.size() == 1 && str(sl[0], "service") == "amateur");
+        CHECK(ok(api(c, {{"cmd", "sched_remove"}, {"name", "HAM NET"}})));
+    }
     r = api(c, {{"cmd", "net_open"}, {"name", "TEST NET"}, {"channel", "P1"}, {"roster", "STA-B"}});
     CHECK(ok(r));
     // A call-up names ACP 126's three-letter channel.
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "AMX"}, {"frequency", "15000"}, {"world", "amateur"}})));
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "QXA"}, {"frequency", "5000"}, {"world", "mars"}})));
     r = api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "AMX"}});
-    CHECK(!ok(r) && str(r, "error").find("amateur channel") != std::string::npos);
+    CHECK(!ok(r) && str(r, "error").find("crossing") != std::string::npos && str(r, "error").find("amateur") != std::string::npos);
     CHECK(ok(api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "QXA"}})));
     A.core->stop();
 }

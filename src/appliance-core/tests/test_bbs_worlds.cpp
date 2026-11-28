@@ -208,7 +208,7 @@ int main() {
     CHECK(pump_until([&] {
         int n = 0;
         for (auto& ev : a.events(0, 5000))
-            if (ev.text.find("not answered or routed: it came from K7AMA") != std::string::npos) ++n;
+            if (ev.text.find("not answered or routed: it is an item of the mars service: K7AMA is a station of the amateur service") != std::string::npos) ++n;
         return n >= 2;
     }));
     CHECK(out_to(a, "K7AMA").empty());
@@ -225,7 +225,7 @@ int main() {
         CHECK(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
         sqlite3_close(db);
     }
-    CHECK(pump_until([&] { return logged(a, "BBS: " + flip_id + " not answered or routed: it is an item of the amateur world"); }));
+    CHECK(pump_until([&] { return logged(a, "BBS: " + flip_id + " not answered or routed: it is an item of the amateur service"); }));
     CHECK(out_to(a, "AAR9AA").empty() && out_to(a, "AAR7ZZ").empty());
 
     // ---- a route that comes due after its sender turned out amateur ---------
@@ -238,7 +238,7 @@ int main() {
     now = now.load() + 2 * 86400;
     CHECK(pump_until([&] { return str(routed_row(a, later_id), "state") == "refused"; }));
     CHECK(str(routed_row(a, later_id), "why").find("amateur") != std::string::npos);
-    CHECK(logged(a, "BBS: routing " + later_id + " refused: it came from AAR7ZZ is an amateur station"));
+    CHECK(logged(a, "BBS: routing " + later_id + " refused: it is an item of the mars service: AAR7ZZ is a station of the amateur service"));
     CHECK(out_to(a, "AAR9AA").empty());
 
     // ---- unacked traffic, its station later known amateur: never sent again --
@@ -258,21 +258,21 @@ int main() {
     {
         auto m = a.get(un);
         CHECK(m && m->last_error.find("amateur") != std::string::npos);
-        CHECK(logged(a, "not sent again: AAR3HM is an amateur station"));
+        CHECK(logged(a, "not sent again: refused: crossing: a mars message to an amateur station"));
     }
 
     // ---- MARS traffic still routes ------------------------------------------
     CHECK(ok(call(a, {{"cmd", "book_put"}, {"name", "SEVEN ZZ"}, {"call", "AAR7ZZ"}, {"world", "mars"}})));
 
-    // ---- a rule of another service is stored, and routing stays MARS only ---
-    // until stage 5 (greybeard-ale #18): it never carries traffic yet.
+    // ---- a rule of another service is stored, and never carries a message --
+    // of this one: a crossing, refused.
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "amateur"}, {"match", "UHA"}, {"route", "HAM GATEWAY"},
                       {"ale", "TEST-HAMGW"}})));
     CHECK(!c.submit("AAM499", 'R', traffic("UHAQQQ", "AAR7ZZ", 5, "NOT TO THE HAM RULE"), &e, SendOpts::in("mars")).empty());
     CHECK(wait_for([&] { return got(a, "NOT TO THE HAM RULE"); }));
     const std::string ham_rule_id = in_id(a, "NOT TO THE HAM RULE");
     CHECK(pump_until([&] { return str(routed_row(a, ham_rule_id), "state") == "refused"; }));
-    CHECK(str(routed_row(a, ham_rule_id), "why").find("until stage 5") != std::string::npos);
+    CHECK(str(routed_row(a, ham_rule_id), "why").find("crossing") != std::string::npos);
     CHECK(out_to(a, "TEST-HAMGW").empty());
 
     CHECK(!c.submit("AAM499", 'R', traffic("UHWCCC", "AAR7ZZ", 4, "STILL GOES WEST"), &e, SendOpts::in("mars")).empty());

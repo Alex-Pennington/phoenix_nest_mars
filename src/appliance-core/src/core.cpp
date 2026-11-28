@@ -273,7 +273,7 @@ bool table_allows(const Service& sv, const std::string& mode) {
     return sv.allows(mode);
 }
 std::string mode_words(const std::string& mode) {
-    return mode == "ack" ? std::string("automatic ACKs or answers") : "the automatic mode " + mode;
+    return mode == "ack" ? std::string("automatic ACKs or answers") : "automatic mode " + mode;
 }
 }  // namespace
 

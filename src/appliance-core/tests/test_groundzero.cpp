@@ -212,7 +212,7 @@ static const char* kSchedule =
 
 static void import_documents(Box& b) {
     for (auto* doc : {kRoster, kFreqCard, kSchedule})
-        CHECK(ok(call(*b.core, {{"cmd", "mars_import"}, {"text", doc}, {"source", "leadership documents"}})));
+        CHECK(ok(call(*b.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", doc}, {"source", "leadership documents"}})));
 }
 
 // ---------------------------------------------------------------- the format
@@ -364,7 +364,7 @@ static void three_empty_boxes(const fs::path& dir) {
     // Loading it named nobody a keymaster and took no key.
     CHECK(!B.core->card_keymaster("NCS-A") && B.keys->for_sending().empty() && B.core->cards().size() == 1);
     // B loads its own frequency card (from the paper in its can): the plan fills in.
-    CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"text", kFreqCard}})));
+    CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", kFreqCard}})));
     CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
     r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && count(r, "need_frequency") == 0 && num(r, "book_same") >= 4 &&
@@ -595,7 +595,7 @@ static void stale_box(const fs::path& dir) {
         old_bundle = str(r, "text");
         r = call(*B.core, {{"cmd", "bundle_load"}, {"text", old_bundle}});
         CHECK(ok(r) && yes(r, "loaded") && str(r, "signer") == "checked");
-        CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"text", kFreqCard}})));
+        CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", kFreqCard}})));
         CHECK(!B.keys->for_sending().empty());
         K.core->stop();
         B.core->stop();

@@ -696,8 +696,8 @@ and it is marked sent once it is on the air. No station may be called ALL.
   (NET-n) and the net. `roster` can name collectives; they are expanded when
   the net opens. `ncs` defaults to this station. `channel` (optional) is the
   net's channel by its designator, one in the channel plan. A net has the
-  service of its channel, else the request's `service`, else none; the net
-  shows it as `service`. A net opened
+  service of its channel, or none when it has no channel; the net shows it
+  as `service` (`world` for one release). A net opened
   from a schedule takes the schedule's channel, and its sitting's end. The
   net shows `channel` and `sitting_end` (0: none).
 - `net_checkin` `{net, station, traffic, remark}` checks a station in by hand.
@@ -818,14 +818,16 @@ available to copy.
 
 ## Station files: rosters, address books, frequency cards, net schedules
 
-- `mars_import {data | text, kind, source}`: reads a member roster, address
+- `mars_import {data | text, kind, source, service}`: reads a member roster, address
   book, frequency card or net schedule. `data` is the file in base64 (a
   `.xlsx` or text), or `text` is a text table. `kind` is `auto` (the default),
   `roster`, `book`, `freq` or `schedule`. Returns `imported` and `sheets`,
   each with `sheet`, `kind`, `header_row`, `rows`, `imported`, `names`,
   `left_out`, `problems` and, for schedules, `frequencies_withheld`. What each
   file should look like is in docs/formats.md. Personal details are never
-  imported, and frequencies go only to the channel plan's file.
+  imported, and frequencies go only to the channel plan's file. `service`
+  is required: what the files hold takes it (`service: name the service
+  these files are of`).
 - `channels_list`: the channel plan as `channels`, each with `name` (the
   designator), `service` (the channel's service, as the plan holds it; see
   Services), `world` (the same value, for one release), `label` (its HFLink
@@ -863,8 +865,8 @@ available to copy.
   `channels_get_full` reads it back.
 - `channel_remove {name}`: takes a channel out of the plan.
 - `sched_put` also takes `channel`, a designator, and `sched_list` returns it.
-  A frequency there is refused. The schedule's nets take the channel's
-  service.
+  A frequency there is refused. `sched_list` gives each schedule's
+  `service`, its channel's (null with none), and the schedule's nets take it.
 
 ## Tuner: the LDG AT-200PC through the core
 
@@ -1020,10 +1022,41 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
   before the first good reply; when the scanner stops answering, the last
   one stays with `scanner_stale: true`.
 
+### The scanner through the station controller
+
+The scanner is the RSP2's driver under the station controller (greybeard-ale
+`docs/station-controller.md`, "The scanner: the RSP2's driver"). With `link =
+controller` the core asks the controller, never the scanner, on its local socket
+(`controller-socket`): `scan_status` in place of the poll of the scanner's
+`status` (the link state, `gate`, `clock` and `stations`, comes from its
+receiver's `scanner`), and `scan_hold`, `scan_release`, `scan_record`, `scan_trim`
+and `scan_identity` in place of the orders below. The calls the kiosk makes, and
+their replies, do not change. `link-socket` is then not read, and the start says
+so. `--scan-via scanner` keeps the scanner's own socket until the controller
+carries the scan (the cut-over); it is host plumbing, locked.
+
+- `scanner_hold {window}` goes as `scan_hold` with the plan the receiver runs
+  now, so a hold aimed at a window of a plan since changed is refused by the
+  controller ("plan NAME is not scanned now").
+- `scanner_record {channel, service?, seconds}` goes as `scan_record` by the
+  channel's label and service (the channel plan's, else `service`); a place
+  `W<w>C<c>` is not taken through the controller.
+- `scanner_trim {on, service?}` goes as `scan_trim` for `service`, else the one
+  service worked whose table has a trim rule (`service: name the service to
+  trim` when there are none or several).
+- `identity_set` asks `scan_identity {service}` in place of `reload-identity`.
+- The services worked go down as `services_on {on}`, the whole list, at the
+  core's start and on every change; when a poll shows the controller holds
+  another list, the core sends it again (at most every 30 s). A refusal (the
+  controller refuses a list with no service scanned) is said in the
+  `settings_set` reply's `controller`.
+- A refusal from the controller comes back as the call's `error`, the
+  controller's `reason` as it gave it.
+
 ### scanner_hold, scanner_release, scanner_record, scanner_plan
 
 Orders to the scanner, forwarded to its control socket as the tuner calls are
-to the tuner daemon. (`hold` and `release` are the message calls; these have
+to the tuner daemon (or through the station controller, above). (`hold` and `release` are the message calls; these have
 their own names.) Each returns the scanner's own reply, named the same way:
 `{ok:true, order, window?, seconds?}` or `{ok:false, error}`. The scanner
 takes an order between visits: `scanner_status` shows `order_pending` until
@@ -1036,11 +1069,11 @@ it has. None of them transmits.
   it (seconds above 0, at most 900). `channel` is a name as above: a
   designator or `W<w>C<c>` is looked up and sent to the local socket only;
   any other name goes as the scanner's own label.
-- `scanner_plan {name}`: switch to plan file `name` in the scanner's plan
-  folder (`[A-Za-z0-9._+-]`, no path).
+- `scanner_plan` retires: it is refused, "the scan plan comes from the
+  service tables". The scan set is the tables' and the services worked.
 
 Refused by the core, before anything is sent: a bad window or seconds, an
-empty or malformed channel or plan name, no `link-socket`.
+empty or malformed channel name, no scanner to ask.
 
 ### scanner_trim
 
@@ -1533,6 +1566,12 @@ by the station that made them (docs/crypto.md, Startup bundles). A member's
 own copy carries the frequencies sealed to that member's card; no frequency
 is ever in the clear, in a reply or in the log. A bundle never changes a
 card, key or keymaster.
+
+A bundle is one service's. `bundle_make`, `bundle_send` and `bundle_load` need
+`service` (`service: name the service the bundle is of`): a bundle made holds
+only that service's book entries and channels, and a bundle loaded puts its
+entries in that service, and leaves alone a book entry or channel this station
+keeps for another service (named in `problems`).
 
 - `bundle_make {label, out, for}`: builds this box's bundle. `out` is a file
   path to write it to (a stick). `for` makes that member's copy, with the

@@ -497,6 +497,32 @@ std::string scanner_status(Core& core) {
     return w.str();
 }
 
+// A file name with each dial the engine writes in it ("_14109.0kHz") replaced
+// by its channel's name ("_NETB"), so the name carries no frequency.
+std::string name_dials(const std::string& name, const ChannelNames& names) {
+    std::string out;
+    size_t i = 0;
+    while (i < name.size()) {
+        if (name[i] == '_') {
+            size_t j = i + 1, digits = 0, dots = 0;
+            while (j < name.size() && (std::isdigit(static_cast<unsigned char>(name[j])) || name[j] == '.')) {
+                (name[j] == '.' ? dots : digits)++;
+                ++j;
+            }
+            if (digits && dots <= 1 && j + 3 <= name.size() &&
+                std::tolower(static_cast<unsigned char>(name[j])) == 'k' &&
+                std::tolower(static_cast<unsigned char>(name[j + 1])) == 'h' &&
+                std::tolower(static_cast<unsigned char>(name[j + 2])) == 'z') {
+                out += "_" + names.name(std::atof(name.substr(i + 1, j - i - 1).c_str()));
+                i = j + 3;
+                continue;
+            }
+        }
+        out += name[i++];
+    }
+    return out;
+}
+
 std::string scanner_order(Core& core, const std::string& line) {
     LinkMonitor* lm = core.link_monitor();
     if (!lm) return error_reply("no scanner socket is set (link-socket): orders have nowhere to go");
@@ -618,11 +644,18 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     Paths p = paths();
     double now = now_d();
     int limit = int_arg(req, "limit", 200, 1, 1000);
+    // service: one service's stations only (its LQA rows, or its word log).
+    const std::string service = req["service"];
+    if (!service.empty()) {
+        const Service* sv = core.services() ? core.services()->find(service) : nullptr;
+        if (!sv) return error_reply("refused: " + no_table(service));
+        p.words = service_words(p, *sv);
+    }
     ChannelNames names(core);
     bool ffound = false;
     auto favs = load_addresses(p.favourites, &ffound);
     struct Row {
-        std::string addr, channel;
+        std::string addr, channel, service;
         double last = 0, sinad = 0;
         long long n24 = 0, n = 0, channels = 0;
         bool has_sinad = false;
@@ -634,15 +667,31 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         sqlite3* db = nullptr;
         if (sqlite3_open_v2(p.lqa_db.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
             sqlite3_busy_timeout(db, 200);
+            // lqa_db.py tags each row with its service in `world`.
+            bool tagged = false;
+            {
+                sqlite3_stmt* q = nullptr;
+                if (sqlite3_prepare_v2(db, "PRAGMA table_info(transmissions)", -1, &q, nullptr) == SQLITE_OK)
+                    while (sqlite3_step(q) == SQLITE_ROW) {
+                        const unsigned char* c = sqlite3_column_text(q, 1);
+                        tagged = tagged || (c && std::string(reinterpret_cast<const char*>(c)) == "world");
+                    }
+                sqlite3_finalize(q);
+            }
             sqlite3_stmt* st = nullptr;
-            const char* sql =
-                "SELECT caller, MAX(end), khz, SUM(start > ?), COUNT(*), COUNT(DISTINCT khz), MAX(sinad_mean) "
-                "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? "
-                "GROUP BY caller ORDER BY MAX(end) DESC LIMIT ?";
-            if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) {
-                sqlite3_bind_double(st, 1, now - 86400);
-                sqlite3_bind_double(st, 2, kMinUnix);
-                sqlite3_bind_int(st, 3, limit);
+            const std::string sql =
+                std::string("SELECT caller, MAX(end), khz, SUM(start > ?), COUNT(*), COUNT(DISTINCT khz), MAX(sinad_mean), ") +
+                (tagged ? "MAX(world) " : "NULL ") +
+                "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? " +
+                (tagged && !service.empty() ? "AND world = ? " : "") + "GROUP BY caller ORDER BY MAX(end) DESC LIMIT ?";
+            if (!service.empty() && !tagged) {
+                why = "the LQA database keeps no service: the service's word log is read";
+            } else if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+                int k = 1;
+                sqlite3_bind_double(st, k++, now - 86400);
+                sqlite3_bind_double(st, k++, kMinUnix);
+                if (tagged && !service.empty()) sqlite3_bind_text(st, k++, service.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int(st, k++, limit);
                 int rc;
                 while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
                     Row r;
@@ -655,6 +704,9 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                     r.channels = sqlite3_column_int64(st, 5);
                     r.has_sinad = sqlite3_column_type(st, 6) != SQLITE_NULL;
                     r.sinad = sqlite3_column_double(st, 6);
+                    const unsigned char* sv = sqlite3_column_text(st, 7);
+                    r.service = sv ? printable(reinterpret_cast<const char*>(sv)) : "";
+                    if (!valid_service_name(r.service)) r.service.clear();
                     rows.push_back(r);
                 }
                 if (rc == SQLITE_DONE) source = "lqa";
@@ -676,10 +728,14 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
             source = "word log";
             std::map<std::string, Row> by;
             std::map<std::string, std::set<long long>> chans;
-            for (auto& t : group_words(L.words)) {
+            auto txs = group_words(L.words);
+            set_services(txs, names, service);
+            for (auto& t : txs) {
                 if (t.caller.empty() || t.start < kMinUnix) continue;
+                if (!service.empty() && t.service != service) continue;
                 Row& r = by[t.caller];
                 r.addr = t.caller;
+                if (!t.service.empty()) r.service = t.service;
                 if (t.end >= r.last) {
                     r.last = t.end;
                     r.channel = names.name(t.khz);
@@ -703,6 +759,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     }
     JsonWriter w;
     w.begin_object().field("ok", true).field("available", !source.empty()).field("source", source);
+    svc_fields(w, service);
     if (!why.empty()) w.field("why", why);
     w.field("favourites_file", ffound).begin_array("stations");
     std::set<std::string> heard;
@@ -717,6 +774,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
             .field("heard_24h", r.n24)
             .field("heard", r.n)
             .field("channels", r.channels);
+        svc_fields(w, r.service);
         if (r.has_sinad) w.raw("best_sinad", one_decimal(r.sinad));
         else w.field_null("best_sinad");
         w.end_object();
@@ -733,6 +791,8 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                 .field("heard", 0)
                 .field("channels", 0)
                 .field_null("best_sinad")
+                .field_null("service")
+                .field_null("world")
                 .end_object();
     w.end_array();
     write_store(w, p);
@@ -1171,7 +1231,8 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         const std::string& dir = wav_dir[n];
         const std::set<std::string>& here = files[dir];
         std::string base = n.substr(0, n.size() - 4);
-        w.begin_object().field("id", capture_id(base)).field("name", base);
+        // The id is of the file's own name; the name shown has its dial named.
+        w.begin_object().field("id", capture_id(base)).field("name", name_dials(base, names));
         if (fb_set) w.field("fallback", dir == p.captures_fallback);
         auto sz = fs::file_size(fs::path(dir) / n, ec);
         if (ec) w.field_null("size");
