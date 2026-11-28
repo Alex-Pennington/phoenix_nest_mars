@@ -1163,6 +1163,312 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     return w.str();
 }
 
+// ---- rx_log: the receive event log (greybeard-ale docs/rx-events.md) --------
+//
+// The decoders write it; the core reads it and passes lines on. Never written.
+
+constexpr uint64_t kRxReadBytes = 4u << 20;  // a list or tail read, both folders together
+constexpr uint64_t kRxRefBytes = 16u << 20;  // a ref read
+constexpr int kRxMaxLimit = 500;
+
+// The schema's fields, in the writer's order. Nothing else is passed on.
+const char* const kRxFields[] = {"t",     "stream", "src",    "event",  "waveform", "mode", "quality_db",
+                                 "eom",   "bytes",  "sha256", "result", "why",      "ref",  "decoder"};
+
+// A number then Hz, kHz or MHz (the writer refuses one; a line holding one is
+// not sent on).
+bool rx_freq(const std::string& s) {
+    std::string l;
+    for (char c : s) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (size_t i = l.find("hz"); i != std::string::npos; i = l.find("hz", i + 1)) {
+        size_t j = i;
+        if (j > 0 && (l[j - 1] == 'k' || l[j - 1] == 'm')) --j;
+        while (j > 0 && l[j - 1] == ' ') --j;
+        if (j > 0 && std::isdigit(static_cast<unsigned char>(l[j - 1]))) return true;
+    }
+    return false;
+}
+
+struct RxLine {
+    std::string t, stream, result, ref, json;
+    uint64_t seq = 0;  // read order across both folders: a later write has a higher seq
+};
+
+// One log line as the reply carries it, or false (not a schema line, or
+// holding a frequency).
+bool rx_line(const std::string& text, RxLine* out) {
+    JsonValue v;
+    if (!parse_json(text, v) || !v.is_object()) return false;
+    for (const char* k : {"t", "stream", "event"}) {
+        const JsonValue* x = v.get(k);
+        if (!x || x->type != JsonValue::Type::String || x->s.empty()) return false;
+    }
+    JsonWriter w;
+    w.begin_object();
+    for (const char* k : kRxFields) {
+        const JsonValue* x = v.get(k);
+        if (!x) continue;
+        if (x->type == JsonValue::Type::String) {
+            if (rx_freq(x->s)) return false;
+            w.field(k, printable(x->s));
+        } else if (x->type == JsonValue::Type::Number && std::isfinite(x->n)) {
+            w.raw(k, num_text(x->n));
+        } else if (x->type == JsonValue::Type::Bool) {
+            w.field(k, x->b);
+        }
+    }
+    w.end_object();
+    out->t = printable(str(v, "t"));
+    out->stream = printable(str(v, "stream"));
+    out->result = printable(str(v, "result"));
+    out->ref = printable(str(v, "ref"));
+    out->json = w.str();
+    return true;
+}
+
+// A folder's day files, rx-YYYYMMDD.jsonl, by day (oldest first).
+std::vector<std::pair<std::string, std::string>> rx_days(const std::string& dir) {
+    std::vector<std::pair<std::string, std::string>> out;  // (day, path)
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return out;
+    for (auto& e : fs::directory_iterator(dir, ec)) {
+        std::string n = e.path().filename().string();
+        if (n.size() != 17 || n.rfind("rx-", 0) != 0 || n.compare(11, 6, ".jsonl") != 0) continue;
+        std::string day = n.substr(3, 8);
+        if (day.find_first_not_of("0123456789") != std::string::npos || !e.is_regular_file(ec)) continue;
+        out.emplace_back(day, e.path().string());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Where a folder's newest day file had got to: its day and the byte after its
+// last whole line.
+struct RxMark {
+    std::string day;  // "" none
+    uint64_t at = 0;
+};
+
+// The cursor: "m=DAY.AT;f=DAY.AT" (m the store's folder, f the fallback).
+std::string rx_cursor(const RxMark& m, const RxMark& f) {
+    auto one = [](const RxMark& x) { return (x.day.empty() ? std::string("0") : x.day) + "." + std::to_string(x.at); };
+    return "m=" + one(m) + ";f=" + one(f);
+}
+bool rx_parse_cursor(const std::string& c, RxMark* m, RxMark* f) {
+    auto one = [](const std::string& s, RxMark* x) {
+        size_t dot = s.find('.');
+        if (dot == std::string::npos) return false;
+        std::string day = s.substr(0, dot), at = s.substr(dot + 1);
+        if (day != "0" && (day.size() != 8 || day.find_first_not_of("0123456789") != std::string::npos)) return false;
+        if (at.empty() || at.size() > 15 || at.find_first_not_of("0123456789") != std::string::npos) return false;
+        x->day = day == "0" ? "" : day;
+        x->at = std::stoull(at);
+        return true;
+    };
+    size_t semi = c.find(';');
+    if (c.rfind("m=", 0) != 0 || semi == std::string::npos || c.compare(semi + 1, 2, "f=") != 0) return false;
+    return one(c.substr(2, semi - 2), m) && one(c.substr(semi + 3), f);
+}
+
+// Reads one folder's lines, newest day first, each day from `from` (the
+// cursor's day: its offset; a later day: 0) to its last whole line, while
+// *budget lasts. Days before `from.day` aren't read. *mark: where the newest
+// file had got to. *cut: lines were left unread for the budget.
+void rx_read_folder(const std::string& dir, const RxMark& from, uint64_t* budget, std::vector<RxLine>* out,
+                    uint64_t* seq, RxMark* mark, bool* cut, int* dropped) {
+    auto days = rx_days(dir);
+    bool newest = true;
+    for (auto it = days.rbegin(); it != days.rend(); ++it) {
+        if (!from.day.empty() && it->first < from.day) break;
+        if (*budget == 0) {  // nothing read here, so the mark stays where it was
+            *cut = true;
+            break;
+        }
+        std::error_code ec;
+        uint64_t size = fs::file_size(it->second, ec);
+        if (ec) continue;
+        uint64_t start = (!from.day.empty() && it->first == from.day && from.at <= size) ? from.at : 0;
+        std::ifstream f(it->second, std::ios::binary);
+        if (!f) continue;
+        uint64_t len = size - start;
+        bool cut_here = false;
+        if (len > *budget) {
+            start = size - *budget;
+            len = *budget;
+            cut_here = true;
+        }
+        std::string text(static_cast<size_t>(len), '\0');
+        f.seekg(static_cast<std::streamoff>(start));
+        if (len && !f.read(text.data(), static_cast<std::streamsize>(len))) continue;
+        *budget -= len;
+        size_t last_nl = text.rfind('\n');
+        if (newest) {
+            mark->day = it->first;
+            mark->at = last_nl == std::string::npos ? start : start + last_nl + 1;
+            newest = false;
+        }
+        if (last_nl == std::string::npos) text.clear();
+        else text.resize(last_nl + 1);  // a line still being written waits for the next read
+        size_t b = 0;
+        if (cut_here) {  // the cut fell inside a line: from the next whole one
+            size_t nl = text.find('\n');
+            b = nl == std::string::npos ? text.size() : nl + 1;
+        }
+        // In file order, so seq follows the writes.
+        std::vector<RxLine> here;
+        while (b < text.size()) {
+            size_t e = text.find('\n', b);
+            std::string line = text.substr(b, e - b);
+            b = e + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            RxLine l;
+            if (rx_line(line, &l)) here.push_back(std::move(l));
+            else ++*dropped;
+        }
+        // Older days are read later but written earlier: they go in front,
+        // so *out is in write order and seq (below) follows it.
+        out->insert(out->begin(), here.begin(), here.end());
+        if (cut_here) {
+            *cut = true;
+            break;
+        }
+    }
+    for (auto& l : *out)
+        if (l.seq == 0) l.seq = ++*seq;
+}
+
+bool rx_stream_matches(const std::string& stream, const std::string& want) {
+    return want.empty() || stream == want || (stream.size() > want.size() && stream.compare(0, want.size(), want) == 0 &&
+                                              stream[want.size()] == ':');
+}
+
+std::string rx_lines_json(const std::vector<const RxLine*>& lines) {
+    std::string s = "[";
+    for (size_t i = 0; i < lines.size(); ++i) s += (i ? "," : "") + lines[i]->json;
+    return s + "]";
+}
+
+// The recording a burst came from: a capture whose name starts with the ref's
+// UTC start (the engine names a capture by its start, then a tag).
+void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::string& ref, const std::string& source) {
+    const std::string start = ref.substr(0, ref.find('#'));
+    std::optional<CaptureFile> hit;
+    if (start.size() == 16 && start[8] == 'T' && start[15] == 'Z')
+        for (auto& c : capture_files(p))
+            if (c.base.rfind(start + "_", 0) == 0) {
+                hit = c;
+                break;
+            }
+    if (!hit) {
+        w.field_null("capture").field("why", "the recording it came from is not in the capture folders the core reads");
+        return;
+    }
+    ChannelNames names(core);
+    w.begin_object("capture").field("id", capture_id(hit->base)).field("source", printable(source));
+    JsonValue d;
+    double mt = 0;
+    std::string why;
+    bool side = read_json_file((fs::path(hit->dir) / (hit->base + ".json")).string(), &d, &mt, &why);
+    if (side && num(d, "utc_start_unix")) {
+        w.field("start", rounded(num(d, "utc_start_unix")->n));
+    } else {
+        struct tm tm {};
+        if (strptime(start.c_str(), "%Y%m%dT%H%M%SZ", &tm)) w.field("start", static_cast<long long>(timegm(&tm)));
+    }
+    if (side) {
+        if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
+        std::string label = str(d, "label");
+        if (label.empty())
+            if (auto k = num(d, "khz")) label = names.name(k->n);
+        if (!label.empty()) w.field("channel", printable(label));
+    }
+    w.end_object();
+}
+
+std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
+    Paths p = paths();
+    std::error_code ec;
+    const bool main_there = fs::is_directory(p.modem_rx, ec);
+    const bool fb_set = !p.modem_rx_fallback.empty() && p.modem_rx_fallback != p.modem_rx;
+    const bool fb_there = fb_set && fs::is_directory(p.modem_rx_fallback, ec);
+    const bool by_ref = req.count("ref") && !req["ref"].empty();
+    JsonWriter w;
+    if (!main_there && !fb_there) {
+        w.begin_object().field("ok", true).field("available", false).field("why", "no modem-rx folder at " + p.modem_rx);
+        if (by_ref) w.field("ref", printable(req["ref"]));
+        w.begin_array("lines").end_array();
+        write_store(w, p);
+        w.end_object();
+        return w.str();
+    }
+    if (by_ref) {
+        const std::string ref = req["ref"];
+        if (ref.size() > 100) return error_reply("ref: no burst with that ref in the log");
+        RxMark from;  // the ref's day on: a verdict may come the next day
+        if (ref.size() >= 8 && ref.substr(0, 8).find_first_not_of("0123456789") == std::string::npos)
+            from.day = ref.substr(0, 8);
+        uint64_t budget = kRxRefBytes, seq = 0;
+        std::vector<RxLine> all, fb;
+        RxMark m1, m2;
+        bool cut = false;
+        int dropped = 0;
+        if (main_there) rx_read_folder(p.modem_rx, from, &budget, &all, &seq, &m1, &cut, &dropped);
+        if (fb_there) rx_read_folder(p.modem_rx_fallback, from, &budget, &fb, &seq, &m2, &cut, &dropped);
+        all.insert(all.end(), fb.begin(), fb.end());
+        std::vector<const RxLine*> hit;
+        for (auto& l : all)
+            if (l.ref == ref) hit.push_back(&l);
+        if (hit.empty()) return error_reply("ref: no burst with that ref in the log");
+        std::stable_sort(hit.begin(), hit.end(), [](const RxLine* a, const RxLine* b) {
+            return a->t != b->t ? a->t < b->t : a->seq < b->seq;
+        });
+        std::string source = hit.front()->stream.substr(0, hit.front()->stream.find(':'));
+        w.begin_object().field("ok", true).field("available", true).field("ref", printable(ref)).raw("lines",
+                                                                                                    rx_lines_json(hit));
+        write_ref_capture(w, core, p, ref, source);
+        write_store(w, p);
+        w.end_object();
+        return w.str();
+    }
+    int limit = int_arg(req, "limit", 100, 1, kRxMaxLimit);
+    const std::string stream = req["stream"], result = req["result"];
+    RxMark from_m, from_f;
+    const bool tail = req.count("since") && !req["since"].empty();
+    if (tail && !rx_parse_cursor(req["since"], &from_m, &from_f))
+        return error_reply("since: a cursor from an earlier rx_log reply");
+    // A tail read starts each folder at its cursor; a folder the cursor never
+    // saw (day 0) is read whole, within the budget.
+    uint64_t budget = kRxReadBytes, seq = 0;
+    std::vector<RxLine> all, fb;
+    RxMark m1 = from_m, m2 = from_f;
+    bool cut = false;
+    int dropped = 0;
+    if (main_there) rx_read_folder(p.modem_rx, tail ? from_m : RxMark{}, &budget, &all, &seq, &m1, &cut, &dropped);
+    if (fb_there)
+        rx_read_folder(p.modem_rx_fallback, tail ? from_f : RxMark{}, &budget, &fb, &seq, &m2, &cut, &dropped);
+    all.insert(all.end(), fb.begin(), fb.end());
+    std::vector<const RxLine*> hit;
+    for (auto& l : all)
+        if (rx_stream_matches(l.stream, stream) && (result.empty() || l.result == result)) hit.push_back(&l);
+    std::stable_sort(hit.begin(), hit.end(), [](const RxLine* a, const RxLine* b) {
+        return a->t != b->t ? a->t > b->t : a->seq > b->seq;
+    });
+    const bool more = hit.size() > static_cast<size_t>(limit) || cut;
+    if (hit.size() > static_cast<size_t>(limit)) hit.resize(static_cast<size_t>(limit));
+    w.begin_object()
+        .field("ok", true)
+        .field("available", true)
+        .raw("lines", rx_lines_json(hit))
+        .field("cursor", rx_cursor(m1, m2))
+        .field("more", more);
+    if (dropped) w.field("dropped", dropped);
+    if (fb_set) w.field("store_folder", main_there).field("fallback_folder", fb_there);
+    write_store(w, p);
+    w.end_object();
+    return w.str();
+}
+
 }  // namespace
 
 // ---- public -------------------------------------------------------------------
@@ -1188,6 +1494,7 @@ Paths Paths::resolved() const {
     def(r.scan_plan, "plans/scan.plan");
     def(r.radio, "radio.json");
     def(r.captures, "captures");
+    def(r.modem_rx, "modem-rx");
     return r;
 }
 
@@ -1829,6 +2136,7 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
     if (cmd == "station_health") return station_health(core);
     if (cmd == "captures_list") return captures_list(core, req);
     if (cmd == "capture_audio") return capture_audio(req);
+    if (cmd == "rx_log") return rx_log(core, req);
     if (cmd == "heard_stations") return heard_stations(core, req);
     return std::nullopt;
 }
