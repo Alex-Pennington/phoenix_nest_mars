@@ -1660,6 +1660,15 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
             return error_reply("name: a plan file name in the scanner's plan folder ([A-Za-z0-9._+-], no path)");
         return scanner_order(core, "plan " + req["name"]);
     }
+    if (cmd == "scanner_trim") {
+        // The trim is the scanner's (greybeard-ale docs/amateur-world.md):
+        // the core forwards the order and passes the reply on.
+        std::string on = req["on"];
+        for (auto& c : on) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (on == "y" || on == "yes" || on == "true" || on == "on") return scanner_order(core, "trim on");
+        if (on == "n" || on == "no" || on == "false" || on == "off") return scanner_order(core, "trim off");
+        return error_reply("on: Y to trim the amateur scan, N to scan every amateur channel again");
+    }
     if (cmd == "word_feed") return word_feed(core, req);
     if (cmd == "station_health") return station_health(core);
     if (cmd == "captures_list") return captures_list(core, req);
