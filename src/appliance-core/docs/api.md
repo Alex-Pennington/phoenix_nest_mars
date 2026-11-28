@@ -50,6 +50,12 @@ mode: the API port answers only these two calls until the call is given.
 gale-term shows this as its first-run screen when `setup_needed` is true.
 In setup mode the form calls below also answer, for the SETUP form only.
 
+Once the call is set, the running station answers `setup_status` too, so a
+screen can ask it on every load: `{ok:true, setup_needed:false, call, next}`,
+`call` the station's own. It always names the real box, training on or off.
+`setup_station` is refused on the running station, as before (`unknown cmd`
+is never the answer to either).
+
 ## Web port: the operator screen (gale-web)
 
 With `--web-port N` (off unless given; `4101` on the appliance) the core also
@@ -904,8 +910,10 @@ terminal image runs the core in `/var/lib/gale/local`), `words` (a prefix: the
 file itself, else the newest `PREFIX-YYYYMMDD.jsonl`, else `PREFIX.jsonl`),
 `scan-log`, `wwv-dir`, `gps-status` (`gps/status.json`), `health-file`,
 `engine-status`, `lqa-db` (read only), `favourites`, `own-address`,
-`scan-plan` (`plans/scan.plan`), `radio-file`; recordings come from
-`captures` (else `GALE-DIR/captures`). On Gangleri they point under
+`scan-plan` (`plans/scan.plan`), `radio-file`, `modem-rx` (`modem-rx`, the
+receive event log's folder); recordings come from `captures` (else
+`GALE-DIR/captures`). `modem-rx-fallback` (no default: not read) is where the
+event log's writer goes while the store fails. On Gangleri they point under
 `/srv/greybeard-store/greybeard-ale/gangleri/`.
 
 **A store that isn't there.** A missing file or folder never fails a call: the
@@ -969,6 +977,29 @@ it has. None of them transmits.
 
 Refused by the core, before anything is sent: a bad window or seconds, an
 empty or malformed channel or plan name, no `link-socket`.
+
+### scanner_trim
+
+`{"cmd":"scanner_trim","on":"Y"}` (or `"N"`; `true`/`false` too) turns the
+scanner's 15 s trim on or off. The trim and the rule for it are the
+scanner's (greybeard-ale docs/amateur-world.md, "The trim"): with it on the
+scanner visits only the amateur channels where automatic control is allowed,
+never drops a MARS channel or a net slot, and keeps the setting across its
+restarts. The core holds no part of it. It forwards `trim on` or `trim off`
+to the scanner's control socket, as it does the orders above, and returns
+the scanner's reply, named the same way: `{ok:true, trim_active, windows,
+channels}` (`channels` a count), or `{ok:false, error}` as the scanner gives
+it (in the mars world the scanner has no trim file and refuses it).
+`scanner_status` shows `trim_available`, `trim_channels` and `trim_active`
+from the scanner's own status. Nothing transmits.
+
+Refused by the core, before anything is sent: `on` missing or not Y/N, no
+`link-socket`.
+
+Where it goes later: under the roadmap's layers (greybeard-ale #18) the
+scanner becomes the RSP2's driver under the station controller and takes its
+orders, the trim among them, from the controller. When that lands this call
+goes to the controller instead of the scanner's socket; its fields stay.
 
 ### settings_list, settings_set, settings_reset, keying_settings
 
@@ -1160,10 +1191,12 @@ doesn't edit it.
 ### captures_list
 
 `{"cmd":"captures_list","limit":20}` returns `total` and `captures[]`, newest
-first: `{name, size, open, start?, seconds?, trigger?, channel?, window?,
-clock?, lost_s?, modems, payloads}`. `open`: no sidecar yet (being written, or
-cut off). `modems`: a modem verdict file is beside it; `payloads`: decoded
-payload files. Playback isn't ruled on and isn't offered. A voice decode
+first: `{id, name, size, open, start?, seconds?, trigger?, channel?, window?,
+clock?, lost_s?, modems, payloads}`. `id`: the recording's opaque id for
+`capture_audio`, `c` and 16 hex digits taken from the sha256 of its name, so
+it is the same on every read and holds nothing of the name. `open`: no sidecar
+yet (being written, or cut off). `modems`: a modem verdict file is beside it;
+`payloads`: decoded payload files. Playback is `capture_audio`, below. A voice decode
 derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n 1-11), is a
 decode, not a recording: it is not listed and not counted in `total`.
 
@@ -1172,6 +1205,110 @@ the data store fails is listed too. A capture in both is listed once, from the
 store. The reply then also has `store_folder` and `fallback_folder` (each:
 the folder is there), and each capture `fallback` (true: it is in the
 fallback folder). It is `available` when either folder is there.
+
+### capture_audio
+
+`{"cmd":"capture_audio","id":"c0123456789abcdef","from_s":0,"max_s":30}`
+returns one piece of a recording's sound, for the kiosk to play on the box's
+own speakers (CAPTURES A; RX LOG's burst view). Nothing goes to the radio.
+
+The recordings are greybeard-ale's: the engine's captures in `captures`, and
+in `captures-fallback` while the store fails. The core only reads them. It
+opens the WAV read only and never moves, converts, renames, writes or deletes
+a recording or its sidecar.
+
+- `id`: as `captures_list` gives it. The store's folder is looked in first.
+- `from_s`: where to start, in seconds (default 0). `max_s`: at most this many
+  seconds (default 30, at most 60). A reply also carries at most 720 KiB of
+  samples, so it stays under the web port's 1 MiB frame: at the engine's
+  8 kHz mono that is 46 s.
+- Reply: `{ok:true, id, rate, channels, from_s, seconds, total_s, done, pcm}`.
+  `pcm` is the samples as 16-bit little-endian PCM, channels interleaved, in
+  base64. `seconds` is what this reply carries, whole sample frames only; the
+  next piece starts at `from_s + seconds`. `total_s` is the recording's
+  length; `done` is true when this piece reaches its end. A `from_s` at or
+  past the end gives `seconds` 0 and `done` true.
+- No file name, path, WAV header or sidecar is in the reply, and nothing of
+  the channel: the engine puts the dial in the file name.
+- Refused: no `id`, or no recording with it (`id: no recording with that id`);
+  one still being written (no sidecar yet: `that recording is still being
+  written`); a file that isn't 16-bit PCM WAV with 1 or 2 channels at 1000 to
+  192000 Hz (`not playable: ...`); a bad `from_s` or `max_s`.
+
+The FT-897D's recordings (gale-rx's `rx897/rec`, FLAC, private to gale-rx)
+are not read: the core does not decode FLAC and those folders are not its
+to open.
+
+### rx_log
+
+The receive event log: one line per receive event from every decoder on the
+station (greybeard-ale docs/rx-events.md, whose schema is frozen). The
+decoders write it; the core reads it and passes the lines on. It writes
+nothing to it and judges nothing in it.
+
+Where: `modem-rx` (default `GALE-DIR/modem-rx`; on Gangleri the store's
+`greybeard-ale/gangleri/modem-rx`) and, when set, `modem-rx-fallback` (the
+writer's fallback, `~/greybeard-ale/local/modem-rx` on the hosts). In each,
+the day files `rx-YYYYMMDD.jsonl`. Lines from both are merged.
+
+`{"cmd":"rx_log","limit":100,"stream":"rsp2","result":"real"}` returns
+`{ok:true, available, lines, cursor, more, dropped?, why?}`:
+
+- `lines`: newest first (by `t`, then the newer write first). Each is the
+  line as written, with the schema's fields only: `t`, `stream`, `src`,
+  `event`, and when present `waveform`, `mode`, `quality_db`, `eom`, `bytes`,
+  `sha256`, `result`, `why`, `ref`, `decoder`. A line that isn't a JSON
+  object with `t`, `stream` and `event` strings, or with any value that looks
+  like a frequency (a number then `Hz`, `kHz` or `MHz`), is not sent;
+  `dropped` counts those.
+- `limit`: 1 to 500 (default 100). `more`: lines that match were left out
+  (older than the last one sent, or beyond what was read).
+- `stream`: one stream (`rsp2:scan:3`), or a stream's head for all of it
+  (`rsp2`, `ft897`, `rsp2:scan`). `result`: one result word.
+- `cursor`: give it back as `since` and only lines written after it come
+  back (newest first, at most `limit`, `more` when there were more). It is
+  opaque text: where each folder's newest day file had got to.
+- Reading is bounded: the newest day files first, at most 4 MiB in all per
+  read. Lines older than that are not seen, and `more` says so.
+- Neither folder there: `available: false` with `why`, `lines` empty, never
+  an error. `store` as on the calls above.
+
+`{"cmd":"rx_log","ref":"20261123T010100Z#110A.1"}` gives one burst: `{ok:true,
+available, ref, lines, capture, why?}`, `lines` oldest first, every line with
+that `ref` (day files from the ref's day on, at most 16 MiB). `capture` is the
+recording it came from, when the capture folders have one that started then:
+`{id, source, start, seconds?, channel?}`, `source` the head of the lines'
+stream, `id` the one `capture_audio` takes; else null, with `why`. No line
+with that ref: `{ok:false, error:"ref: no burst with that ref in the log"}`.
+
+### receivers_status
+
+`{"cmd":"receivers_status"}` returns `{ok:true, receivers:[{receiver, radio?,
+available, state?, label?, service?, why, since?}], store?}`: where each
+receiver is, by label, never by frequency. `receiver` is the head the receive
+event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md), so a row and
+its RX LOG lines match. The core decides nothing here: each row is what the
+layer that drives that radio reports, read from the report the core already
+polls.
+
+- `rsp2`: the scanner, the RSP2's driver, from its status on `link-socket`
+  (as `scanner_status`). `state`: `scanning`, `held`, `recording`, `wwv`,
+  `starting` or `stopping`, the scanner's state in those words; `label`: its
+  plan and window, `PLAN:WINDOW`; `why` in words. With no `link-socket`, or the
+  scanner not answering: `available: false` with `why`.
+- `ft897`: the station controller (gale-rx), which drives the FT-897D, from
+  its `status` on `controller-socket` (the report the core already polls for
+  the radio's channel: its radio with `transmit` true).
+  `radio` is the controller's name for it in its radio table; `label` the
+  channel label it reports; `service` that channel's service; `since` when it
+  went there (the controller's UTC text); `state` from the controller's
+  `source`: `net` (`schedule`), `parked` (`park`), `claimed` (`claim`), any
+  other word as it is. With no `controller-socket`, or the controller not
+  answering yet: `available: false` with `why`.
+
+Where it goes later (greybeard-ale #18, stage 2): the station controller
+gives the RSP2 its work, and then both rows come from the controller's
+status alone, one per radio in its table.
 
 ## Keys, cards and signatures
 
