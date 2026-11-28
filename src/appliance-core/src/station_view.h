@@ -142,7 +142,8 @@ std::map<std::string, std::string> amateur_calls();
 std::string name_channels(const std::string& reply_json, const ChannelNames& names);
 
 // The calls: scanner_status, scanner_hold, scanner_release, scanner_record,
-// scanner_plan, scanner_trim, word_feed, station_health, captures_list, heard_stations.
+// scanner_plan, scanner_trim, word_feed, station_health, captures_list, capture_audio,
+// heard_stations.
 // nullopt for any other cmd.
 std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
 

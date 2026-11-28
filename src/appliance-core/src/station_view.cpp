@@ -1,10 +1,12 @@
 #include "station_view.h"
 
 #include "channels.h"
+#include "filemsg.h"
 #include "core.h"
 #include "json.h"
 #include "link_monitor.h"
 #include "ops.h"
+#include "sha256.h"
 
 #include <sqlite3.h>
 #include <fcntl.h>
@@ -15,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -929,6 +932,159 @@ bool voice_decode(const std::string& n) {
     return v >= 1 && v <= 11;
 }
 
+// A capture's opaque id (docs/api.md, captures_list): "c" and 16 hex digits of
+// the sha256 of its name. The name holds the dial; the id holds none of it.
+std::string capture_id(const std::string& base) { return "c" + sha256_hex(base).substr(0, 16); }
+
+// One recording in the capture folders: its folder and its name (no .wav).
+struct CaptureFile {
+    std::string dir, base;
+};
+
+// Every recording in captures, then captures-fallback (a name in both, once,
+// from the store's folder), as captures_list lists them.
+std::vector<CaptureFile> capture_files(const Paths& p) {
+    std::vector<CaptureFile> out;
+    std::set<std::string> seen;
+    std::error_code ec;
+    for (const std::string* d : {&p.captures, &p.captures_fallback}) {
+        if (d->empty() || (d == &p.captures_fallback && *d == p.captures)) continue;
+        if (!fs::is_directory(*d, ec)) continue;
+        std::vector<std::string> here;
+        for (auto& e : fs::directory_iterator(*d, ec)) {
+            std::string n = e.path().filename().string();
+            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".wav") == 0 && !voice_decode(n) && e.is_regular_file(ec))
+                here.push_back(n.substr(0, n.size() - 4));
+        }
+        std::sort(here.begin(), here.end());
+        for (auto& b : here)
+            if (seen.insert(b).second) out.push_back({*d, b});
+    }
+    return out;
+}
+
+std::optional<CaptureFile> capture_by_id(const Paths& p, const std::string& id) {
+    if (id.size() != 17 || id[0] != 'c') return std::nullopt;
+    for (auto& c : capture_files(p))
+        if (capture_id(c.base) == id) return c;
+    return std::nullopt;
+}
+
+uint32_t le32(const unsigned char* b) {
+    return static_cast<uint32_t>(b[0]) | static_cast<uint32_t>(b[1]) << 8 | static_cast<uint32_t>(b[2]) << 16 |
+           static_cast<uint32_t>(b[3]) << 24;
+}
+uint16_t le16(const unsigned char* b) { return static_cast<uint16_t>(b[0] | b[1] << 8); }
+
+// A PCM WAV's layout, read from its header: where the samples are and their form.
+struct WavInfo {
+    int rate = 0, channels = 0, bits = 0;
+    uint64_t data_at = 0, data_bytes = 0;
+};
+
+// The WAV's header, read only. Empty why: playable (16-bit PCM, 1 or 2
+// channels, 1000 to 192000 Hz).
+bool read_wav_info(std::ifstream& f, uint64_t file_size, WavInfo* w, std::string* why) {
+    unsigned char h[12];
+    if (!f.read(reinterpret_cast<char*>(h), 12) || std::memcmp(h, "RIFF", 4) != 0 || std::memcmp(h + 8, "WAVE", 4) != 0) {
+        *why = "not playable: not a RIFF WAVE file";
+        return false;
+    }
+    uint64_t at = 12;
+    bool fmt = false;
+    int format = 0;
+    while (at + 8 <= file_size) {
+        unsigned char c[8];
+        f.seekg(static_cast<std::streamoff>(at));
+        if (!f.read(reinterpret_cast<char*>(c), 8)) break;
+        uint64_t len = le32(c + 4);
+        if (std::memcmp(c, "fmt ", 4) == 0) {
+            unsigned char b[40] = {};
+            size_t n = static_cast<size_t>(std::min<uint64_t>(len, sizeof b));
+            if (n < 16 || !f.read(reinterpret_cast<char*>(b), static_cast<std::streamsize>(n))) break;
+            format = le16(b);
+            w->channels = le16(b + 2);
+            w->rate = static_cast<int>(le32(b + 4));
+            w->bits = le16(b + 14);
+            // WAVE_FORMAT_EXTENSIBLE: the sub-format's first two bytes.
+            if (format == 0xFFFE && n >= 26) format = le16(b + 24);
+            fmt = true;
+        } else if (std::memcmp(c, "data", 4) == 0) {
+            if (!fmt) break;
+            w->data_at = at + 8;
+            // A header written before the length was known says 0 or more
+            // than is there: the samples are what the file holds.
+            uint64_t have = file_size - w->data_at;
+            w->data_bytes = (len == 0 || len > have) ? have : len;
+            if (format != 1 || w->bits != 16 || w->channels < 1 || w->channels > 2 || w->rate < 1000 ||
+                w->rate > 192000) {
+                *why = "not playable: the core plays 16-bit PCM WAV, 1 or 2 channels, 1000 to 192000 Hz";
+                return false;
+            }
+            return true;
+        }
+        at += 8 + len + (len & 1);
+    }
+    *why = "not playable: no sound data in the file";
+    return false;
+}
+
+constexpr double kAudioMaxS = 60;           // max_s at most
+constexpr double kAudioDefaultS = 30;
+constexpr uint64_t kAudioMaxBytes = 720 * 1024;  // base64 of it stays under the 1 MiB frame
+
+std::string capture_audio(std::map<std::string, std::string>& req) {
+    Paths p = paths();
+    const std::string id = req["id"];
+    if (id.empty()) return error_reply("id: the recording's id, as captures_list gives it");
+    double from = 0, max_s = kAudioDefaultS;
+    if (!req["from_s"].empty() && (!plain_decimal(req["from_s"], &from) || from < 0 || !std::isfinite(from)))
+        return error_reply("from_s: seconds from the start, 0 or more");
+    if (!req["max_s"].empty() && (!plain_decimal(req["max_s"], &max_s) || max_s <= 0 || !std::isfinite(max_s)))
+        return error_reply("max_s: above 0 (at most 60 are sent)");
+    max_s = std::min(max_s, kAudioMaxS);
+    auto c = capture_by_id(p, id);
+    if (!c) return error_reply("id: no recording with that id");
+    std::error_code ec;
+    // No sidecar yet: the engine is still writing it (or it was cut off).
+    if (!fs::is_regular_file(fs::path(c->dir) / (c->base + ".json"), ec))
+        return error_reply("that recording is still being written");
+    const fs::path wav = fs::path(c->dir) / (c->base + ".wav");
+    uint64_t size = fs::file_size(wav, ec);
+    if (ec) return error_reply("that recording can't be read now");
+    std::ifstream f(wav, std::ios::binary);  // read only
+    if (!f) return error_reply("that recording can't be read now");
+    WavInfo w;
+    std::string why;
+    if (!read_wav_info(f, size, &w, &why)) return error_reply(why);
+    const uint64_t frame = static_cast<uint64_t>(w.channels) * 2;
+    const uint64_t frames = w.data_bytes / frame;
+    const uint64_t first = std::min<uint64_t>(frames, static_cast<uint64_t>(std::floor(from * w.rate)));
+    uint64_t want = static_cast<uint64_t>(std::floor(max_s * w.rate));
+    want = std::min<uint64_t>(want, kAudioMaxBytes / frame);
+    want = std::min<uint64_t>(want, frames - first);
+    std::string pcm(static_cast<size_t>(want * frame), '\0');
+    if (want) {
+        f.seekg(static_cast<std::streamoff>(w.data_at + first * frame));
+        if (!f.read(pcm.data(), static_cast<std::streamsize>(pcm.size())))
+            return error_reply("that recording can't be read now");
+    }
+    JsonWriter o;
+    o.begin_object()
+        .field("ok", true)
+        .field("id", id)
+        .field("rate", w.rate)
+        .field("channels", w.channels)
+        .raw("from_s", num_text(static_cast<double>(first) / w.rate))
+        .raw("seconds", num_text(static_cast<double>(want) / w.rate))
+        .raw("total_s", num_text(static_cast<double>(frames) / w.rate))
+        .field("done", first + want >= frames)
+        .field("pcm", filemsg::base64(pcm));
+    write_store(o, p);
+    o.end_object();
+    return o.str();
+}
+
 std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     int limit = int_arg(req, "limit", 20, 1, 200);
@@ -971,7 +1127,7 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         const std::string& dir = wav_dir[n];
         const std::set<std::string>& here = files[dir];
         std::string base = n.substr(0, n.size() - 4);
-        w.begin_object().field("name", base);
+        w.begin_object().field("id", capture_id(base)).field("name", base);
         if (fb_set) w.field("fallback", dir == p.captures_fallback);
         auto sz = fs::file_size(fs::path(dir) / n, ec);
         if (ec) w.field_null("size");
@@ -1672,6 +1828,7 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
     if (cmd == "word_feed") return word_feed(core, req);
     if (cmd == "station_health") return station_health(core);
     if (cmd == "captures_list") return captures_list(core, req);
+    if (cmd == "capture_audio") return capture_audio(req);
     if (cmd == "heard_stations") return heard_stations(core, req);
     return std::nullopt;
 }
