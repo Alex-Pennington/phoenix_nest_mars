@@ -73,6 +73,7 @@ struct GaleKeyReply {
 struct RadioReport {
     bool known = false;
     std::string label, service, since, source;
+    std::string radio;  // the controller's name for it in its radio table ("" when not given)
 };
 
 // Where the core sends gale-key requests. Abstract so tests use a fake.

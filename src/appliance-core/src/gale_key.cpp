@@ -745,6 +745,7 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
                 rr.service = text_of(e, "service");
                 rr.since = text_of(e, "since");
                 rr.source = text_of(e, "source");
+                rr.radio = no_frequency(text_of(e, "radio"));
                 break;
             }
             x = nullptr;

@@ -2,6 +2,7 @@
 
 #include "channels.h"
 #include "filemsg.h"
+#include "gale_key.h"
 #include "core.h"
 #include "json.h"
 #include "link_monitor.h"
@@ -1469,6 +1470,103 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
     return w.str();
 }
 
+// ---- receivers_status: where each receiver is, as its driver reports it ------
+//
+// The core decides nothing here. rsp2 is the scanner's status (link-socket),
+// ft897 the station controller's (controller-socket); both are polled already.
+// The receiver words are the receive event log's stream heads (rx-events.md).
+
+void write_rsp2(JsonWriter& w, Core& core) {
+    w.begin_object().field("receiver", "rsp2");
+    LinkMonitor* lm = core.link_monitor();
+    if (!lm) {
+        w.field("available", false).field("why", "no scanner socket is set (link-socket)").end_object();
+        return;
+    }
+    LinkState s = lm->state();
+    if (!s.reachable || s.raw.empty()) {
+        std::string why = s.polled_at == 0 ? "the scanner hasn't answered yet" : "the scanner isn't answering";
+        if (!s.error.empty()) why += ": " + no_frequency(printable(s.error));
+        w.field("available", false).field("why", why).end_object();
+        return;
+    }
+    JsonValue v;
+    parse_json(s.raw, v);
+    std::string state = s.scanner == "scan" ? "scanning" : printable(s.scanner);
+    long long window = 0;
+    if (auto x = num(v, "window")) window = rounded(x->n);
+    std::string plan = no_frequency(printable(s.plan));
+    std::string label = plan.empty() ? "" : plan + (window > 0 ? ":" + std::to_string(window) : "");
+    std::string why;
+    if (s.scanner == "scan") {
+        why = "scanning plan " + (plan.empty() ? std::string("(unnamed)") : plan) +
+              (window > 0 ? ", window " + std::to_string(window) : "");
+    } else if (s.scanner == "held" || s.scanner == "recording") {
+        const JsonValue* h = v.get("hold");
+        long long hw = window, left = -1;
+        if (h && h->is_object()) {
+            if (auto x = num(*h, "window")) hw = rounded(x->n);
+            if (auto x = num(*h, "left_s")) left = rounded(x->n);
+        }
+        why = std::string(s.scanner == "held" ? "held" : "recording") + " on window " + std::to_string(hw) +
+              (left >= 0 ? ", " + std::to_string(left) + " s left" : "");
+    } else {
+        why = "the scanner says " + state;
+    }
+    w.field("available", true).field("state", state).field("label", label).field("why", why);
+    w.end_object();
+}
+
+void write_ft897(JsonWriter& w, Core& core) {
+    w.begin_object().field("receiver", "ft897");
+    GaleKey* gk = core.gale_key();
+    if (!gk) {
+        w.field("available", false)
+            .field("why", "no station controller is set up for this station (controller-socket)")
+            .end_object();
+        return;
+    }
+    RadioReport r = core.radio_channel();
+    if (!r.known) {
+        std::string lwhy, last = gk->last_state(&lwhy);
+        std::string why = last.empty() ? "the station controller hasn't reported the radio yet"
+                                       : "the station controller hasn't reported the radio (" + printable(last) +
+                                             (lwhy.empty() ? "" : ": " + no_frequency(printable(lwhy))) + ")";
+        w.field("available", false).field("why", why).end_object();
+        return;
+    }
+    static const std::map<std::string, std::string> kStates = {
+        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
+    auto st = kStates.find(r.source);
+    std::string state = st != kStates.end() ? st->second : printable(r.source);
+    std::string label = printable(r.label);
+    w.field("available", true);
+    if (!r.radio.empty()) w.field("radio", printable(r.radio));
+    w.field("state", state).field("label", label);
+    if (!r.service.empty()) w.field("service", printable(r.service));
+    std::string why;
+    if (label.empty()) why = "the station controller reports no channel yet";
+    else if (r.source == "schedule") why = "on the scheduled net channel";
+    else if (r.source == "park") why = "holding its park channel";
+    else if (r.source == "claim") why = "on the channel a claim asked for";
+    else why = "where the station controller put it";
+    w.field("why", why);
+    if (!r.since.empty()) w.field("since", printable(r.since));
+    w.end_object();
+}
+
+std::string receivers_status(Core& core) {
+    Paths p = paths();
+    JsonWriter w;
+    w.begin_object().field("ok", true).begin_array("receivers");
+    write_rsp2(w, core);
+    write_ft897(w, core);
+    w.end_array();
+    write_store(w, p);
+    w.end_object();
+    return w.str();
+}
+
 }  // namespace
 
 // ---- public -------------------------------------------------------------------
@@ -2137,6 +2235,7 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
     if (cmd == "captures_list") return captures_list(core, req);
     if (cmd == "capture_audio") return capture_audio(req);
     if (cmd == "rx_log") return rx_log(core, req);
+    if (cmd == "receivers_status") return receivers_status(core);
     if (cmd == "heard_stations") return heard_stations(core, req);
     return std::nullopt;
 }

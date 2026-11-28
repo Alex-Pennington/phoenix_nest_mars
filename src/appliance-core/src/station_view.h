@@ -149,7 +149,7 @@ std::string name_channels(const std::string& reply_json, const ChannelNames& nam
 
 // The calls: scanner_status, scanner_hold, scanner_release, scanner_record,
 // scanner_plan, scanner_trim, word_feed, station_health, captures_list, capture_audio, rx_log,
-// heard_stations.
+// receivers_status, heard_stations.
 // nullopt for any other cmd.
 std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
