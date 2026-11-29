@@ -382,10 +382,20 @@ greybeard-ale's `tools/services.py` refuses it.
   frequency and mode, is the station controller's (greybeard-ale
   `docs/station-controller.md`). The core's channel plan holds, per channel, only what needs no
   radio: `name` (the designator), `label`, `service`, `use`, `ant_rx`, `ant_tx` and `source`.
-  The core never takes, stores, serves, logs or reasons about a frequency or a mode. A plan
-  file written before keeps its frequency and mode columns as they are, unread: the core
-  carries them over unchanged when it writes the file, never parses them and never serves them.
-  Before it first writes such a file it keeps a copy beside it, `NAME.channels.pre-labels`.
+  The core never takes, serves, logs or reasons about a frequency or a mode, and never stores a
+  new one. A plan file written before keeps its frequency and mode columns as they are: the core
+  carries them over unchanged when it writes the file, never takes a new value for them and
+  never serves them. Before it first writes such a file it keeps a copy beside it,
+  `NAME.channels.pre-labels`.
+  - **Departure, for this release: the tuner.** The LDG tuner daemon still learns the channel
+    from the core: gale-rx sends the core `tuner_channel {channel}` after each tune, and the
+    core forwards it to the daemon as `freq_hz` (greybeard-ale `tools/gale_rx.py`
+    `tuner_follow`: "the forward through the core stays until the controller reaches the daemon
+    itself"). So `tuner_channel` and `tuner_recall` keep reading a channel's frequency from that
+    column, to the tuner's local socket only, as before (Tuner, below). Nothing else reads it.
+    It is never taken from a client, so a channel added by label alone has none, and the tuner
+    is not told it (`refused-range`). The departure ends when the station controller tells the
+    tuner daemon the channel itself.
 - **A send's channel.** Channel selection is the link controller's (D.4.2.8.2). The core passes
   the operator's pick down as a requirement and never sets the radio. `compose_send` and `send`
   take `channel`, a label of the message's service. Left out, the send uses the channel the
@@ -887,13 +897,16 @@ on this port: the core looks it up and sends it only to the local socket. A
 request holding `freq_hz` is refused.
 
 - `tuner_status`: the status block.
-- `tuner_channel {channel}`: records the channel by its designator. The core
-  holds no frequency, so it no longer tells the daemon: the station controller
-  tells the tuner the channel as part of its own sequence (#18 section 2, "The
-  tuner daemon"). Returns `channel`, `steps` (`told by the station
-  controller`), and `tuner` when a daemon is set up.
-- `tuner_recall {channel}`: retires, refused (`refused-args`): "the station
-  controller tells the tuner the channel".
+- `tuner_channel {channel}`: a channel change. Sends the daemon
+  `tuner_channel {freq_hz, ant_rx, ant_tx}` from the channel plan's frequency column (the
+  departure under Services, "Channels belong to the link controller"); it
+  switches to `ant_rx` with RF off and recalls the memory for `ant_tx`.
+  Returns `channel`, `steps`, `result` and `tuner`. A channel outside 1.8 to
+  54 MHz, or one with no frequency held (a channel added by label alone), is
+  refused (`refused-range`) without asking the daemon. The core
+  records the channel whether or not a daemon is set up. With
+  no daemon set up or answering, ok: there is nothing to tell it.
+- `tuner_recall {channel}`: recalls that channel's memory, by the same column.
 - `tuner_bypass`, `tuner_store`, `tuner_pre_tx`, `tuner_post_tx`: as the
   daemon's calls.
 - `tuner_antenna {port}`: `1` or `2`.
