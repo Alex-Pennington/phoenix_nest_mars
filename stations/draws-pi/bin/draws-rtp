@@ -73,6 +73,7 @@ NTP_UNIX = 2208988800             # seconds from 1900 to 1970
 # (SO_TIMESTAMPNS_OLD; x86-64 and arm64 use the generic value). Python does not name it.
 SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)
 KP, KI = 20.0, 0.2                # loopback clock steering, ppm per ms and per ms*s
+MAX_QUEUED = 2 * RATE              # more than 2 s queued in the receiver is a resync
 MAX_EXPECTED_GAP = 2 * RATE       # a timestamp jump larger than 2 s starts a new stream
 
 DEFAULTS = {
@@ -546,6 +547,9 @@ class SimSink:
     def set_shift(self, ppm):
         self.shift = ppm * 1e-6
 
+    def recover(self, rc):
+        self.underruns += 1
+
     def close(self):
         self.f.close()
 
@@ -564,7 +568,18 @@ class Loopback:
         self.mixer = None
 
     def avail(self):
+        """pcms[0]'s avail; any subdevice in an error state is recovered here, and a negative
+        value from pcms[0] goes back to the caller, which calls recover()."""
+        for p in self.pcms[1:]:
+            a = p.avail()
+            if a < 0:
+                p.recover(a)
+                self.underruns += 1
         return self.pcms[0].avail()
+
+    def recover(self, rc):
+        self.underruns += 1
+        self.pcms[0].recover(rc)
 
     def delay(self):
         d = self.pcms[0].delay()
@@ -743,8 +758,24 @@ class Receiver:
     def pump(self):
         """Write to the sink until it holds the target, by timestamp; silence for a gap."""
         while True:
+            avail = self.sink.avail()
+            if avail < 0:
+                # An underrun (or any error state) reads as a negative avail. Recover it now:
+                # left alone, the sink never takes another frame and the stream piles up.
+                self.sink.recover(avail)
+                self.c["sink_xruns"] += 1
+                log({"event": "rtp-recv-sink-recovered", "error": avail})
+                continue
+            if self.queued_frames() > MAX_QUEUED:
+                # Far more in hand than the target: start again from the newest audio.
+                keep = self.hi_ts - self.target
+                self.jbuf = {k: v for k, v in self.jbuf.items() if k >= keep}
+                self.next_ts = min(self.jbuf) if self.jbuf else None
+                self.c["resyncs"] += 1
+                log({"event": "rtp-recv-resync", "why": "queue over the limit"})
+                continue
             delay = self.sink.delay()
-            if delay >= self.target or self.sink.avail() < FRAMES:
+            if delay >= self.target or avail < FRAMES:
                 return
             if not self.playing:
                 # Start once what is in the sink and in hand makes the target, so jitter has
@@ -827,7 +858,8 @@ class Receiver:
                 "sender_reports": c["sender_reports"], "sender_time": self.time_note,
                 "fill_ms": round((self.sink.delay() + self.queued_frames()) * 1000 / RATE, 1),
                 "rate_shift_ppm": round(self.ppm, 1),
-                "sink_underruns": getattr(self.sink, "underruns", 0)}
+                "sink_underruns": getattr(self.sink, "underruns", 0),
+                "sink_xruns": c["sink_xruns"]}
 
 
 def cmd_recv():

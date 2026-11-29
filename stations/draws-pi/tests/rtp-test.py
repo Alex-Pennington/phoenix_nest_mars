@@ -174,9 +174,16 @@ class HandSink:
         self.data = bytearray()
         self.queued = 0
         self.shift = None
+        self.error = 0                         # negative: an xrun, kept until recover(), as ALSA does
+        self.recovered = 0
 
     def avail(self):
-        return 100000
+        return self.error or 100000
+
+    def recover(self, rc):
+        self.recovered += 1
+        self.error = 0
+        self.queued = 0
 
     def delay(self):
         return self.queued
@@ -282,6 +289,31 @@ class ReceiverByHand(unittest.TestCase):
         self.assertEqual(self.rx.c["lost_frames"], 0)
         self.assertEqual(self.rx.c["resyncs"], 0)
         self.assertEqual(self.rx.status()["expected_this_stream"], 20)
+
+    def test_an_underrun_is_recovered_and_playing_goes_on(self):
+        # Har 2026-11-29: after one loopback underrun the sink's avail read negative, the
+        # receiver took that as no room, never wrote again, and queued 395 s.
+        blocks = [self.block() for _ in range(30)]
+        for k in range(30):
+            if k == 10:
+                self.sink.error = -32                  # -EPIPE
+            self.feed(100 + k, 5000 + k * FR, blocks[k])
+            self.rx.pump()
+            self.sink.consume(FR)
+            self.t[0] += 0.01
+        self.assertEqual(self.sink.recovered, 1)
+        self.assertEqual(self.rx.c["sink_xruns"], 1)
+        self.assertLess(self.rx.queued_frames(), 8 * FR)
+        played = self.played()
+        self.assertIn(self.le(blocks[25]), played)
+
+    def test_a_queue_past_the_limit_is_cut_to_the_newest(self):
+        for k in range(300):                           # 3 s arrive, nothing played
+            self.feed(100 + k, 5000 + k * FR, self.block())
+        self.rx.next_ts, self.rx.playing = 5000, True
+        self.rx.pump()
+        self.assertEqual(self.rx.c["resyncs"], 1)
+        self.assertLessEqual(self.rx.queued_frames(), rtp.MAX_QUEUED)
 
     def test_a_new_ssrc_is_a_new_stream(self):
         self.run_stream(list(range(8)))
