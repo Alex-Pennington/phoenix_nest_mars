@@ -191,6 +191,7 @@ void LinkMonitor::poll_once() {
             err = "the station controller's scan_status: " +
                   (v.is_object() && !str_of(v.get("reason")).empty() ? str_of(v.get("reason")) : std::string("no good reply"));
         } else {
+            next.no_scanner = false;
             if (const JsonValue* sv = v.get("services"); sv && sv->is_object()) {
                 next.services_raw = json_text(*sv);
                 held_known = true;
@@ -207,6 +208,7 @@ void LinkMonitor::poll_once() {
                     }
             if (!rx) {
                 err = "the station controller reports no receiver that scans";
+                next.no_scanner = true;
             } else {
                 JsonValue sc = *rx->get("scanner");
                 JsonValue t;
