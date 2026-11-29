@@ -870,6 +870,15 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
         s.step();
         if (sqlite3_changes(db.get()) == 1) marked_at = at;
     }
+    // No receipt after all: the mark this call set is taken back, so the QSL state is as it was.
+    auto refused = [&](const std::string& why) {
+        if (marked_at != 0) {
+            Stmt s(db.get(), "UPDATE inbox_flags SET qsl_at = 0 WHERE msg_id = ? AND qsl_at = ?");
+            s.bind(1, r->m.id).bind(2, marked_at);
+            s.step();
+        }
+        return err_reply(why);
+    };
     std::string out_id, not_sent;
     if (send) {
         received::Message rm;
@@ -898,11 +907,11 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
             c.minute = tm.tm_min;
             std::string err;
             std::string line = acp201::build(c, &err);
-            if (line.empty()) return err_reply("no receipt could be made: " + err);
+            if (line.empty()) return refused("no receipt could be made: " + err);
             // The receipt carries the source message's service, so a crossing is caught.
             out_id = core.submit(to, 'R', line, &err,
                                  SendOpts::in(r->m.world.empty() ? req["service"] : r->m.world, "", "ACP201_CHAT"));
-            if (out_id.empty()) return err_reply("receipt refused: " + err);
+            if (out_id.empty()) return refused("receipt refused: " + err);
             // Its y answered n (or unanswered) cancels the receipt and clears this mark.
             core.undo_on_n(out_id, r->m.id, marked_at);
         }

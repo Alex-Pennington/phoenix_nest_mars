@@ -2465,7 +2465,9 @@ with `decoded_note` "No key for this message on this station.") and
   closes, the receipt is `cancelled` and never keyed, and the QSL mark this
   call set is cleared: the message is not marked QSL. A QSL mark set before
   this call stays. On the y the receipt is keyed and the mark stays, as
-  before.
+  before. When the receipt is refused (a crossing, or any other reason the
+  core gives), the call fails and the QSL state is as it was before the call:
+  not marked if it was not, the earlier mark if it was.
 - `{"cmd":"tag","id","text"}`: one line, 80 characters at most, no
   frequency. Empty clears it.
 - `{"cmd":"correct","id","body"}` keeps a corrected copy beside the
