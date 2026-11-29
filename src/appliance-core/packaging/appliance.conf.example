@@ -112,3 +112,7 @@ advisor =
 # store-root = /srv/greybeard-store
 # lqa-db, favourites, own-address, scan-plan, radio-file, gps-status,
 # health-file and engine-status take a file path the same way.
+# Each radio's recordings folder, as its receive recorder publishes it (any
+# number, with commas). Every such folder directly under terminal-dir is read
+# without this; name one here when it is elsewhere:
+# radio-recordings = /srv/STORE/greybeard-ale/TERMINAL/RECORDER

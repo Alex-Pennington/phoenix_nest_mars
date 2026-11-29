@@ -1225,7 +1225,8 @@ The new rows (asks 35, 36):
 
 Two host rows are new as well, locked like the other host plumbing:
 `rx-schedule-dir` (where gale-rx's schedule files are written, ask 28) and
-`lock` (the kinds of record the host locked, ask 26).
+`lock` (the kinds of record the host locked, ask 26). A third,
+`radio-recordings`, names the radios' recordings folders (`captures_list`).
 
 **The keying file** (`keying-file`, default GALE-DIR/keying.json, mode 644)
 is for gale-key, greybeard-ale's host keying service. The core writes it
@@ -1355,6 +1356,12 @@ layer: the networking controller's read-only view of what the scanner heard.
   when it is not there). `sources[]`: every word log read, `{service, file}` (`service` the
   log's service, null for the station's log; `file` its path). `available` is false, with
   `why`, only when no log could be read. `own_address_file`.
+- `own_addresses[]`: our own addresses, the calls a call to which is INCOMING (SETTINGS' Own
+  addresses, MAIN's Scanning panel): first the station's own (`own-address`), `{service:
+  null, file, addresses[]}`, then one `{service, file, addresses[]}` for each service whose
+  table names an identity file (`identity_get` reads the same file). `file`: the file was
+  found. The station's own are the calls of a service whose table names none. Sent whether or
+  not a word log could be read.
 
 ### heard_stations
 
@@ -1401,8 +1408,26 @@ doesn't edit it.
 - `scanner_log {available, state: running|stopped|stale (2 min), age_s, since,
   stopped, link: up|down|null, last_visit: engine|local|null, overloads,
   restarts}`: counts since the last start, read as gale-term read them.
-- `radio {available, radio, why, t?}`: the launcher's own word, e.g. "no
-  radio" and why.
+- `radio_table {radios[], status_at, status_age_s, status_ok, radios_why?}`:
+  the station's radios, one row per row of the station controller's radio
+  table, exactly as `receivers_status` gives `radios` and its status fields
+  (below). Network management: no row assumes one radio.
+- `radio {available, radio, why, t?}`, kept for one release while HEALTH moves
+  to `radio_table`. With a station controller it is made from the same rows:
+  `radio` the radios' names, comma-separated, `why` one clause per radio (its
+  role, state, channel and service, else the controller's own words), `t` when
+  the status was read; `available: false` with `why` before the controller has
+  reported a radio. With no station controller it is the launcher's
+  `radio.json`, as before (`available: false`, "no file", when there is none).
+- `stale_after {clock_s, gps_s, health_s, engine_s, scanner_s}`: the limits
+  the `stale` marks above are judged by, in seconds (SETTINGS' Stale after).
+- `send_queue {available, why?}`: the folder the core writes each burst into
+  for the station controller (`outbox`, default DB-DIR/CALL-outbox) is there.
+  A link with no such folder: `available: false`, "this station's link has no
+  send queue folder".
+- `scan_plan {available, labels?, why?}`: the scanner plan the core names
+  channels by (`scan-plan`) is there, and how many channels it labels
+  (SETTINGS' Scan plan labels).
 - `words_last_hour {available, words, gaps, local, station, remote, primary,
   partial, sources[], why?}`: every service the station works, counted as in
   `word_feed` with no service. The newest word log of every service with a
@@ -1412,28 +1437,73 @@ doesn't edit it.
   only when no log could be read; `why` also names a log that could not be
   read beside ones that could.
 - `scanner {reachable, state, engine, clock, why?}` or null.
-- `sources`: the files read.
+- `sources`: the files read, by key, `send_queue` and `scan_plan` among them.
+  With a station controller `sources.radio` is "the station controller's
+  status", not a file.
 
 ### captures_list
 
 `{"cmd":"captures_list","limit":20}` returns `total` and `captures[]`, newest
-first: `{id, name, size, open, start?, seconds?, trigger?, channel?, window?,
-clock?, lost_s?, modems, payloads}`. `id`: the recording's opaque id for
-`capture_audio`, `c` and 16 hex digits taken from the sha256 of its name, so
-it is the same on every read and holds nothing of the name. `name` is the
-recording's file name with the dial the engine writes in it replaced by the
-channel's name (as everywhere above: `..._<CHANNEL>_...`), so it carries no
-frequency. Clients name a recording by `id`, never by `name`. `open`: no sidecar
-yet (being written, or cut off). `modems`: a modem verdict file is beside it;
-`payloads`: decoded payload files. Playback is `capture_audio`, below. A voice decode
-derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n 1-11), is a
-decode, not a recording: it is not listed and not counted in `total`.
+first (by name, which starts with the UTC start): every recording the station
+holds, from every receiver and every service. Physical and Data link: the core
+only reads the recorders' folders.
 
-With `--captures-fallback` set, the fallback folder the engine writes to while
-the data store fails is listed too. A capture in both is listed once, from the
-store. The reply then also has `store_folder` and `fallback_folder` (each:
-the folder is there), and each capture `fallback` (true: it is in the
-fallback folder). It is `available` when either folder is there.
+Where they are read, each folder once (two names for one folder are one):
+
+- the scanner's captures, `NAME.wav` with `NAME.json`: `captures` and
+  `captures-fallback`, then each service's own folder (its table's
+  `data.captures`) and its store-failure folder (`captures/` in its
+  `data.fallback`), resolved as `data.word_log` is (see Services);
+- each radio's recordings, `NAME.flac` with `NAME.json`, in the layout a
+  receive recorder publishes (greybeard-ale `docs/rx-scheduler.md`, section
+  7a): the recordings in folders below it (two down at most), their listings
+  `NAME.modems.json` (or `NAME.rN.modems.json`) and payloads in `captures/`.
+  These folders are `radio-recordings` (any number) and every folder directly
+  under `terminal-dir` whose `captures/` holds a listing whose `recording` is a
+  file under that folder. No folder name is built in.
+
+A recording in two folders (the store and its fallback) is listed once, from
+the first. Each row: `{id, name, source, service, world, stream?, size, open,
+fallback?, start?, seconds?, trigger?, channel?, window?, clock?, lost_s?,
+modems, payloads}`.
+
+- `id`: the recording's opaque id for `capture_audio`, `c` and 16 hex digits
+  taken from the sha256 of its name (a radio's recording: of its name and
+  `.flac`), so it is the same on every read and holds nothing of the name.
+- `name`: the file name with no extension, with the dial a scanner writes in
+  it replaced by the channel's name (as everywhere above:
+  `..._<CHANNEL>_...`), so it carries no frequency. Clients name a recording
+  by `id`, never by `name`.
+- `source`: the radio that made it, by its name in the station controller's
+  radio table, from the controller's status (null when the status does not
+  settle it; `source_why` on the reply says why). A scanner capture's radio is
+  the receive-only radio its own driver runs (a row with a `services` list),
+  when the station has exactly one; a radio recording's is the radio the
+  receive schedule drives (a radio the controller drives itself: the one that
+  transmits, else the first by name), when the station has exactly one radio
+  recordings folder.
+- `service` (and `world`, the same, one release): the sidecar's `service`,
+  else the listing's, else the service whose folder it is in, else null.
+- `stream`: a radio recording's stream as its listing names it (the receive
+  event log's stream, `HEAD:LABEL[:INDEX]`), null with no listing.
+- `open`: no sidecar yet, or a radio recording's sidecar not `closed`
+  (being written, or cut off). `start`: the sidecar's start (`utc_start_unix`,
+  or a radio recording's `start_utc`); `seconds`; `trigger`: the scanner's
+  trigger, or the radio recording's `kind` (`net`, `park`); `channel`: the
+  sidecar's `label`, else (a scanner capture) its dial named; `window`, `clock`
+  and `lost_s` as the scanner writes them.
+- `modems`: a modem verdict listing is beside it (a radio recording's in
+  `captures/`); `payloads`: the decoded payload files beside that listing.
+- `fallback`: the recording is in a store-failure folder (sent when the
+  station has one).
+
+A voice decode derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n
+1-11), is a decode, not a recording: it is not listed and not counted in
+`total`. `folders[]`: every folder read, `{kind: scanner|radio, service,
+source, fallback, there}`, never a path. With `--captures-fallback` set the
+reply also has `store_folder` and `fallback_folder` (each: the folder is
+there), as before. It is `available` when any folder is there; with none,
+`available: false` with `why`.
 
 ### capture_audio
 
@@ -1441,16 +1511,18 @@ fallback folder). It is `available` when either folder is there.
 returns one piece of a recording's sound, for the kiosk to play on the box's
 own speakers (CAPTURES A; RX LOG's burst view). Nothing goes to the radio.
 
-The recordings are greybeard-ale's: the engine's captures in `captures`, and
-in `captures-fallback` while the store fails. The core only reads them. It
-opens the WAV read only and never moves, converts, renames, writes or deletes
-a recording or its sidecar.
+The recordings are the recorders': every one `captures_list` lists, the
+scanner's WAV captures and the radios' FLAC recordings. The core only reads
+them. It opens the file read only and never moves, converts, renames, writes
+or deletes a recording, its sidecar or its listing. A FLAC recording is
+decoded in the core (src/flac.h: every frame's CRCs checked; a frame that
+fails ends the piece there), and sent as the same PCM.
 
 - `id`: as `captures_list` gives it. The store's folder is looked in first.
 - `from_s`: where to start, in seconds (default 0). `max_s`: at most this many
   seconds (default 30, at most 60). A reply also carries at most 720 KiB of
   samples, so it stays under the web port's 1 MiB frame: at the engine's
-  8 kHz mono that is 46 s.
+  8 kHz mono that is 46 s; at a radio recorder's 48 kHz mono, 7.6 s.
 - Reply: `{ok:true, id, rate, channels, from_s, seconds, total_s, done, pcm}`.
   `pcm` is the samples as 16-bit little-endian PCM, channels interleaved, in
   base64. `seconds` is what this reply carries, whole sample frames only; the
@@ -1460,13 +1532,10 @@ a recording or its sidecar.
 - No file name, path, WAV header or sidecar is in the reply, and nothing of
   the channel: the engine puts the dial in the file name.
 - Refused: no `id`, or no recording with it (`id: no recording with that id`);
-  one still being written (no sidecar yet: `that recording is still being
-  written`); a file that isn't 16-bit PCM WAV with 1 or 2 channels at 1000 to
-  192000 Hz (`not playable: ...`); a bad `from_s` or `max_s`.
-
-The FT-897D's recordings (gale-rx's `rx897/rec`, FLAC, private to gale-rx)
-are not read: the core does not decode FLAC and those folders are not its
-to open.
+  one still being written (no sidecar yet, or a radio recording's sidecar not
+  `closed`: `that recording is still being written`); a file that isn't
+  16-bit PCM WAV or 16-bit FLAC with 1 or 2 channels at 1000 to 192000 Hz
+  (`not playable: ...`); a bad `from_s` or `max_s`.
 
 ### rx_log
 
@@ -1505,10 +1574,25 @@ the day files `rx-YYYYMMDD.jsonl`. Lines from both are merged.
 `{"cmd":"rx_log","ref":"20261123T010100Z#110A.1"}` gives one burst: `{ok:true,
 available, ref, lines, capture, why?}`, `lines` oldest first, every line with
 that `ref` (day files from the ref's day on, at most 16 MiB). `capture` is the
-recording it came from, when the capture folders have one that started then:
-`{id, source, start, seconds?, channel?}`, `source` the head of the lines'
-stream, `id` the one `capture_audio` takes; else null, with `why`. No line
+recording it came from, when the folders `captures_list` reads have one that
+started then (of those, the first whose listing's stream has the lines'
+stream head, else the first): `{id, source, radio, start, seconds?,
+channel?, burst_start_s, burst_end_s}`, `source` the head of the lines'
+stream, `radio` the radio that made it as `captures_list` gives `source`
+(null when the controller's status does not settle it), `id` the one
+`capture_audio` takes; else null, with `why`. `burst_start_s` and
+`burst_end_s`: where in the recording the burst is, in seconds from its start,
+from its listing (the ref's waveform, and its index among that waveform's
+verdicts); null when no listing places it. Play from `burst_start_s`. No line
 with that ref: `{ok:false, error:"ref: no burst with that ref in the log"}`.
+
+**The receivers' lines.** `rx_log` carries what the decoders wrote, and only
+that. A receiver with no line in the log has no decoder writing one: the
+scanner's captures are written to it by greybeard-ale's verdict hook with
+its events on (`GALE_RX_EVENTS=1`, docs/rx-events.md, "What modem_verdict
+writes"). The core does not make lines from the captures' listings: that would
+be a second writer of greybeard-ale's frozen log, with its own times, and
+lines told twice once the hook writes them.
 
 ### receivers_status
 

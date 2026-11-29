@@ -49,6 +49,8 @@ struct Service {
     std::string park_channel;                  // receive.park_channel, "" for null (a label)
     std::string word_log;                      // data.word_log (a folder; "<terminal>/" leads a store path)
     std::string store;                         // data.store (a folder; its LQA database is lqa/lqa.sqlite)
+    std::string captures;                      // data.captures (a folder: the scanner's captures of its channels)
+    std::string fallback;                      // data.fallback (a folder: captures/ in it while the store fails)
     bool offers(const std::string& format) const;
     bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
     bool acks_traffic() const { return acks != "none"; }
