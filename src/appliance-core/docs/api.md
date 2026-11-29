@@ -2162,9 +2162,13 @@ UTC days, both included; default today. Lines are 69 characters or fewer.
 - `station_log`: the station log's entries and every message in and out,
   by time.
 - `comtrafstat`: the status now (the dates aren't used): pending action,
-  outgoing not yet delivered, the count of formatting errors.
+  outgoing not yet delivered (queued, sending, held, written and not keyed yet,
+  sent and not acknowledged, failed, expired), the count of formatting errors.
 - `comtrafsum`: counts for the period by precedence, received and sent,
   acknowledged, not delivered, overheard, errors, processed and discarded.
+  SENT counts a message that went on the air: one with a send recorded, or
+  sent or acknowledged. One written to the outbox and not keyed yet, queued or
+  held is not sent.
   `draft` (`template` FREE_FORM, `prec`, `subject`, `text`) opens in
   MSG-COMPOSE; nothing is sent from here.
 
