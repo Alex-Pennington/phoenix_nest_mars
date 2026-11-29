@@ -168,11 +168,16 @@ Every guide reply has `training`.
 
 - `training {on:Y|N, reload:Y}` and `training_status`: `on`, `since`,
   `samples` (sample messages played in), `practice_station` (TRAIN-NCS) and
-  `real` (`received`, `queued`, `unacked`, `emcon` of the real station).
+  `real` (`received`, `queued`, `written`, `unacked`, `emcon` of the real
+  station; `written` is its messages in the outbox not keyed yet).
   These two are always answered by the real station.
 
 While training is on, every other call is answered by the practice station
-and its reply has `"training":true`. See docs/guide.md, Training mode.
+and its reply has `"training":true`. See docs/guide.md, Training mode. One
+exception: `scanner_status` is read from the real station's scanner, because
+the practice station has none (it answers with `"training":true` too). The
+scanner's orders (`scanner_hold` and the rest) still go to the practice
+station.
 
 ## status
 
@@ -197,16 +202,40 @@ its own cap over a rolling hour (not a clock hour):
 - `bbs_auto`: machine mode's automatic sends, answers and routed traffic
   (`auto_per_hour` in bbs_set, default 12; see BBS). Active only while
   machine mode is on.
+- `keyed`: every burst the station controller (or gale-key, on `link = burst`)
+  reported keyed in the hour: the operator's sends, automatic sends, ACKs and
+  orderwires alike, each burst once. Its `per_hour` is the `keys_per_hour` of
+  every service on this station that transmits, added up, and its `room` is what
+  is left of each service's count, added up, because the controller counts each
+  service on its own. A key of a service not on this station counts in `used`
+  only. Listed only on a station with a controller (`--link controller`, or
+  gale-key); always active there. The count is kept in the store, so it holds
+  across a restart.
 
-The top-level numbers add up the active sources:
-- `per_hour`: the total cap. 0 when a source has no cap
-  (`--parts-resend-per-hour 0`); `room` is then -1.
-- `used`: sends counted in the last hour. `room`: how many more may go now.
+The top-level numbers are for the automatic sources (`parts_resend`, and
+`bbs_auto` while active), bounded by `keyed` where it is listed, because no
+automatic send goes once the controller's hourly count is used up:
+- `per_hour`: the automatic sources' caps added up; with `keyed`, the smaller of
+  that and `keyed`'s. 0 when a source has no cap (`--parts-resend-per-hour 0`)
+  and there is no `keyed`; `room` is then -1. With `keyed`, an automatic source
+  with no cap leaves `keyed`'s numbers.
+- `used`: sends counted in the last hour, each once, whichever sources count it
+  (a machine answer the controller keyed counts in both `bbs_auto` and `keyed`).
+- `room`: how many more automatic sends may go now; with `keyed`, never more
+  than `keyed`'s room.
 - `resets_at`: Unix time the oldest counted send ages out of its hour and
   room opens again; 0 when nothing counts against the cap.
 
-`sources` gives the same for each source, with `active`. Ordinary traffic
-the operator sends, ACKs and orderwire have no per-hour cap.
+`sources` gives the same for each source, with `active`. Ordinary traffic the
+operator sends, ACKs and orderwire have no per-hour cap of the core's own, but
+their keys use up `keyed`'s room as the controller counts them.
+
+`keyed` counts only the keys the core is told of: a result on the SIS socket
+(confirm) or in `BURST.key.json`. A key the controller makes on its own (a
+sounding, a link call, anything not handed down by the core) never reaches the
+core, and the 5066 interface carries no count of it, so `keyed` leaves it out
+and can show more room than the controller has. The controller's own count, and
+its refusal ("the hourly cap"), decide.
 
 `advisor` names the helper plugged in with `--advisor`, or is empty.
 
@@ -1813,7 +1842,12 @@ See `docs/cp-link.md` for what these follow from.
 Outgoing: `queued`, `sending`, `sent`, `acked`, `failed`, and:
 
 - `unacked`: went out 1 + `ack_retries` times with no ack. Goes again by
-  itself when its station is heard.
+  itself when its station is heard. On a station whose keys go through the
+  station controller or gale-key, the operator's own message (no standing
+  mode) is `unacked` after its first send with no ack: written again it would
+  only wait for a y nobody asked for, and show as `written` though it went. It
+  stays `unacked`, also when its station is heard, until the operator requeues
+  it. An automatic send under a standing mode goes again as before.
 - `written` (greybeard modem): the burst is in the outbox but nothing has
   keyed it yet. The core asks gale-key to key it: on the operator's y, or by
   itself under a standing mode (see "Keying: the core asks gale-key"). It
@@ -2186,9 +2220,13 @@ UTC days, both included; default today. Lines are 69 characters or fewer.
 - `station_log`: the station log's entries and every message in and out,
   by time.
 - `comtrafstat`: the status now (the dates aren't used): pending action,
-  outgoing not yet delivered, the count of formatting errors.
+  outgoing not yet delivered (queued, sending, held, written and not keyed yet,
+  sent and not acknowledged, failed, expired), the count of formatting errors.
 - `comtrafsum`: counts for the period by precedence, received and sent,
   acknowledged, not delivered, overheard, errors, processed and discarded.
+  SENT counts a message that went on the air: one with a send recorded, or
+  sent or acknowledged. One written to the outbox and not keyed yet, queued or
+  held is not sent.
   `draft` (`template` FREE_FORM, `prec`, `subject`, `text`) opens in
   MSG-COMPOSE; nothing is sent from here.
 
@@ -2209,7 +2247,8 @@ That answer is the result:
 
 - `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
   station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
-  queue) starts then.
+  queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
+  again (see States).
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.
@@ -2219,6 +2258,14 @@ That answer is the result:
   live bounds only the wait before the key starts, and the answer comes after the key.
 - A result for an ack or orderwire is logged only.
 - `status` counts `written`.
+- **The outbox file goes with a final result.** The core writes each frame to its outbox as
+  `BURST.frame` (`BURST.wav` on `link = burst`), and nothing else removes it: the controller
+  takes the bytes over SIS and removes only its own burst files, and gale-key only its own
+  48 kHz copy. A confirm or a reject (or `BURST.key.json` keyed or refused, or a refusal at
+  gale-key's accept) is final for that burst, so the core removes its file then, whatever
+  state the message is in now. A requeue writes a new one. A result that is unknown keeps the
+  file, because a late answer, or the settling below after a restart, reads the frame's
+  sha256 from it. A burst the core holds no row or answer for is left alone.
 
 **A frame nobody is waiting on.** A message `written` and handed down when the core stops has
 no one waiting for its SIS answer. Nor has one whose answer did not come in time, or whose

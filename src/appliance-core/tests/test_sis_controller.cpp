@@ -64,6 +64,18 @@ static JsonValue parsed(const std::string& s) {
     return v;
 }
 static bool ok(const std::string& reply) { return flag(parsed(reply), "ok"); }
+static long long num(const JsonValue& v, const char* k) {
+    const JsonValue* x = v.is_object() ? v.get(k) : nullptr;
+    return x && x->type == JsonValue::Type::Number ? static_cast<long long>(x->n) : -999;
+}
+// status.cap's source `name`, or null when it is not listed.
+static JsonValue cap_source(const JsonValue& cap, const std::string& name) {
+    const JsonValue* a = cap.is_object() ? cap.get("sources") : nullptr;
+    if (a && a->is_array())
+        for (auto& x : a->arr)
+            if (str(x, "source") == name) return x;
+    return JsonValue();
+}
 static bool has(const std::string& s, const std::string& p) { return s.find(p) != std::string::npos; }
 static std::string hex(const std::string& b) {
     static const char* h = "0123456789abcdef";
@@ -396,7 +408,8 @@ struct Station {
     std::shared_ptr<SisControllerLink> link;
     std::atomic<double> now{1000.0};
 
-    Station(const fs::path& d, const fs::path& sock_dir, const std::function<void(SisLinkConfig&)>& tweak = {})
+    Station(const fs::path& d, const fs::path& sock_dir, const std::function<void(SisLinkConfig&)>& tweak = {},
+            int ack_timeout_s = 600)
         : dir(d) {
         fs::create_directories(dir);
         gc.frames_only = true;
@@ -406,7 +419,7 @@ struct Station {
         gc.state_file = (dir / "seen.txt").string();
         gc.poll_ms = 50;
         CoreConfig cc{"AAA", (dir / "AAA.db").string(), 3, 1, true};
-        cc.ack_timeout_s = 600;
+        cc.ack_timeout_s = ack_timeout_s;
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
         core->set_services(test_services());
         core->set_ops(std::make_shared<Ops>("AAA", cc.db_path));
@@ -450,6 +463,13 @@ struct Station {
         CHECK(wait_for([&] { return state(id) == "written"; }, 10000));
         return id;
     }
+    // The burst file of a message still written (KeyItem::burst), "" when none.
+    std::string burst_of(const std::string& id) {
+        KeyItem it;
+        std::string why;
+        return core->key_item(id, "", it, &why) ? it.burst : std::string();
+    }
+    bool in_outbox(const std::string& burst) { return !burst.empty() && fs::exists(fs::path(gc.outbox_dir) / burst); }
     std::string events_text() {
         std::string all;
         for (auto& e : core->events(0, 5000)) all += e.text + "\n";
@@ -516,6 +536,8 @@ int main() {
         std::string prep;
         const std::string id = s.written("FARSTN", "KEY ME ON SIS");
         CHECK(s.core->get(id)->channel.empty());  // the controller chooses it
+        const std::string id_burst = s.burst_of(id);
+        CHECK(id_burst.size() > 6 && id_burst.compare(id_burst.size() - 6, 6, ".frame") == 0 && s.in_outbox(id_burst));
         JsonValue v = s.y(id, &prep);
         JsonValue cf = sub(parsed(prep), "confirm");
         if (str(cf, "channel") != "P1") std::cout << "  prepare: " << prep << "\n";
@@ -535,6 +557,8 @@ int main() {
         auto m = s.core->get(id);
         CHECK(m && m->sends == 1 && m->next_try_at > 0);
         CHECK(has(s.events_text(), "keyed by the station controller on P1: sent, waiting for ack"));
+        // The keyed result is final: the core's frame file is gone from the outbox.
+        CHECK(!s.in_outbox(id_burst));
         // Nothing went to the local socket for a send: no prepare, key or cancel.
         CHECK(f.count_json("prepare") == 0 && f.count_json("key") == 0 && f.count_json("cancel") == 0);
         CHECK(!ok(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", id}})));
@@ -550,11 +574,25 @@ int main() {
         // ---- REJECTED -> failed, with the controller's sentence from status.last
         f.mode = "reject";
         const std::string rj = s.written("FARSTN", "REJECT ME");
+        const std::string rj_burst = s.burst_of(rj);
+        CHECK(s.in_outbox(rj_burst));
         v = s.y(rj);
         CHECK(flag(v, "ok") && flag(v, "asked"));
         CHECK(wait_for([&] { return s.state(rj) == "failed"; }, 5000));
         m = s.core->get(rj);
         CHECK(m && has(m->last_error, "not keyed: refused: channel P1: passband outside the data segments"));
+        CHECK(!s.in_outbox(rj_burst));  // a reject is final too
+
+        // ---- the status strip's hourly room counts the controller's keys: two keyed
+        //      (one in each service), the refused one not. Each fixture service allows 12.
+        {
+            JsonValue cap = sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap");
+            JsonValue k = cap_source(cap, "keyed");
+            if (num(k, "used") != 2) std::cout << "  cap: " << call(*s.core, {{"cmd", "status"}}) << "\n";
+            CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 24 && num(k, "room") == 22);
+            CHECK(num(k, "resets_at") > 0);
+            CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 12 && num(cap, "room") == 12);
+        }
 
         // ---- over 2048 bytes: refused before the y, nothing handed down
         f.mode = "confirm";
@@ -685,6 +723,7 @@ int main() {
         f.mode = "hold";
         const size_t h0 = f.count_reqs();
         const std::string ho = s.written("FARSTN", "NO ANSWER AND NO WORD");
+        const std::string ho_burst = s.burst_of(ho);
         CHECK(flag(s.y(ho), "asked"));
         const std::string hk = s.written("FARSTN", "NO ANSWER BUT KEYED");
         CHECK(flag(s.y(hk), "asked"));
@@ -700,6 +739,7 @@ int main() {
         CHECK(wait_for([&] { return s.state(ho) == "failed"; }, 5000));
         CHECK(s.core->get(ho)->last_error == kSisResultUnknown);
         CHECK(has(s.events_text(), "no answer from the station controller within 5 s"));
+        CHECK(s.in_outbox(ho_burst));  // unknown: kept, a late answer is read against it
         // The grace past the TTL covers the longest key and gale-key's order timeout.
         CHECK(SisLinkConfig().answer_grace_s >= 120 + 150);
 
@@ -808,11 +848,39 @@ int main() {
             CHECK(s.core->get(stuck)->last_error == kSisResultUnknown);
             CHECK(has(s.events_text(), "its status gave no result within 1 s"));
             CHECK(s.gk->unsettled() == 0);
+            // The hourly room holds across the restarts: keyed, slow and down were keyed.
+            JsonValue k = cap_source(sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap"), "keyed");
+            CHECK(num(k, "used") == 3 && num(k, "room") == 24 - 3);
         }
         CHECK(f2.count_reqs() == 0);  // nothing went down a second time
         f2.stop();
         // The settle wait covers the longest key and gale-key's order timeout.
         CHECK(SisLinkConfig().settle_wait_s >= 120 + 150);
+    }
+
+    // ---- no ack after the key (ROADMAP Later 7): the operator's message is unacked, not
+    //      written again to wait for a y nobody asked for
+    {
+        FakeController f;
+        f.dir = base;
+        f.start({"mars", "amateur"});
+        Station s(base / "U", base, {}, 1);
+        CHECK(wait_for([&] { return s.link->bound("mars", false); }, 5000));
+        const std::string id = s.written("FARSTN", "NOBODY ACKS THIS");
+        CHECK(flag(s.y(id), "asked"));
+        CHECK(wait_for([&] { return s.state(id) == "sent"; }, 5000));
+        CHECK(wait_for([&] { return s.state(id) != "sent"; }, 8000));
+        if (s.state(id) != "unacked") std::cout << "  after the ack timer: " << s.state(id) << "\n";
+        CHECK(s.state(id) == "unacked");
+        CHECK(s.core->get(id)->sends == 1 && f.count_reqs() == 1);
+        CHECK(has(s.events_text(), "requeue it to send it again"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(s.state(id) == "unacked" && f.count_reqs() == 1);  // nothing written or sent by itself
+        // The operator's requeue writes it again, for his y.
+        std::string err;
+        CHECK(s.core->requeue(id, &err));
+        CHECK(wait_for([&] { return s.state(id) == "written"; }, 5000));
+        f.stop();
     }
 
     // ---- a late answer settles the request that ran out of time, never a resend of the same bytes

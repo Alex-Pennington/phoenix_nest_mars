@@ -230,6 +230,17 @@ void GreybeardModem::tx_loop() {
     }
 }
 
+void GreybeardModem::drop_burst(const std::string& burst) {
+    if (cfg_.outbox_dir.empty() || burst.empty() || burst[0] == '.' || burst.find('/') != std::string::npos) return;
+    auto ends = [&](const std::string& x) {
+        return burst.size() > x.size() && burst.compare(burst.size() - x.size(), x.size(), x) == 0;
+    };
+    if (!ends(".frame") && !ends(".wav")) return;
+    const fs::path p = fs::path(cfg_.outbox_dir) / burst;
+    std::error_code ec;
+    if (fs::is_regular_file(fs::symlink_status(p, ec))) fs::remove(p, ec);
+}
+
 void GreybeardModem::rx_loop() {
     while (running_) {
         scan_captures();

@@ -17,7 +17,9 @@ While training is on:
  - Nothing goes on the air. What you send goes to a practice station
    inside the box, TRAIN-NCS, which acknowledges like a real one.
  - Your real traffic is kept apart: nothing you do here touches it, and
-   your real station keeps receiving underneath.
+   your real station keeps receiving underneath. Its scanner is the one
+   shown, and the training screen counts its traffic still waiting,
+   with messages written for the key.
  - Keys are practice keys, made for training. Your real tapes and cards
    are never used.
  - Resending stays in training too: a resend reaches the practice

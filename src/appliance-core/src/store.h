@@ -206,6 +206,18 @@ public:
                       int64_t at);
     std::vector<PartAsk> part_asks(const std::string& state = "");  // one state, or all
 
+    // Bursts the station controller (or gale-key) reported keyed, for the
+    // status strip's hourly room (docs/api.md, status `cap`, source `keyed`).
+    // One row per burst file name; a second result for the same burst is not
+    // counted again. msg_id is "" for an ACK or orderwire, service "" when the
+    // burst was no longer known. Rows older than a day are dropped.
+    struct Keyed {
+        std::string burst, msg_id, service;
+        int64_t at = 0;
+    };
+    void add_keyed(const Keyed& k);
+    std::vector<Keyed> keyed_since(int64_t t);  // at > t, oldest first
+
 private:
     void exec(const char* sql);
     sqlite3* db_ = nullptr;
