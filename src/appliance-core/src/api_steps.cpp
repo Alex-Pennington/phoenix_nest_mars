@@ -130,12 +130,26 @@ std::string err(const std::string& why) {
     return w.str();
 }
 
-// A refusal of the controller's, passed on as it gives it.
-std::string refused(const GaleKeyReply& r, const std::string& own_call, const std::string& none) {
+// The controller's reason for a refusal, as it gives it (less any call or frequency).
+std::string reason_of(const GaleKeyReply& r, const std::string& own_call, const std::string& none) {
     std::string why = shown(r.reason.empty() ? str_of(r.body, "error") : r.reason, own_call);
-    if (why.empty()) why = none;
+    return why.empty() ? none : why;
+}
+
+// Every step call's error for the controller, in channels_reload's shape:
+// its refusal, and its silence.
+std::string refusal_error(const std::string& reason) { return "the station controller: " + reason; }
+std::string silence_error(const GaleKeyReply& r) {
+    return "the station controller isn't answering: " +
+           (r.reason.empty() ? std::string("no reply") : no_frequency(r.reason));
+}
+
+// A refusal of the controller's: {"ok":false,"error":"the station controller: <reason>"},
+// with its reason and exit beside it, nothing nested.
+std::string refused(const GaleKeyReply& r, const std::string& own_call, const std::string& none) {
+    const std::string why = reason_of(r, own_call, none);
     JsonWriter w;
-    w.begin_object().field("ok", false).field("error", why).field("reason", why);
+    w.begin_object().field("ok", false).field("error", refusal_error(why)).field("reason", why);
     if (r.exit >= 0) w.field("exit", r.exit);
     w.end_object();
     return w.str();
@@ -156,9 +170,8 @@ std::string no_steps(const std::string& why) {
 
 std::string steps_reply(Core& core, GaleKey& gk) {
     GaleKeyReply r = gk.ask_within("{\"cmd\":\"steps\"}", kStepsReadMs);
-    if (!r.answered)
-        return no_steps("the station controller isn't answering: " +
-                        (r.reason.empty() ? std::string("no reply") : r.reason));
+    if (!r.answered) return no_steps(silence_error(r));
+    if (!r.ok) return refused(r, core.station(), "it refused steps, and gave no reason");
     JsonWriter w;
     w.begin_object().field("ok", true).raw("steps", text(cleaned(r.body, core.station()))).end_object();
     return w.str();
@@ -183,9 +196,9 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (!r.answered) {
         // It may hold a claim for a prepare that went unanswered.
         if (r.reached) release(gk, step);
-        return err("not prepared: " + (r.reason.empty() ? std::string("no reply") : no_frequency(r.reason)));
+        return err(silence_error(r) + "; not prepared");
     }
-    if (!r.ok) return refused(r, call, "the controller refused the step, and gave no reason");
+    if (!r.ok) return refused(r, call, "it refused the step, and gave no reason");
 
     const JsonValue* cf = member(r.body, "confirm");
     static const JsonValue none;
@@ -270,12 +283,13 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (!r.reached) {
         release(gk, h.step);
         core.note("step " + h.step + " not sent: " + no_frequency(r.reason));
-        return err("not sent: " + no_frequency(r.reason) + "; nothing is keyed or written, prepare the step again");
+        return err(silence_error(r) + "; not sent: nothing is keyed or written, prepare the step again");
     }
     if (!r.answered) {
         core.note("step " + h.step + ": the station controller took it and did not answer; result unknown");
-        return err("the step's result is unknown: the station controller took it and did not answer (" +
-                   no_frequency(r.reason) + "); read steps before stepping again");
+        return err(silence_error(r) + (keys(h.step) ? "; it took the step, and its result is unknown: read steps before "
+                                                      "stepping again"
+                                                    : "; it took the step: read steps before stepping again"));
     }
     core.note("step " + h.step + " ordered on the operator's answer: the controller answered " +
               (r.ok ? std::string("ok") : "refused: " + shown(r.reason, call)));
@@ -283,9 +297,8 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     JsonWriter w;
     w.begin_object().field("ok", r.ok).field("step", h.step);
     if (!r.ok) {
-        std::string why2 = shown(r.reason.empty() ? str_of(r.body, "error") : r.reason, call);
-        if (why2.empty()) why2 = "the controller refused the step, and gave no reason";
-        w.field("error", why2).field("reason", why2);
+        const std::string why2 = reason_of(r, call, "it refused the step, and gave no reason");
+        w.field("error", refusal_error(why2)).field("reason", why2);
     }
     if (keys(h.step)) {
         if (r.ok) w.field("reason", str_of(body, "reason"));
@@ -325,11 +338,10 @@ std::string cancel_reply(Core& core, GaleKey& gk, std::map<std::string, std::str
     JsonWriter w;
     w.begin_object();
     if (!r.answered) {
-        w.field("ok", false).field("error", "the station controller isn't answering: " + no_frequency(r.reason));
+        w.field("ok", false).field("error", silence_error(r));
     } else if (!r.ok) {
-        std::string why = shown(r.reason, call);
-        if (why.empty()) why = "the controller refused the cancel, and gave no reason";
-        w.field("ok", false).field("error", why).field("reason", why);
+        const std::string why = reason_of(r, call, "it refused the cancel, and gave no reason");
+        w.field("ok", false).field("error", refusal_error(why)).field("reason", why);
     } else {
         w.field("ok", true);
     }
