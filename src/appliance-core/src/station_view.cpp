@@ -27,6 +27,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace pna {
 namespace sv {
@@ -549,9 +550,9 @@ std::string scanner_order(Core& core, const std::string& line) {
 // overflow engine, both primary decodes; "local" is ale-scan's in-process
 // fallback (phoenix_nest_mars#3, ask 12). "primary" is station + remote, and
 // words with no engine named (older logs) count in "words" only.
-void write_hour_counts(JsonWriter& w, const WordLog& L, double now) {
+void write_hour_counts(JsonWriter& w, const std::vector<Word>& words, double now) {
     int n = 0, g = 0, st = 0, re = 0, lo = 0;
-    for (auto& x : L.words)
+    for (auto& x : words)
         if (now - x.unix <= 3600) {
             ++n;
             g += x.gap;
@@ -562,6 +563,74 @@ void write_hour_counts(JsonWriter& w, const WordLog& L, double now) {
     w.field("words", n).field("gaps", g).field("local", lo).field("station", st).field("remote", re).field("primary",
                                                                                                          st + re);
 }
+void write_hour_counts(JsonWriter& w, const WordLog& L, double now) { write_hour_counts(w, L.words, now); }
+
+// The same file under two names is one file.
+std::string file_key(const std::string& f) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(f, ec);
+    return ec ? f : c.string();
+}
+
+// One word log as read for a reply: its service ("" for the station's own),
+// its words and their transmissions, put back together on their own.
+struct LogRead {
+    std::string service;
+    WordLog log;
+    std::vector<Transmission> txs;
+};
+
+// The word logs a reply reads (Data link layer): with `only`, that service's
+// own; otherwise the newest log of every service with a table, then the
+// station's `words` log. Each file is read once, and a word already read from
+// one log is dropped from the next, so no word counts twice and no
+// transmission mixes two logs. *why gathers what could not be read.
+std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
+                               std::string* why) {
+    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
+    if (only) {
+        want.emplace_back(service_words(p, *only), only->name);
+    } else {
+        if (const Services* all = core.services())
+            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
+        want.emplace_back(p.words, "");
+    }
+    std::vector<LogRead> out;
+    std::set<std::string> files;
+    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
+    for (auto& [prefix, svc] : want) {
+        Paths q = p;
+        q.words = prefix;
+        LogRead r;
+        r.service = svc;
+        r.log = read_word_log(q);
+        if (!r.log.available) {
+            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
+            continue;
+        }
+        if (!files.insert(file_key(r.log.file)).second) continue;
+        std::vector<Word> kept;
+        for (auto& x : r.log.words)
+            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
+                kept.push_back(x);
+        r.log.words = std::move(kept);
+        r.txs = group_words(r.log.words);
+        set_services(r.txs, names, svc);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::string>>& srcs) {
+    w.begin_array("sources");
+    for (auto& [svc, file] : srcs) {
+        w.begin_object();
+        if (svc.empty()) w.field_null("service");
+        else w.field("service", svc);
+        w.field("file", file).end_object();
+    }
+    w.end_array();
+}
 
 std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
@@ -570,33 +639,57 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     double within = int_arg(req, "incoming_s", 60, 1, 3600);
     double since = 0;
     if (req.count("since")) plain_decimal(req["since"], &since);
-    // service: whose log (any service with a table; they never mix). None:
-    // the station's own `words` log, each row in its own service.
+    // service: whose log (any service with a table). None: every service's
+    // log and the station's, merged, each row in its own service.
     const std::string service = req["service"];
+    const Service* sv = nullptr;
     if (!service.empty()) {
-        const Service* sv = core.services() ? core.services()->find(service) : nullptr;
+        sv = core.services() ? core.services()->find(service) : nullptr;
         if (!sv) return error_reply("refused: " + no_table(service));
-        p.words = service_words(p, *sv);
     }
     ChannelNames names(core);
-    WordLog L = read_word_log(p);
+    std::string why;
+    std::vector<LogRead> logs = read_logs(core, p, sv, names, &why);
     JsonWriter w;
     w.begin_object().field("ok", true);
     svc_fields(w, service);
-    w.field("available", L.available);
-    if (!L.available) {
-        w.field("why", L.why).begin_array("transmissions").end_array().field_null("incoming").field_null("last_word");
+    w.field("available", !logs.empty());
+    if (logs.empty()) {
+        w.field("why", why).begin_array("transmissions").end_array().field_null("incoming").field_null("last_word");
+        write_sources(w, {});
         write_store(w, p);
         w.end_object();
         return w.str();
     }
-    auto txs = group_words(L.words);
-    set_services(txs, names, service);
+    std::vector<Transmission> txs;
+    std::vector<Word> words;
+    std::vector<std::pair<std::string, std::string>> srcs;
+    const Word* lw = nullptr;
+    std::string lw_log;
+    bool partial = false;
+    for (auto& r : logs) {
+        txs.insert(txs.end(), r.txs.begin(), r.txs.end());
+        words.insert(words.end(), r.log.words.begin(), r.log.words.end());
+        srcs.emplace_back(r.service, r.log.file);
+        if (!r.log.words.empty() && (!lw || r.log.words.back().unix > lw->unix)) {
+            lw = &r.log.words.back();
+            lw_log = r.service;
+        }
+        partial = partial || (r.log.cut && !r.log.words.empty() && now - r.log.words.front().unix < 3600);
+    }
+    std::stable_sort(txs.begin(), txs.end(), [](const Transmission& a, const Transmission& b) { return a.start < b.start; });
     bool f = false;
     OwnCalls own = own_calls(core, p, &f);
-    w.field("source", fs::path(L.file).filename().string()).field("own_address_file", f);
-    if (const Service* sv = service.empty() || !core.services() ? nullptr : core.services()->find(service);
-        sv && !service_own(p, *sv).empty()) {
+    if (sv) {
+        w.field("source", fs::path(logs.front().log.file).filename().string());
+    } else if (std::string sf = newest_words_file(p.words); !sf.empty()) {
+        w.field("source", fs::path(sf).filename().string());
+    } else {
+        w.field_null("source");
+    }
+    write_sources(w, srcs);
+    w.field("own_address_file", f);
+    if (sv && !service_own(p, *sv).empty()) {
         std::error_code ec;
         w.field("identity_file", fs::exists(service_own(p, *sv), ec));
     } else {
@@ -621,20 +714,18 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     } else {
         w.field_null("incoming");
     }
-    if (L.words.empty()) {
+    if (!lw) {
         w.field_null("last_word");
     } else {
-        const Word& lw = L.words.back();
-        w.begin_object("last_word").field("unix", rounded(lw.unix)).field("channel", names.name(lw.khz));
-        svc_fields(w, !lw.service.empty() ? lw.service : !names.service(lw.khz).empty() ? names.service(lw.khz) : service);
-        w.field("window", lw.window)
-            .raw("sinad", one_decimal(lw.sinad))
-            .field("engine", lw.engine)
+        w.begin_object("last_word").field("unix", rounded(lw->unix)).field("channel", names.name(lw->khz));
+        svc_fields(w, !lw->service.empty() ? lw->service : !names.service(lw->khz).empty() ? names.service(lw->khz) : lw_log);
+        w.field("window", lw->window)
+            .raw("sinad", one_decimal(lw->sinad))
+            .field("engine", lw->engine)
             .end_object();
     }
-    bool partial = L.cut && !L.words.empty() && now - L.words.front().unix < 3600;
     w.begin_object("last_hour");
-    write_hour_counts(w, L, now);
+    write_hour_counts(w, words, now);
     w.field("partial", partial).end_object();
     write_store(w, p);
     w.end_object();
@@ -645,12 +736,13 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     Paths p = paths();
     double now = now_d();
     int limit = int_arg(req, "limit", 200, 1, 1000);
-    // service: one service's stations only (its LQA rows, or its word log).
+    // service: one service's stations only (its own LQA database and the
+    // station's rows tagged with it, or its word log). None: every service's.
     const std::string service = req["service"];
+    const Service* only = nullptr;
     if (!service.empty()) {
-        const Service* sv = core.services() ? core.services()->find(service) : nullptr;
-        if (!sv) return error_reply("refused: " + no_table(service));
-        p.words = service_words(p, *sv);
+        only = core.services() ? core.services()->find(service) : nullptr;
+        if (!only) return error_reply("refused: " + no_table(service));
     }
     ChannelNames names(core);
     bool ffound = false;
@@ -662,106 +754,189 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         bool has_sinad = false;
     };
     std::vector<Row> rows;
+    std::vector<std::pair<std::string, std::string>> srcs;
     std::string source, why;
+    auto add_why = [&](const std::string& x) { why += (why.empty() ? "" : "; ") + x; };
+    // The databases: the station's own first (so a service's that is the same
+    // file is read as the station's, its `world` column kept), then each
+    // service's own.
+    struct Db {
+        std::string file, owner;  // owner: the service whose own it is, "" for the station's
+    };
+    std::vector<Db> dbs{{p.lqa_db, ""}};
+    if (only) {
+        if (std::string f = service_lqa(p, *only); !f.empty()) dbs.push_back({f, only->name});
+    } else if (const Services* all = core.services()) {
+        for (const Service* x : all->all())
+            if (std::string f = service_lqa(p, *x); !f.empty()) dbs.push_back({f, x->name});
+    }
+    // By caller: its newest end and channel, the channels heard, and the
+    // service of its newest rows that name one.
+    struct Acc {
+        Row r;
+        double best_end = -1, svc_end = -1;
+        std::set<long long> chans;
+    };
+    std::map<std::string, Acc> acc;
+    std::set<std::string> files;
     std::error_code ec;
-    if (fs::exists(p.lqa_db, ec)) {
+    for (auto& d : dbs) {
+        if (!fs::exists(d.file, ec) || !files.insert(file_key(d.file)).second) continue;
+        const std::string label = d.owner.empty() ? "the station's LQA database" : "the " + d.owner + " service's LQA database";
         sqlite3* db = nullptr;
-        if (sqlite3_open_v2(p.lqa_db.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
-            sqlite3_busy_timeout(db, 200);
-            // lqa_db.py tags each row with its service in `world`.
-            bool tagged = false;
-            {
-                sqlite3_stmt* q = nullptr;
-                if (sqlite3_prepare_v2(db, "PRAGMA table_info(transmissions)", -1, &q, nullptr) == SQLITE_OK)
-                    while (sqlite3_step(q) == SQLITE_ROW) {
-                        const unsigned char* c = sqlite3_column_text(q, 1);
-                        tagged = tagged || (c && std::string(reinterpret_cast<const char*>(c)) == "world");
-                    }
-                sqlite3_finalize(q);
-            }
-            sqlite3_stmt* st = nullptr;
-            const std::string sql =
-                std::string("SELECT caller, MAX(end), khz, SUM(start > ?), COUNT(*), COUNT(DISTINCT khz), MAX(sinad_mean), ") +
-                (tagged ? "MAX(world) " : "NULL ") +
-                "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? " +
-                (tagged && !service.empty() ? "AND world = ? " : "") + "GROUP BY caller ORDER BY MAX(end) DESC LIMIT ?";
-            if (!service.empty() && !tagged) {
-                why = "the LQA database keeps no service: the service's word log is read";
-            } else if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
-                int k = 1;
-                sqlite3_bind_double(st, k++, now - 86400);
-                sqlite3_bind_double(st, k++, kMinUnix);
-                if (tagged && !service.empty()) sqlite3_bind_text(st, k++, service.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int(st, k++, limit);
-                int rc;
-                while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-                    Row r;
-                    const unsigned char* t = sqlite3_column_text(st, 0);
-                    r.addr = t ? printable(reinterpret_cast<const char*>(t)) : "";
-                    r.last = sqlite3_column_double(st, 1);
-                    r.channel = sqlite3_column_type(st, 2) == SQLITE_NULL ? "" : names.name(sqlite3_column_double(st, 2));
-                    r.n24 = sqlite3_column_int64(st, 3);
-                    r.n = sqlite3_column_int64(st, 4);
-                    r.channels = sqlite3_column_int64(st, 5);
-                    r.has_sinad = sqlite3_column_type(st, 6) != SQLITE_NULL;
-                    r.sinad = sqlite3_column_double(st, 6);
-                    const unsigned char* sv = sqlite3_column_text(st, 7);
-                    r.service = sv ? printable(reinterpret_cast<const char*>(sv)) : "";
-                    if (!valid_service_name(r.service)) r.service.clear();
-                    rows.push_back(r);
+        if (sqlite3_open_v2(d.file.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+            add_why(label + " can't be opened");
+            sqlite3_close(db);
+            continue;
+        }
+        sqlite3_busy_timeout(db, 200);
+        // lqa_db.py tags each row with its service in `world`.
+        bool tagged = false;
+        {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(db, "PRAGMA table_info(transmissions)", -1, &q, nullptr) == SQLITE_OK)
+                while (sqlite3_step(q) == SQLITE_ROW) {
+                    const unsigned char* c = sqlite3_column_text(q, 1);
+                    tagged = tagged || (c && std::string(reinterpret_cast<const char*>(c)) == "world");
                 }
-                if (rc == SQLITE_DONE) source = "lqa";
-                else why = std::string("the LQA database is unreadable: ") + sqlite3_errmsg(db);
-                sqlite3_finalize(st);
-            } else {
-                why = std::string("the LQA database is unreadable: ") + sqlite3_errmsg(db);
+            sqlite3_finalize(q);
+        }
+        const bool base = d.owner.empty();
+        if (base && only && !tagged) {
+            add_why(label + " keeps no service");
+            sqlite3_close(db);
+            continue;
+        }
+        const std::string sql =
+            std::string("SELECT caller, khz, ") + (tagged ? "world" : "NULL") +
+            ", MAX(end), SUM(start > ?), COUNT(*), MAX(sinad_mean) "
+            "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? " +
+            (base && only ? "AND world = ? " : "") + "GROUP BY caller, khz" + (tagged ? ", world" : "");
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+            add_why(label + " is unreadable: " + sqlite3_errmsg(db));
+            sqlite3_close(db);
+            continue;
+        }
+        int k = 1;
+        sqlite3_bind_double(st, k++, now - 86400);
+        sqlite3_bind_double(st, k++, kMinUnix);
+        if (base && only) sqlite3_bind_text(st, k++, service.c_str(), -1, SQLITE_TRANSIENT);
+        std::map<std::string, Acc> got;
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            const unsigned char* t = sqlite3_column_text(st, 0);
+            const std::string addr = t ? printable(reinterpret_cast<const char*>(t)) : "";
+            const unsigned char* sv = sqlite3_column_text(st, 2);
+            std::string svc = sv ? printable(reinterpret_cast<const char*>(sv)) : "";
+            if (!valid_service_name(svc)) svc = d.owner;  // untagged: its database's service, else none
+            if (only && svc != service) continue;
+            Acc& a = got[addr];
+            a.r.addr = addr;
+            const bool has_khz = sqlite3_column_type(st, 1) != SQLITE_NULL;
+            const double khz = sqlite3_column_double(st, 1);
+            const double end = sqlite3_column_double(st, 3);
+            if (!svc.empty() && end > a.svc_end) {
+                a.svc_end = end;
+                a.r.service = svc;
+            }
+            if (end > a.best_end) {
+                a.best_end = end;
+                a.r.last = end;
+                a.r.channel = has_khz ? names.name(khz) : "";
+            }
+            if (has_khz) a.chans.insert(std::llround(khz * 1000));
+            a.r.n24 += sqlite3_column_int64(st, 4);
+            a.r.n += sqlite3_column_int64(st, 5);
+            if (sqlite3_column_type(st, 6) != SQLITE_NULL) {
+                const double s = sqlite3_column_double(st, 6);
+                if (!a.r.has_sinad || s > a.r.sinad) a.r.sinad = s;
+                a.r.has_sinad = true;
+            }
+        }
+        if (rc == SQLITE_DONE) {
+            source = "lqa";
+            srcs.emplace_back(d.owner, d.file);
+            for (auto& [key, g] : got) {
+                Acc& a = acc[key];
+                a.r.addr = g.r.addr;
+                if (!g.r.service.empty() && g.svc_end > a.svc_end) {
+                    a.svc_end = g.svc_end;
+                    a.r.service = g.r.service;
+                }
+                if (g.best_end > a.best_end) {
+                    a.best_end = g.best_end;
+                    a.r.last = g.r.last;
+                    a.r.channel = g.r.channel;
+                }
+                a.chans.insert(g.chans.begin(), g.chans.end());
+                a.r.n24 += g.r.n24;
+                a.r.n += g.r.n;
+                if (g.r.has_sinad && (!a.r.has_sinad || g.r.sinad > a.r.sinad)) {
+                    a.r.sinad = g.r.sinad;
+                    a.r.has_sinad = true;
+                }
             }
         } else {
-            why = "the LQA database can't be opened";
+            add_why(label + " is unreadable: " + sqlite3_errmsg(db));
         }
+        sqlite3_finalize(st);
         sqlite3_close(db);
-        if (source.empty()) rows.clear();
     }
-    if (source.empty()) {
-        // No database (or none readable): the word log, as gale_term.py's Stations.
-        WordLog L = read_word_log(p);
-        if (L.available) {
+    if (!source.empty()) {
+        for (auto& [key, a] : acc) {
+            a.r.channels = static_cast<long long>(a.chans.size());
+            rows.push_back(a.r);
+        }
+    } else {
+        // No database readable: the word logs, as gale_term.py's Stations.
+        std::string lwhy;
+        std::vector<LogRead> logs = read_logs(core, p, only, names, &lwhy);
+        if (!logs.empty()) {
             source = "word log";
             std::map<std::string, Row> by;
             std::map<std::string, std::set<long long>> chans;
-            auto txs = group_words(L.words);
-            set_services(txs, names, service);
-            for (auto& t : txs) {
-                if (t.caller.empty() || t.start < kMinUnix) continue;
-                if (!service.empty() && t.service != service) continue;
-                Row& r = by[t.caller];
-                r.addr = t.caller;
-                if (!t.service.empty()) r.service = t.service;
-                if (t.end >= r.last) {
-                    r.last = t.end;
-                    r.channel = names.name(t.khz);
+            std::map<std::string, double> svc_end;
+            for (auto& lr : logs) {
+                srcs.emplace_back(lr.service, lr.log.file);
+                for (auto& t : lr.txs) {
+                    if (t.caller.empty() || t.start < kMinUnix) continue;
+                    if (only && t.service != service) continue;
+                    const std::string& key = t.caller;
+                    Row& r = by[key];
+                    r.addr = t.caller;
+                    if (!t.service.empty() && (!svc_end.count(key) || t.end > svc_end[key])) {
+                        svc_end[key] = t.end;
+                        r.service = t.service;
+                    }
+                    if (t.end >= r.last) {
+                        r.last = t.end;
+                        r.channel = names.name(t.khz);
+                    }
+                    ++r.n;
+                    if (t.start > now - 86400) ++r.n24;
+                    double s = t.words ? t.sinad_sum / t.words : 0;
+                    if (!r.has_sinad || s > r.sinad) r.sinad = s;
+                    r.has_sinad = true;
+                    chans[key].insert(std::llround(t.khz * 1000));
                 }
-                ++r.n;
-                if (t.start > now - 86400) ++r.n24;
-                double s = t.words ? t.sinad_sum / t.words : 0;
-                if (!r.has_sinad || s > r.sinad) r.sinad = s;
-                r.has_sinad = true;
-                chans[t.caller].insert(std::llround(t.khz * 1000));
             }
-            for (auto& [a, r] : by) {
-                r.channels = static_cast<long long>(chans[a].size());
+            for (auto& [key, r] : by) {
+                r.channels = static_cast<long long>(chans[key].size());
                 rows.push_back(r);
             }
-            std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.last > b.last; });
-            if (static_cast<int>(rows.size()) > limit) rows.resize(static_cast<size_t>(limit));
-        } else if (why.empty()) {
-            why = "no LQA database and " + L.why;
+            if (!why.empty()) add_why("the word log is read");
+        } else {
+            add_why(why.empty() ? "no LQA database and " + lwhy : lwhy);
         }
     }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.last > b.last; });
+    if (static_cast<int>(rows.size()) > limit) rows.resize(static_cast<size_t>(limit));
     JsonWriter w;
     w.begin_object().field("ok", true).field("available", !source.empty()).field("source", source);
     svc_fields(w, service);
     if (!why.empty()) w.field("why", why);
+    write_sources(w, srcs);
     w.field("favourites_file", ffound).begin_array("stations");
     std::set<std::string> heard;
     for (auto& r : rows) {
@@ -2071,20 +2246,31 @@ std::string name_channels(const std::string& reply_json, const ChannelNames& nam
     return o;
 }
 
+// A table's data folder: "<terminal>/" is the station's directory on the
+// store, any other relative path is under GALE-DIR.
+static fs::path data_folder(const Paths& p, std::string place) {
+    static const std::string head = "<terminal>/";
+    fs::path base = p.gale_dir;
+    if (place.rfind(head, 0) == 0 || place == "<terminal>") {
+        base = p.terminal_dir.empty() ? p.gale_dir : p.terminal_dir;
+        place = place == "<terminal>" ? "" : place.substr(head.size());
+    }
+    if (place.empty()) return base;
+    fs::path f(place);
+    return f.is_absolute() ? f : base / f;
+}
+
 std::string service_words(const Paths& p, const Service& sv) {
     if (auto it = p.service_words.find(sv.name); it != p.service_words.end() && !it->second.empty()) return it->second;
-    // data.word_log is a folder: "<terminal>/" is the station's directory on the
-    // store, any other relative path is under GALE-DIR. Its day files are words-*.
-    static const std::string head = "<terminal>/";
-    std::string place = sv.word_log;
-    fs::path base = p.gale_dir;
-    if (place.rfind(head, 0) == 0) {
-        base = p.terminal_dir.empty() ? p.gale_dir : p.terminal_dir;
-        place = place.substr(head.size());
-    }
-    if (place.empty() || place == "<terminal>") return (base / "words").string();
-    fs::path f(place);
-    return ((f.is_absolute() ? f : base / f) / "words").string();
+    // data.word_log is a folder; its day files are words-*.
+    return (data_folder(p, sv.word_log) / "words").string();
+}
+
+std::string service_lqa(const Paths& p, const Service& sv) {
+    // data.store is the service's folder; ale_records_station.sh keeps its LQA
+    // database in lqa/ there (greybeard-ale docs/services.md, Data).
+    if (sv.store.empty()) return "";
+    return (data_folder(p, sv.store) / "lqa" / "lqa.sqlite").string();
 }
 
 std::string service_own(const Paths& p, const Service& sv) {

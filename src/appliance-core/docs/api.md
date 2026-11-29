@@ -1338,10 +1338,10 @@ station's.
   and the station's database's rows tagged with it. When none of them can be
   read, that service's word log.
 - Without it every service is read: every service's database and the station's,
-  merged. A station heard in two services is a row in each, and each row says
-  its `service` (null when its rows carry none). `heard`, `heard_24h`,
-  `channels`, `best_sinad` and `last_channel` count over every database read.
-  The reply says `service` too.
+  merged, one row per station. `heard`, `heard_24h`, `channels`, `best_sinad`
+  and `last_channel` count over every database read, and the row's `service` is
+  that of its newest rows naming one (null when none does). The reply says
+  `service` too.
 - `sources[]`: every database or word log read, `{service, file}` (`service`
   null for the station's own). `why` says what could not be read.
 Favourites come from the favourites file (`ADDRESS [name]` per line); the box
