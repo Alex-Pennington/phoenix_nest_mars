@@ -461,6 +461,12 @@ greybeard-ale's `tools/services.py` refuses it.
   (`appliance-core --help` lists one line for each table it finds). A flag for a service with no
   table stops the core at start. A service whose table names no identity file has none: its
   calls are the station's own address (`own-address`).
+- **Each service's LQA database comes from its table (Data link layer).** It is
+  `lqa/lqa.sqlite` in the table's `data.store` folder, resolved as `data.word_log` is
+  (`<terminal>/` under `terminal-dir`, any other relative path under GALE-DIR), the database
+  greybeard-ale's `ale_records_station.sh lqa` keeps for that service. The station's own LQA
+  database (`lqa-db`, greybeard-ale's `GALE_LQA`) stays where it is; its rows say their service
+  in the `world` column. The core only reads them (`heard_stations`).
 - **Automatic modes come from the table.** Whether routing, machine answers or auto-QSL may run
   in a service is its table's `automatic_modes`; whether the core ACKs its traffic is its
   table's `acks` (`none`: never). An automatic send to a station of a service that does not
@@ -1274,14 +1280,19 @@ reads the real file.
 ### word_feed
 
 `{"cmd":"word_feed","service":"S","limit":50,"since":UNIX,"incoming_s":60}` returns the
-ALE transmissions in a service's newest word log, newest first, put back together as
-greybeard-ale's `lqa_db.py` does (per channel; a gap over 1.2 s starts a new one):
+ALE transmissions in the newest word logs, newest first (by start), put back together as
+greybeard-ale's `lqa_db.py` does (per channel; a gap over 1.2 s starts a new one). Data link
+layer: the networking controller's read-only view of what the scanner heard.
 
 - `service` (`world` for one release): whose log this is, any service with a table. Each
-  service keeps its own log (its table's `data.word_log`, or `--SERVICE-words`; see Services),
-  and no reply mixes two. With no `service` the reply is from the station's `words` log, the
-  scanner's own, and each row carries its own service. The reply says `service` (null for the
-  station's log) and `world`, the same value, for one release.
+  service keeps its own log (its table's `data.word_log`, or `--SERVICE-words`; see Services).
+  With `service` the reply is from that service's newest log only. With no `service` the reply
+  merges the newest log of every service that has a table and the station's `words` log, the
+  scanner's own: each log is read once (two names for one file are one log), a word found in
+  two logs (the same `unix`, dial, `type` and `chars`) counts once, from the service's log, and
+  each log's words are put back together on their own, so no transmission mixes two logs. Each
+  row carries its own service. The reply says `service` (null for the merge) and `world`, the
+  same value, for one release.
 - `transmissions[]`: `{start, end, channel, service, world, caller, called[], kind, words,
   sinad, gaps, open, amd[]}`. `service` is the words' own (the scanner's `service`, or its
   `world` for one release), else the service of the channel plan's channel on that dial, else
@@ -1299,20 +1310,40 @@ greybeard-ale's `lqa_db.py` does (per channel; a gap over 1.2 s starts a new one
   reach an hour back). The counts go by each word's `engine`: `station` is the
   terminal's own engine and `remote` the overflow engine, both primary decodes
   (`primary` is the two together); `local` is ale-scan's in-process fallback.
-  A word with no engine named counts in `words` only.
-  `source` (the word log's file name), `own_address_file`.
+  A word with no engine named counts in `words` only. `incoming`, `last_word` and `last_hour`
+  cover every log read, so with no `service` they cover the merge.
+- `source`: the word log's file name (with no `service`, the station's `words` log's, null
+  when it is not there). `sources[]`: every word log read, `{service, file}` (`service` the
+  log's service, null for the station's log; `file` its path). `available` is false, with
+  `why`, only when no log could be read. `own_address_file`.
 
 ### heard_stations
 
 `{"cmd":"heard_stations","limit":200,"service":"S"}` returns `stations[]`: `{address, name,
 favourite, last_heard, last_channel, heard_24h, heard, channels, best_sinad, service}`,
 the most recently heard first, then favourites not heard yet (`last_heard`
-null). `source` is `lqa` (the LQA database, read only; stamps before the replay
-cut-off left out) or `word log` (no database: from the recent calls).
-`service` (`world` for one release) reads one service only: the LQA rows tagged
-with it (the database's `world` column), or that service's word log. Without it
-every service is read, and each station row says its `service` (null when its
-rows carry none). The reply says `service` too.
+null). Data link layer: the networking controller's read-only view of the LQA
+records. `source` is `lqa` (the LQA databases, read only; stamps before the
+replay cut-off left out) or `word log` (no database readable: from the recent
+calls, as `word_feed` reads them).
+
+The databases are each service's own (`data.store`'s `lqa/lqa.sqlite`; see
+Services) and the station's own (`lqa-db`). A row's service is the database's
+`world` column when it names one, else, in a service's own database, that
+service; a row of the station's database with no `world` has none. A file
+named twice (a service's database that is the station's) is read once, as the
+station's.
+
+- `service` (`world` for one release) reads one service only: its own database,
+  and the station's database's rows tagged with it. When none of them can be
+  read, that service's word log.
+- Without it every service is read: every service's database and the station's,
+  merged, one row per station. `heard`, `heard_24h`, `channels`, `best_sinad`
+  and `last_channel` count over every database read, and the row's `service` is
+  that of its newest rows naming one (null when none does). The reply says
+  `service` too.
+- `sources[]`: every database or word log read, `{service, file}` (`service`
+  null for the station's own). `why` says what could not be read.
 Favourites come from the favourites file (`ADDRESS [name]` per line); the box
 doesn't edit it.
 

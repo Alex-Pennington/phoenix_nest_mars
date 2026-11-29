@@ -230,6 +230,7 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.trim = str_or_empty(recv.get("trim"));
     s.park_channel = str_or_empty(recv.get("park_channel"));
     s.word_log = data.get("word_log")->s;
+    s.store = data.get("store")->s;
     s.identity_file = str_or_empty(keying.get("identity_file"));
     s.call_pattern = str_or_empty(keying.get("call_pattern"));
     s.listen_only_without_call = keying.get("listen_only_without_call")->b;

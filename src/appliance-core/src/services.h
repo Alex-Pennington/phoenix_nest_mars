@@ -16,7 +16,7 @@
 //  - nothing here logs a range or a frequency.
 //
 // The core reads only the columns it uses (identity, messages, the ID rule, the
-// waveforms, trim and park, and the word log); it checks the rest only for their shape.
+// waveforms, trim and park, the word log and the store); it checks the rest only for their shape.
 #pragma once
 
 #include <map>
@@ -47,6 +47,7 @@ struct Service {
     std::string trim;                          // receive.trim, "" for null
     std::string park_channel;                  // receive.park_channel, "" for null (a label)
     std::string word_log;                      // data.word_log (a folder; "<terminal>/" leads a store path)
+    std::string store;                         // data.store (a folder; its LQA database is lqa/lqa.sqlite)
     bool offers(const std::string& format) const;
     bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
     bool acks_traffic() const { return acks != "none"; }

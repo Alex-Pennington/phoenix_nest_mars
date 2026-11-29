@@ -402,6 +402,62 @@ int main() {
         CHECK(v.get("service") && v.get("service")->type == JsonValue::Type::Null);
         CHECK(str(sub(v, "transmissions").arr[0], "service") != "amateur");
         CHECK(!okv(parsed(api(*core, R"({"cmd":"word_feed","world":"hfn"})"))));
+
+        // No service: every service's log and the station's, merged (Data link
+        // layer). The amateur call comes in with its own service; the counts,
+        // last word and incoming cover both logs; sources names each.
+        CHECK(str(v, "source") == "words-20991231.jsonl");
+        CHECK(sub(v, "sources").is_array() && sub(v, "sources").arr.size() == 2);
+        {
+            int ham = 0;
+            for (auto& t : sub(v, "transmissions").arr)
+                if (str(t, "caller") == "K0TEST") {
+                    ++ham;
+                    CHECK(str(t, "service") == "amateur" && str(t, "channel") == "07DALE");
+                }
+            CHECK(ham == 1);
+            CHECK(sub(v, "transmissions").arr.size() == 5);
+            bool sta = false, am = false;
+            for (auto& s : sub(v, "sources").arr) {
+                sta = sta || (s.get("service") && s.get("service")->type == JsonValue::Type::Null);
+                am = am || str(s, "service") == "amateur";
+            }
+            CHECK(sta && am);
+        }
+        CHECK(nm(sub(v, "last_hour"), "words") == 13);
+        CHECK(str(sub(v, "last_word"), "channel") == "NETB");
+        CHECK(str(sub(v, "incoming"), "caller") == "K0TEST" && str(sub(v, "incoming"), "service") == "amateur");
+        // The newest first across the logs: the amateur call (now - 8) sits
+        // between the station's unlisted sounding (now - 10) and NETB (now - 2).
+        if (sub(v, "transmissions").arr.size() == 5) {
+            CHECK(str(sub(v, "transmissions").arr[0], "channel") == "NETB");
+            CHECK(str(sub(v, "transmissions").arr[1], "caller") == "K0TEST");
+        }
+        // A word in two logs counts once, from the service's log: no
+        // transmission is doubled and none mixes the logs.
+        write(gale / "words-20991231.jsonl", words + aw);
+        v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+        {
+            int ham = 0;
+            for (auto& t : sub(v, "transmissions").arr)
+                if (str(t, "caller") == "K0TEST") {
+                    ++ham;
+                    CHECK(str(t, "service") == "amateur" && nm(t, "words") == 4);
+                }
+            CHECK(ham == 1 && nm(sub(v, "last_hour"), "words") == 13);
+        }
+        write(gale / "words-20991231.jsonl", words);
+        // One file under two names (a service's log that is the station's) is read once.
+        sv::Paths same = p;
+        same.service_words["mars"] = (gale / "words").string();
+        sv::set_paths(same);
+        v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+        CHECK(sub(v, "sources").arr.size() == 2 && nm(sub(v, "last_hour"), "words") == 13);
+        sv::set_paths(p);
+        // With a service, that service's log only, as before.
+        v = parsed(api(*core, R"({"cmd":"word_feed","service":"amateur"})"));
+        CHECK(sub(v, "transmissions").arr.size() == 1 && sub(v, "sources").arr.size() == 1);
+        CHECK(nm(sub(v, "last_hour"), "words") == 4);
         write(gale / "plans/scan.plan", kPlan);
         fs::remove_all(gale / "amateur");
     }
@@ -456,6 +512,55 @@ int main() {
         CHECK(!sub(v, "stations").arr.empty() && str(sub(v, "stations").arr[0], "service") == "amateur");
         r = api(*core, R"({"cmd":"heard_stations"})");
         CHECK(contains(r, "HAMTEST") && contains(r, "JK5"));
+
+        // Each service's own database (data.store's lqa/lqa.sqlite), the one
+        // ale_records_station.sh keeps for it (Data link layer). Its untagged
+        // rows are its own service's; a station in two databases is one row.
+        fs::create_directories(gale / "amateur/lqa");
+        CHECK(sqlite3_open((gale / "amateur/lqa/lqa.sqlite").c_str(), &db) == SQLITE_OK);
+        sql = "CREATE TABLE transmissions (id INTEGER PRIMARY KEY, khz REAL, start REAL, end REAL, caller TEXT, "
+              "called TEXT, kind TEXT, words INT, sinad_mean REAL, world TEXT);"
+              "INSERT INTO transmissions (khz,start,end,caller,sinad_mean,world) VALUES "
+              "(4864.213," + std::to_string(now - 20) + "," + std::to_string(now - 19) + ",'K0LQA',6.0,NULL),"
+              "(17532.975," + std::to_string(now - 10) + "," + std::to_string(now - 9) + ",'HAMTEST',8.0,'amateur'),"
+              "(13579.246,1600000000,1600000001,'OLDHAM',1.0,'amateur');";
+        CHECK(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+        r = api(*core, R"({"cmd":"heard_stations"})");
+        v = parsed(r);
+        CHECK(str(v, "source") == "lqa" && no_freq(r) && !contains(r, "OLDHAM"));
+        CHECK(sub(v, "sources").arr.size() == 2);
+        {
+            int ham = 0;
+            for (auto& s : sub(v, "stations").arr) {
+                if (str(s, "address") == "K0LQA") CHECK(str(s, "service") == "amateur" && nm(s, "heard") == 1);
+                if (str(s, "address") == "JK5") CHECK(str(s, "service") == "mars" && nm(s, "heard") == 2);
+                if (str(s, "address") == "HAMTEST") {
+                    ++ham;
+                    CHECK(str(s, "service") == "amateur" && nm(s, "heard") == 2 && nm(s, "channels") == 2);
+                    CHECK(str(s, "last_channel") == "NETB" && nm(s, "best_sinad") == 8.0);
+                }
+            }
+            CHECK(ham == 1);
+            // Newest first across the databases: HAMTEST (now - 9), K0LQA (now - 19), JK5.
+            CHECK(sub(v, "stations").arr.size() >= 3 && str(sub(v, "stations").arr[0], "address") == "HAMTEST" &&
+                  str(sub(v, "stations").arr[1], "address") == "K0LQA" && str(sub(v, "stations").arr[2], "address") == "JK5");
+        }
+        // With the service: its own database and the station's rows tagged with it.
+        r = api(*core, R"({"cmd":"heard_stations","service":"amateur"})");
+        v = parsed(r);
+        CHECK(contains(r, "K0LQA") && contains(r, "HAMTEST") && !contains(r, "JK5") && sub(v, "sources").arr.size() == 2);
+        r = api(*core, R"({"cmd":"heard_stations","service":"mars"})");
+        CHECK(contains(r, "JK5") && !contains(r, "K0LQA") && !contains(r, "HAMTEST"));
+        // The station's database untagged: by service, the service's own still counts.
+        fs::remove(gale / "lqa.sqlite");
+        CHECK(sqlite3_open((gale / "lqa.sqlite").c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db, "CREATE TABLE transmissions (id INTEGER PRIMARY KEY, khz REAL, start REAL, end REAL, caller TEXT, "
+                               "called TEXT, kind TEXT, words INT, sinad_mean REAL);", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+        v = parsed(api(*core, R"({"cmd":"heard_stations","service":"amateur"})"));
+        CHECK(str(v, "source") == "lqa" && contains(str(v, "why"), "keeps no service") && sub(v, "sources").arr.size() == 1);
+        fs::remove_all(gale / "amateur");
         fs::remove(gale / "lqa.sqlite");
     }
 

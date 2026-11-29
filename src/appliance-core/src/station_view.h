@@ -24,7 +24,8 @@
 //   gps-status     gps_pps.py's status.json (default GALE/gps/status.json)
 //   health-file    ale_health.py's health.json (default GALE/health.json)
 //   engine-status  ale-engine --status (default GALE/engine_status.json)
-//   lqa-db         lqa_db.py's database, read only (default GALE/lqa.sqlite)
+//   lqa-db         lqa_db.py's database, read only (default GALE/lqa.sqlite);
+//                  each service's own is its table's data.store/lqa/lqa.sqlite
 //   favourites     ADDRESS [name] per line (default GALE/favourites.txt)
 //   own-address    our own ALE address(es) (default GALE/own_address.txt)
 //   scan-plan      the scanner's plan, for channel labels (default GALE/plans/scan.plan)
@@ -138,6 +139,9 @@ private:
 // A service's word log prefix and identity file ("" when its table names none).
 std::string service_words(const Paths& p, const Service& s);
 std::string service_own(const Paths& p, const Service& s);
+// A service's own LQA database: lqa/lqa.sqlite in its table's data.store
+// folder, resolved as data.word_log is ("" when the table names no folder).
+std::string service_lqa(const Paths& p, const Service& s);
 
 // The calls known to be of a service, each with its service and why: the
 // service's own identity, and every call heard in its word log (as caller or
