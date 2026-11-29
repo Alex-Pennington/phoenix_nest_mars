@@ -315,10 +315,18 @@ class RoundTrip(Scratch):
         logs = [json.loads(x) for x in r_out.splitlines() if x.startswith("{")]
         with open(out, "rb") as f:
             got = f.read()
-        i = got.find(want[:2 * FR])
-        self.assertGreaterEqual(i, 0, "the stream's first packet is not in the output")
-        self.assertEqual(i % 2, 0)
-        return got[i:i + len(want)], want, logs
+        # Align on the first of the stream's packets found whole in the output (with packets
+        # dropped on purpose, the first may be one of them).
+        for k in range(0, 50):
+            i = got.find(want[2 * FR * k:2 * FR * (k + 1)])
+            if i >= 0 and i % 2 == 0:
+                i -= 2 * FR * k
+                break
+        else:
+            self.fail("none of the stream's first packets is in the output")
+        self.assertGreaterEqual(i, 0)
+        seg = got[i:i + len(want)]
+        return seg + b"\0" * (len(want) - len(seg)), want, logs
 
     def test_bit_for_bit(self):
         got, want, logs = self.round_trip(4)
@@ -344,8 +352,11 @@ class RoundTrip(Scratch):
         n = len(want) // (2 * FR)
         self.assertIn(lost, (n // 25 - 1, n // 25, n // 25 + 1))
         self.assertGreater(lost, 0)
-        self.assertEqual(logs[-1]["lost_frames"], lost * FR)
-        self.assertEqual(logs[-1]["lost_this_stream"], lost)
+        # A dropped first or last packet is outside what the receiver saw of the stream: no
+        # packet before or after it says it was lost, so it is silence and not counted.
+        edges = (got[:2 * FR] != want[:2 * FR]) + (got[-2 * FR:] != want[-2 * FR:])
+        self.assertEqual(logs[-1]["lost_frames"], (lost - edges) * FR)
+        self.assertEqual(logs[-1]["lost_this_stream"], lost - edges)
 
     def test_sink_clock_fast_is_steered_not_resampled(self):
         got, want, logs = self.round_trip(20, DRAWS_RTP_SKEW_PPM="800")
