@@ -63,6 +63,15 @@ std::vector<const JsonValue*> entries_of(const JsonValue& v) {
     return out;
 }
 
+// A folder as the state file names it: absolute, normal, no trailing slash.
+std::string abs_dir(const std::string& d) {
+    std::error_code ec;
+    fs::path a = fs::absolute(fs::path(d), ec);
+    std::string s = (ec ? fs::path(d) : a).lexically_normal().string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
 const JsonValue* first_of(const JsonValue& e, std::initializer_list<const char*> keys) {
     for (const char* k : keys)
         if (const JsonValue* v = e.get(k)) return v;
@@ -84,22 +93,26 @@ void GreybeardModem::start(Callbacks cb) {
     for (const std::string& d : {cfg_.work_dir, cfg_.outbox_dir, cfg_.captures_dir, cfg_.captures_fallback_dir})
         if (!d.empty()) fs::create_directories(d);
 
-    // Bursts already handled. On a first start, every listing already in the
-    // directory counts as handled: old traffic is not fed in again.
+    // Bursts already handled. On a first start, every listing already in any
+    // folder counts as handled: old traffic is not fed in again. On a later
+    // start, a folder the state file doesn't know is taken in when first seen
+    // (scan_captures): its listings from before this start count as handled.
+    start_time_ = fs::file_time_type::clock::now();
     bool first = cfg_.state_file.empty() || !fs::exists(cfg_.state_file);
     if (!first) {
         std::ifstream f(cfg_.state_file);
-        for (std::string line; std::getline(f, line);)
-            if (!line.empty()) seen_.insert(line);
+        for (std::string line; std::getline(f, line);) {
+            if (line.empty()) continue;
+            if (line.back() == '/') known_dirs_.insert(line.substr(0, line.size() - 1));
+            else seen_.insert(line);
+        }
     } else if (!cfg_.captures_dir.empty()) {
+        if (!cfg_.state_file.empty()) std::ofstream(cfg_.state_file, std::ios::app);
         for (auto& d : capture_dirs()) {
             std::error_code ec;
-            for (auto& de : fs::directory_iterator(d, ec)) {
-                std::string n = de.path().filename().string();
-                if (ends_with(n, kListing)) mark_seen(n);
-            }
+            if (!d.home && !fs::is_directory(d.dir, ec)) continue;  // taken in when it is there
+            take_in(d, true);
         }
-        if (!cfg_.state_file.empty()) std::ofstream(cfg_.state_file, std::ios::app);
     }
 
     running_ = true;
@@ -296,50 +309,110 @@ void GreybeardModem::scan_key_results() {
     }
 }
 
-std::vector<std::string> GreybeardModem::capture_dirs() const {
-    std::vector<std::string> out;
-    if (!cfg_.captures_dir.empty()) out.push_back(cfg_.captures_dir);
-    if (!cfg_.captures_fallback_dir.empty() && cfg_.captures_fallback_dir != cfg_.captures_dir)
-        out.push_back(cfg_.captures_fallback_dir);
+std::vector<GreybeardModem::Folder> GreybeardModem::capture_dirs() {
+    std::vector<Folder> out;
+    std::set<std::string> have;
+    const std::string home_store = cfg_.captures_dir.empty() ? "" : abs_dir(cfg_.captures_dir);
+    const std::string home_fb = cfg_.captures_fallback_dir.empty() ? "" : abs_dir(cfg_.captures_fallback_dir);
+    auto home = [&](const std::string& a) { return !a.empty() && (a == home_store || a == home_fb); };
+    auto add = [&](const std::string& d, const std::string& pair) {
+        if (d.empty()) return;
+        const std::string a = abs_dir(d);
+        if (!have.insert(a).second) return;
+        const std::string pa = pair.empty() ? a : abs_dir(pair);
+        // A folder paired with --captures is one of the station's own two.
+        out.push_back({d, home(a) || home(pa) ? home_store : pa, home(a) || home(pa)});
+    };
+    add(cfg_.captures_dir, "");
+    add(cfg_.captures_fallback_dir, cfg_.captures_dir);
+    if (cfg_.listing_dirs) {
+        const long long t = now_ms();
+        if (more_dirs_ms_ < 0 || t - more_dirs_ms_ >= cfg_.dirs_refresh_ms) {
+            more_dirs_ = cfg_.listing_dirs();
+            more_dirs_ms_ = t;
+        }
+        for (auto& d : more_dirs_) add(d.dir, d.pair);
+    }
     return out;
 }
 
-void GreybeardModem::scan_captures() {
-    // Name -> folder; the store's folder is read first, so a listing in both
-    // is read from the store.
-    std::map<std::string, std::string> todo;  // sorted: capture names start with their time
-    for (auto& d : capture_dirs()) {
-        std::error_code ec;
-        for (auto& de : fs::directory_iterator(d, ec)) {
-            std::string n = de.path().filename().string();
-            if (!ends_with(n, kListing)) continue;
-            std::lock_guard<std::mutex> g(mu_);
-            if (!seen_.count(n)) todo.emplace(n, d);
-        }
-    }
-    for (auto& [n, d] : todo)
-        if (handle_listing(n, d)) mark_seen(n);
+std::string GreybeardModem::key_of(const Folder& f, const std::string& name) {
+    return f.home ? name : f.pair + "/" + name;
 }
 
-void GreybeardModem::mark_seen(const std::string& name) {
+void GreybeardModem::take_in(const Folder& f, bool all) {
+    std::error_code ec;
+    for (auto& de : fs::directory_iterator(f.dir, ec)) {
+        std::string n = de.path().filename().string();
+        if (!ends_with(n, kListing)) continue;
+        std::error_code tec;
+        const auto t = fs::last_write_time(de.path(), tec);
+        if (all || tec || t < start_time_) mark_seen(key_of(f, n));
+    }
+    if (f.home) return;
+    const std::string a = abs_dir(f.dir);
     {
         std::lock_guard<std::mutex> g(mu_);
-        if (!seen_.insert(name).second) return;
-        first_seen_ms_.erase(name);
+        if (!known_dirs_.insert(a).second) return;
     }
-    if (!cfg_.state_file.empty()) {
-        std::ofstream f(cfg_.state_file, std::ios::app);
-        f << name << "\n";
-    }
+    append_state(a + "/");
 }
 
-bool GreybeardModem::handle_listing(const std::string& name, const std::string& in) {
-    fs::path dir(in);
+void GreybeardModem::scan_captures() {
+    const std::vector<Folder> dirs = capture_dirs();
+    // A folder read for the first time: what it held before this start is old.
+    for (auto& d : dirs) {
+        if (d.home) continue;
+        bool known;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            known = known_dirs_.count(abs_dir(d.dir)) > 0;
+        }
+        std::error_code ec;
+        if (!known && fs::is_directory(d.dir, ec)) take_in(d, false);
+    }
+    // (name, key) -> folder; sorted by name first, since capture names start
+    // with their time. A pair's store folder is read before its fallback, so
+    // a listing in both is read from the store.
+    std::map<std::pair<std::string, std::string>, size_t> todo;
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        std::error_code ec;
+        for (auto& de : fs::directory_iterator(dirs[i].dir, ec)) {
+            std::string n = de.path().filename().string();
+            if (!ends_with(n, kListing)) continue;
+            const std::string k = key_of(dirs[i], n);
+            std::lock_guard<std::mutex> g(mu_);
+            // An old state file names a listing in --captures by its name alone.
+            if (!seen_.count(k)) todo.emplace(std::make_pair(n, k), i);
+        }
+    }
+    for (auto& [nk, i] : todo)
+        if (handle_listing(nk.second, nk.first, dirs[i], dirs)) mark_seen(nk.second);
+}
+
+void GreybeardModem::append_state(const std::string& line) {
+    if (cfg_.state_file.empty()) return;
+    std::ofstream f(cfg_.state_file, std::ios::app);
+    f << line << "\n";
+}
+
+void GreybeardModem::mark_seen(const std::string& key) {
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (!seen_.insert(key).second) return;
+        first_seen_ms_.erase(key);
+    }
+    append_state(key);
+}
+
+bool GreybeardModem::handle_listing(const std::string& key, const std::string& name, const Folder& in,
+                                    const std::vector<Folder>& all) {
+    fs::path dir(in.dir);
     long long t = now_ms();
     long long first;
     {
         std::lock_guard<std::mutex> g(mu_);
-        first = first_seen_ms_.emplace(name, t).first->second;
+        first = first_seen_ms_.emplace(key, t).first->second;
     }
     bool give_up = t - first >= cfg_.settle_ms;
 
@@ -362,6 +435,14 @@ bool GreybeardModem::handle_listing(const std::string& name, const std::string& 
                 if (const JsonValue* x = sv.get(k); x && x->type == JsonValue::Type::String && side_service.empty())
                     side_service = x->s;
         }
+        // A radio's listing sits in captures/, away from its recording's
+        // sidecar, and carries the service and label itself.
+        if (v.is_object()) {
+            if (const JsonValue* l = v.get("label"); l && l->type == JsonValue::Type::String && side_label.empty())
+                side_label = l->s;
+            if (const JsonValue* x = v.get("service"); x && x->type == JsonValue::Type::String && side_service.empty())
+                side_service = x->s;
+        }
     }
     std::vector<ModemDecode> payloads;
     size_t listed = 0;
@@ -379,8 +460,9 @@ bool GreybeardModem::handle_listing(const std::string& name, const std::string& 
             event("skipped an entry in " + name + ": no plain file name");
             continue;
         }
-        // The payload beside its listing, else in the other folder (a move from
-        // the fallback into the store may be half done); it must match either way.
+        // The payload beside its listing, else in the other folder of its pair
+        // (a move from the fallback into the store may be half done); it must
+        // match either way.
         std::string data;
         auto whole = [&](const std::string& d) {
             bool ok = read_file(fs::path(d) / f->s, data);
@@ -388,9 +470,9 @@ bool GreybeardModem::handle_listing(const std::string& name, const std::string& 
             if (ok && h && h->type == JsonValue::Type::String && sha256_hex(data) != h->s) ok = false;
             return ok;
         };
-        bool good = whole(in);
-        for (auto& d : capture_dirs())
-            if (!good && d != in) good = whole(d);
+        bool good = whole(in.dir);
+        for (auto& d : all)
+            if (!good && d.dir != in.dir && d.pair == in.pair) good = whole(d.dir);
         if (!good) {
             if (!give_up) return false;  // wait for the file to be finished
             event("skipped " + f->s + ": missing, wrong size or wrong digest");

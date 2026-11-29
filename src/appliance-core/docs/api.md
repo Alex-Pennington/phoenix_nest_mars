@@ -1136,6 +1136,30 @@ bytes hidden):
 - `status` counts them as `unverified`. They aren't in `pending` (not a
   message to act on) or its errors.
 
+### Where decodes are read: every radio's captures folder
+
+The core reads the listings in every captures folder the station has, the
+same folders `captures_list` reads (Data link): `--captures` and
+`--captures-fallback`, each service's `data.captures` and the `captures/` in
+its `data.fallback`, and the `captures/` of each radio recordings folder
+(`radio-recordings`, and each such folder under `terminal-dir`). No flag
+beyond those is needed.
+
+- A listing in `--captures` or its fallback is known by its file name, so one
+  moved from the fallback into the store is read once. A listing anywhere else
+  is known by its folder and its name, so two radios' listings with the same
+  name are both read. Names already in `DB-DIR/NAME-captures-seen.txt` from
+  an older core still count as handled.
+- A burst two radios both decode makes one row: the same bytes make the same
+  `DEC-` id, and the same plain traffic the same `PLAIN-` id.
+- Old traffic is not fed in. On a first start (no `NAME-captures-seen.txt`)
+  every listing already in any folder counts as handled. On a later start, a
+  folder the core has not read before is taken in when it is first there: its
+  listings written before that start count as handled, and later ones are
+  read.
+- A listing with no sidecar beside it (a radio's, in `captures/`) gives its
+  own `service` and `label`.
+
 ## The radio side: scanner, calls heard, health, recordings (gale-web)
 
 greybeard-ale's scanner, decoder and clock write files and answer on the
