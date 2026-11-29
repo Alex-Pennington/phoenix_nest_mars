@@ -2872,8 +2872,13 @@ controller takes `step_prepare`, `step` and `step_cancel` only from the core's u
 check of its SIS sockets. No call and no frequency crosses: any member named for a frequency, a
 dial or a call is left out of every reply, and any text that names a frequency or this station's
 call is replaced. The step's audio tone ("a 1000 Hz tone") is not a radio frequency and is shown.
-Each refusal of the controller's is passed on as it gives it: `error` and `reason` are its
-`reason`, and `exit` is there when it gives one.
+Every step call answers the controller in one shape, as channels_reload does:
+
+- **It refuses** (its reply has `ok` false): `{"ok":false,"error":"the station controller: <reason>"}`.
+  `reason` is its reason as it gives it, and `exit` is there when it gives one. Nothing of a refusal
+  is nested.
+- **It does not answer**: `{"ok":false,"error":"the station controller isn't answering: <why>"}`.
+- **It answers ok**: `ok` true, with the call's own fields below.
 
 | step | keys | `service` | typed answer |
 |---|---|---|---|
@@ -2896,10 +2901,11 @@ gives it, less any call or frequency:
       "next":"ptt_line",
       "held":{"step":"bench","claim":"C-1a2b","service":"S","channel":"<LABEL>","state":"prepared","left_s":95}}
 
-`held` is null when no step is held. A controller that answers with a refusal (a radio head that
-keys itself and has no gale-key, say) is still an answer: `ok` is true and `steps` carries the
-controller's `ok` false and its `reason`, so the screen shows why. A station with no controller
-socket set, or a controller that does not answer, gives `ok` false with the `error` why.
+`held` is null when no step is held. `steps` is there only when the controller answered ok. A
+controller that refuses `steps` (a radio head that keys itself and has no gale-key, say) gives
+`{"ok":false,"error":"the station controller: <reason>"}`, so the screen shows why. A station with
+no controller socket set gives `ok` false with the `error` why, and one whose controller does not
+answer gives "the station controller isn't answering" with its why.
 
 ### step_prepare
 
@@ -2921,8 +2927,8 @@ controller's `expires_s`, at most gale-key's 120 s, counted from when the core s
 it never outlives gale-key's token. A new prepare of the same step drops the token held before it.
 
 Refused, with nothing sent: a step not one of the four; `bench` or `first_on_air` with no
-`service`; a step that keys under EMCON; no controller socket set. Refused by the controller, with
-its reason: "a step is under way", "the radio is not free (...)", a table's refusal, and every
+`service`; a step that keys under EMCON; no controller socket set. Refused by the controller, as
+"the station controller: <reason>": "a step is under way", "the radio is not free (...)", a table's refusal, and every
 gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
 reply with no token or no typed answer, or a prepare that went unanswered is not held, and the core
 sends `step_cancel` so the controller's claim is released.
@@ -2939,9 +2945,10 @@ send, through the gate key_confirm uses. The core sends
 A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
 `marker_why`. A step that keys is answered when its key ends: the core waits up to 160 s for it
 (the controller's own wait on gale-key is 150 s, gale-key's 120 s key cap and 30 s), and up to
-45 s for a step that keys nothing. A key that ended badly is passed on with the controller's `ok`
-false and its `exit`, `reason`, `keyed`, `keyed_s` and `unkey`. A step that keys and went
-unanswered says its result is unknown: read `steps` before stepping again.
+45 s for a step that keys nothing. A key that ended badly is the controller's refusal, `"error":"the
+station controller: <reason>"`, with its `exit`, `reason`, `keyed`, `keyed_s` and `unkey` beside it at
+the top level. A step that went unanswered gives "the station controller isn't answering (<why>)",
+and, for a step that keys, that its result is unknown: read `steps` before stepping again.
 
 Refused, and nothing is sent:
 
@@ -2963,8 +2970,8 @@ that it released the step's claim. Send it when the operator answers No or leave
 `prepare_id` held by another connection is refused and nothing is sent. One the core no longer
 holds (spent, expired, closed) still sends `step_cancel`, unless a step that keys is held in the
 core under another `prepare_id`. When the controller refuses ("the step's key is under way: it is
-released when the key ends"), `ok` is false with its reason, and the core's token is dropped all
-the same. A dialog dropped when its connection closes, or at its life's end, sends nothing: the
+released when the key ends"), `ok` is false with "the station controller: <reason>", and the
+core's token is dropped all the same. A dialog dropped when its connection closes, or at its life's end, sends nothing: the
 controller ends a held step with its claim, at most 120 s after the prepare.
 
 In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
