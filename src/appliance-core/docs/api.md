@@ -1633,10 +1633,19 @@ clock?, lost_s?, modems, payloads}`.
   recording has no `source`: a station with no scanner and an empty captures
   folder, whose one radio names every recording, has none). A scanner capture's radio is
   the receive-only radio its own driver runs (a row with a `services` list),
-  when the station has exactly one; a radio recording's is the radio the
-  receive schedule drives (a radio the controller drives itself: the one that
-  transmits, else the first by name), when the station has exactly one radio
-  recordings folder.
+  when the station has exactly one. A radio recording's is its folder's
+  radio (Data link), read from the radio table (`radio-table`): the row whose
+  `recordings_dir` is the folder's own name, a row with no `recordings_dir`
+  reading as `rx897` (greybeard-ale `docs/station-controller.md`, "Each
+  radio's recordings folder"). Where more than one row names the folder, a
+  row that sets `recordings_dir` comes before one that is read as `rx897`,
+  then a radio the controller drives by CAT (a status row with no `services`
+  list) before one its own driver runs; the one row left is the radio, and
+  with more than one the folder has none. A folder that no row names is the
+  station's one radio the controller drives by CAT, when it has exactly one
+  (Har's older `rx897`, beside its `rx857draws`); else it has none. A row
+  whose folder has no radio carries `source_why`, which names the folder and
+  says why; the reply's `source_why` gives each such folder's.
 - `service` (and `world`, the same, one release): the sidecar's `service`,
   else the listing's, else the service whose folder it is in, else null.
 - `stream`: a radio recording's stream as its listing names it (the receive
@@ -1645,7 +1654,9 @@ clock?, lost_s?, modems, payloads}`.
   recorder still heads its streams `ft897`.
 - `radio_stream`: the same stream headed by `source`, the radio's name in the
   controller's radio table (`draws857:park` for `ft897:park`); null when the
-  row has no `stream` or no `source`. Show this one.
+  row has no `stream` or no `source`. Show this one. A legacy folder's
+  recordings carry their own heads (`ft897:park` in Har's `rx897`) and read
+  as their radio's (`draws857:park`).
 - `open`: no sidecar yet, or a radio recording's sidecar not `closed`
   (being written, or cut off). `start`: the sidecar's start (`utc_start_unix`,
   or a radio recording's `start_utc`); `seconds`; `trigger`: the scanner's
@@ -1660,7 +1671,8 @@ clock?, lost_s?, modems, payloads}`.
 A voice decode derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n
 1-11), is a decode, not a recording: it is not listed and not counted in
 `total`. `folders[]`: every folder read, `{kind: scanner|radio, service,
-source, fallback, there}`, never a path. With `--captures-fallback` set the
+source, source_why?, fallback, there}`, never a path; `source_why` when a
+radio folder has no `source`. With `--captures-fallback` set the
 reply also has `store_folder` and `fallback_folder` (each: the folder is
 there), as before. It is `available` when any folder is there; with none,
 `available: false` with `why`.
@@ -1851,13 +1863,17 @@ neither, `receivers` is empty and `receivers_why` says why.
 
 - `radio`: the radio's name in the controller's radio table. Key rows by it.
 - `streams`: the stream heads its recordings carry (the receive event log's
-  word for it, from its recordings' listings: `ft897` for the FT-897D, and for
-  Har's 857Draws unit too, whose recorder heads its streams so); empty when
-  none is read. `rx_log` lines with one of these heads carry this `radio`.
+  word for it), read from the newest listings of every recordings folder
+  that is this radio's (as `captures_list` gives each folder its `source`),
+  newest first: `ft897` for the FT-897D; `draws857` and `ft897` for Har's
+  857Draws unit, from its `rx857draws` and its older `rx897`. Empty when none
+  is read, or when no folder is the radio's. `rx_log` lines with one of these
+  heads carry this `radio`.
 - `receiver`: kept for one release while the kiosk keys on it (RX LOG's
   receivers, MAIN's strip, RADIO's plan window): the first of `streams`, else
   the radio's name. On Gangleri the rows are `rsp2` and `ft897` as before; on
-  Har the one row is `ft897`, radio `draws857`.
+  Har the one row is `draws857`, radio `draws857`, while its newest
+  recordings are headed so.
 - The radio the scanner runs (the receiver the controller's `scan_status`
   names, else the receive-only radio its own driver runs): from the scanner's
   status, as before. `state`: `scanning`, `held`, `recording`, `wwv`,
