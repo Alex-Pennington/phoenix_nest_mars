@@ -66,6 +66,7 @@ What it prints for each reading, under "f7" and "bd":
 
     hex          the reply bytes, e.g. "52 13", or null when none came
     f7           po (0-15), hi_swr, ptt_tx, split_bit, from the manual's Note 4.
+                 meters_valid is ptt_tx: po and hi_swr count only while transmitting.
                  split_bit is printed raw: the manual reads 0 as SPLIT ON and
                  Hamlib reads 1 as on (ft857.c:834).
     bd nibbles   b0_hi, b0_lo, b1_hi, b1_lo: the radio's own numbers, 0-15
@@ -179,8 +180,12 @@ def parse_answer(raw, nbytes):
 
 
 def decode_f7(b):
-    return {"po": b & 0x0F, "hi_swr": bool(b & 0x40), "ptt_tx": not (b & 0x80),
-            "split_bit": (b >> 5) & 1}
+    # PO and HI SWR mean something only while the radio transmits: Hamlib reads them "only if
+    # PTT is on" (ft857.c:877-878, ft897.c:898). Unkeyed the byte is 0xFF, and they are printed
+    # raw with meters_valid false.
+    ptt_tx = not (b & 0x80)
+    return {"po": b & 0x0F, "hi_swr": bool(b & 0x40), "ptt_tx": ptt_tx,
+            "meters_valid": ptt_tx, "split_bit": (b >> 5) & 1}
 
 
 def decode_bd(reply):

@@ -154,7 +154,7 @@ class TxMeter(unittest.TestCase):
                           "+W \\0x00\\0x00\\0x00\\0x00\\0xBD\\ 1"] * 3)
         r = recs[0]
         self.assertEqual(r["f7"], {"hex": "ff", "po": 15, "hi_swr": True, "ptt_tx": False,
-                                   "split_bit": 1})
+                                   "meters_valid": False, "split_bit": 1})
         self.assertEqual(r["bd"]["hex"], "00")
         self.assertEqual(r["bd"]["expect_bytes"], 1)
         self.assertNotIn("nibbles", r["bd"])
@@ -177,6 +177,7 @@ class TxMeter(unittest.TestCase):
         r = recs[0]
         self.assertEqual(r["f7"]["po"], 5)
         self.assertTrue(r["f7"]["ptt_tx"])
+        self.assertTrue(r["f7"]["meters_valid"])
         self.assertFalse(r["f7"]["hi_swr"])
         b = r["bd"]
         self.assertEqual(b["hex"], "83 21")
