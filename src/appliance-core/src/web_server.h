@@ -102,6 +102,13 @@ bool ws_origin_allowed(bool has_origin, bool origin_ok, bool peer_loopback);
 bool peer_is_loopback(int fd);
 bool addr_is_loopback(const ::sockaddr* sa);
 
+// A WebSocket frame answered on a thread of its own: one with a "rid" whose
+// call waits on the station controller (key_confirm, step_prepare,
+// step_confirm), so the socket's later frames, its polls, are not held
+// behind it (docs/api.md, "Web port").
+bool waits_on_controller(const std::string& frame);
+constexpr int kMaxWaitingPerSocket = 4;
+
 // A client frame (masked), for the tests.
 std::string make_client_frame(int op, const std::string& payload, bool fin = true, uint32_t mask = 0x1a2b3c4d);
 

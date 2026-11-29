@@ -84,6 +84,15 @@ serves the kiosk screen, on 127.0.0.1 only, no TLS
     the frame goes to the handler exactly as sent. A reply with no `rid` is a
     push (none are sent yet: a screen polls, as "Following a message to
     `written`, `sent` or `failed`" says).
+  - A call that waits on the station controller (`key_confirm`, `step_prepare`, `step_confirm`;
+    a bench key's `step_confirm` waits up to 160 s) is answered on a thread of its own when its
+    request carries `rid`. The frames sent after it are answered while it waits, so a screen's
+    `steps`, `status`, `receivers_status` or `channels_list` poll is not held behind it, and its
+    reply comes when it is done, matched by its `rid`. It is still this socket's call: a y dialog
+    or a step's token is bound to this socket as before. At most 4 wait at once on one socket;
+    beyond that, and for any frame without `rid`, frames are answered one at a time, in order.
+    On the API port a connection's lines are answered in order: a program that polls while it
+    confirms polls on another connection.
   - Limits: 1 MiB per frame and per whole message (close 1009); binary
     frames close with 1003, bad UTF-8 with 1007, protocol errors with 1002.
     When the core stops, open sockets get close 1001.
@@ -2925,8 +2934,10 @@ gives it, less any call or frequency:
       "next":"ptt_line",
       "held":{"step":"bench","claim":"C-1a2b","service":"S","channel":"<LABEL>","state":"prepared","left_s":95}}
 
-`held` is null when no step is held. `steps` is there only when the controller answered ok. A
-controller that refuses `steps` (a radio head that keys itself and has no gale-key, say) gives
+`held` is null when no step is held. `steps` is there only when the controller answered ok. On a
+station whose radio is a radio head that keys itself and has no gale-key, the controller answers
+`steps` itself: `ok` true, each step's `why` saying why it does not apply there, and `next` null.
+The core passes that reply on unchanged. A controller that refuses `steps` gives
 `{"ok":false,"error":"the station controller: <reason>"}`, so the screen shows why. A station with
 no controller socket set gives `ok` false with the `error` why, and one whose controller does not
 answer gives "the station controller isn't answering" with its why.

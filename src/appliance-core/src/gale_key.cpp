@@ -83,6 +83,9 @@ KeyConnection::~KeyConnection() {
 
 unsigned long long KeyConnection::current() { return t_conn; }
 
+KeyConnection::Use::Use(unsigned long long id) : was_(t_conn) { t_conn = id; }
+KeyConnection::Use::~Use() { t_conn = was_; }
+
 // ------------------------------------------------------------------ socket
 
 GaleKeySocket::GaleKeySocket(std::string path, int timeout_ms) : path_(std::move(path)), timeout_ms_(timeout_ms) {}

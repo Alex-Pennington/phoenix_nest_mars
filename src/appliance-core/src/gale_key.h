@@ -172,6 +172,21 @@ public:
     KeyConnection& operator=(const KeyConnection&) = delete;
     // This thread's connection; 0 for none (a call the core makes itself, a test).
     static unsigned long long current();
+    unsigned long long id() const { return id_; }
+
+    // Runs a call of this connection on another thread (a WebSocket call
+    // that waits on the controller): that thread is this connection while it
+    // lives. It drops nothing when it goes; the connection does, when it closes.
+    class Use {
+    public:
+        explicit Use(unsigned long long id);
+        ~Use();
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+
+    private:
+        unsigned long long was_;
+    };
 
 private:
     unsigned long long id_;

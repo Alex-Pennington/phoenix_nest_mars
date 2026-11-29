@@ -15,6 +15,7 @@
 #include <climits>
 #include <cstdlib>
 #include <fstream>
+#include <list>
 #include <map>
 #include <sstream>
 #include <vector>
@@ -63,6 +64,13 @@ bool addr_is_loopback(const sockaddr* sa) {
         return IN6_IS_ADDR_V4MAPPED(&a->sin6_addr) && a->sin6_addr.s6_addr[12] == 127;
     }
     return false;
+}
+
+bool waits_on_controller(const std::string& frame) {
+    std::map<std::string, std::string> req;
+    if (!parse_flat_object(frame, req) || !req.count("rid")) return false;
+    const std::string& cmd = req["cmd"];
+    return cmd == "key_confirm" || cmd == "step_prepare" || cmd == "step_confirm";
 }
 
 bool peer_is_loopback(int fd) {
@@ -526,11 +534,35 @@ void WebServer::serve_ws(int fd, const std::string& key, std::string buf) {
         close_fd(fd);
         return;
     }
+    // Frames go out whole, one at a time: a reply from a waiting call's
+    // thread never splits another frame.
+    std::mutex out_mu;
+    auto send_frame = [&](const std::string& frame) {
+        std::lock_guard<std::mutex> g(out_mu);
+        return send_all(fd, frame);
+    };
+    // Calls that wait on the controller, each on its own thread, joined
+    // before the socket closes and before its dialogs are dropped.
+    struct Waiting {
+        std::thread t;
+        std::atomic<bool> done{false};
+    };
+    std::list<std::unique_ptr<Waiting>> waiting;
+    auto reap_waiting = [&](bool all) {
+        for (auto it = waiting.begin(); it != waiting.end();) {
+            if (all || (*it)->done) {
+                if ((*it)->t.joinable()) (*it)->t.join();
+                it = waiting.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
     auto close_with = [&](int code) {
         std::string p;
         p += static_cast<char>((code >> 8) & 0xff);
         p += static_cast<char>(code & 0xff);
-        send_all(fd, web::make_frame(8, p));
+        send_frame(web::make_frame(8, p));
     };
     std::string message;
     bool in_message = false;
@@ -553,7 +585,7 @@ void WebServer::serve_ws(int fd, const std::string& key, std::string buf) {
             continue;
         }
         if (f.op == 9) {
-            if (!send_all(fd, web::make_frame(10, f.payload))) break;
+            if (!send_frame(web::make_frame(10, f.payload))) break;
             continue;
         }
         if (f.op == 10) continue;
@@ -575,7 +607,7 @@ void WebServer::serve_ws(int fd, const std::string& key, std::string buf) {
                 }
                 close_with(c);
             } else {
-                send_all(fd, web::make_frame(8, ""));
+                send_frame(web::make_frame(8, ""));
             }
             break;
         }
@@ -607,9 +639,25 @@ void WebServer::serve_ws(int fd, const std::string& key, std::string buf) {
             close_with(1007);
             break;
         }
-        if (!send_all(fd, web::make_frame(1, dispatch(handler_, message)))) break;
+        reap_waiting(false);
+        if (web::waits_on_controller(message) && static_cast<int>(waiting.size()) < web::kMaxWaitingPerSocket) {
+            // This socket's call still: the thread is this connection while it runs.
+            auto w = std::make_unique<Waiting>();
+            Waiting* raw = w.get();
+            const unsigned long long id = conn.id();
+            raw->t = std::thread([this, raw, id, req = std::move(message), &send_frame] {
+                KeyConnection::Use use(id);
+                send_frame(web::make_frame(1, dispatch(handler_, req)));
+                raw->done = true;
+            });
+            waiting.push_back(std::move(w));
+            message.clear();
+            continue;
+        }
+        if (!send_frame(web::make_frame(1, dispatch(handler_, message)))) break;
         message.clear();
     }
+    reap_waiting(true);
     close_fd(fd);
 }
 
