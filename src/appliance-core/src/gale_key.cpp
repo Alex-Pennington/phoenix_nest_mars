@@ -783,10 +783,16 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
                 c.service = text_of(e, "service");
                 c.since = text_of(e, "since");
                 c.source = no_frequency(text_of(e, "source"));
-                if (const JsonValue* m = member(e, "radioMode"); m && m->type == JsonValue::Type::String && !m->s.empty()) {
-                    c.has_mode = true;
-                    c.mode = no_frequency(m->s);
+                if (const JsonValue* m = member(e, "radioMode")) {
+                    c.mode_key = true;
+                    if (m->type == JsonValue::Type::String && !m->s.empty()) {
+                        c.has_mode = true;
+                        c.mode = no_frequency(m->s);
+                    }
                 }
+                const JsonValue* sl = member(e, "services");
+                c.no_cat = sl && sl->is_array();
+                c.driver_key = member(e, "driver") != nullptr;
                 const JsonValue* k = member(e, "radioKeyed");
                 c.keyed = k && k->type == JsonValue::Type::Bool && k->b;
                 if (const JsonValue* cl = member(e, "claim"); cl && cl->is_object()) {

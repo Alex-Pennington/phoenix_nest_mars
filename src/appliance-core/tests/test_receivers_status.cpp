@@ -131,6 +131,35 @@ int main() {
         CHECK(str(d, "service") == "mars" && str(d, "state") == "net" && is_null(d, "claim"));
         CHECK(is_null(radio(v, "rsp2"), "mode") && has(radio(v, "rsp2"), "mode_why"));
     }
+    // radioMode null (station-controller.md): mode_why says which case the row shows.
+    // The CAT radio after CAT-DESYNC (radioChannel and radioMode both null);
+    // a second CAT radio stopped after CAT-DESYNC; a third not tuned yet; the
+    // RSP2 with no CAT.
+    ctl->status =
+        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":null,"service":null,"since":null,"source":null,"radioMode":null,"radioKeyed":false,"claim":null,"schedule":{"service":"mars","deferred":false,"why":""}},{"radio":"icom","transmit":true,"radioChannel":null,"service":null,"since":null,"source":null,"radioMode":null,"radioKeyed":false,"claim":null,"driver":"cat","why":"CAT stopped after CAT-DESYNC: restart to resume"},{"radio":"kenwood","transmit":false,"radioChannel":null,"service":null,"since":null,"source":null,"radioMode":null,"radioKeyed":false,"claim":null,"driver":"cat","why":""},{"radio":"rsp2","transmit":false,"radioChannel":null,"service":null,"radioMode":null,"radioKeyed":false,"claim":null,"driver":"ale-scan","services":["mars"],"why":"driven by ale-scan"}]})";
+    gk->refresh_radio();
+    r = api(*core, R"({"cmd":"receivers_status"})");
+    v = parsed(r);
+    CHECK(sub(v, "radios").arr.size() == 4);
+    {
+        const pna::JsonValue& t = radio(v, "ft897d");
+        CHECK(is_null(t, "mode") && is_null(t, "channel") && is_null(t, "state"));
+        CHECK(contains(str(t, "mode_why"), "not tuned this radio yet, or its CAT stopped (CAT-DESYNC)"));
+        CHECK(is_null(radio(v, "icom"), "mode") && contains(str(radio(v, "icom"), "mode_why"), "CAT stopped after CAT-DESYNC"));
+        CHECK(contains(str(radio(v, "kenwood"), "mode_why"), "has not tuned this radio yet") &&
+              !contains(str(radio(v, "kenwood"), "mode_why"), "DESYNC"));
+        CHECK(contains(str(radio(v, "rsp2"), "mode_why"), "no CAT on this radio"));
+    }
+    // The transmitting radio not reported: the older ft897 row says so; the
+    // radios rows still stand.
+    CHECK(str(row(v, "ft897"), "label").empty());
+
+    // Two radios with a mode again, for the older form below.
+    ctl->status =
+        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"P2","service":"amateur","since":"2099-12-31T03:00:00Z","source":"claim","radioMode":"DIG"},{"radio":"rsp2","transmit":false,"radioChannel":null,"radioMode":null,"driver":"ale-scan","services":[]}]})";
+    gk->refresh_radio();
+    v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
+    CHECK(str(radio(v, "ft897d"), "mode") == "DIG");
     // The older form still has its two rows for the kiosk.
     CHECK(str(row(v, "ft897"), "label") == "P2" && str(row(v, "ft897"), "state") == "claimed");
     CHECK(bl(row(v, "rsp2"), "available"));

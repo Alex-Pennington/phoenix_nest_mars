@@ -84,7 +84,10 @@ struct ControllerRadio {
     std::string driver;                 // "" when it names none
     std::string channel, service;       // "" for none; a label naming a dial is ""
     std::string since, source;          // "" for none
-    bool has_mode = false;              // the row carries radioMode
+    bool has_mode = false;              // the row carries a radioMode name
+    bool mode_key = false;              // the row has the radioMode key at all (null or a name)
+    bool no_cat = false;                // a row with a `services` list: driven by its own driver, no CAT
+    bool driver_key = false;            // the row names a driver (a CAT row under the controller does too)
     std::string mode;                   // radioMode, the mode read back by CAT
     bool keyed = false;                 // radioKeyed
     bool has_claim = false;

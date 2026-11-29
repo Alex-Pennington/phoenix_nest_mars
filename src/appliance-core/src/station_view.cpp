@@ -1845,6 +1845,18 @@ void write_ft897(JsonWriter& w, Core& core) {
     w.end_object();
 }
 
+// Why a row has no mode, as far as the row lets the core tell
+// (station-controller.md: radioMode is null for a row with no CAT, a CAT radio
+// before its first tune, and one whose CAT stopped after CAT-DESYNC).
+std::string mode_why(const ControllerRadio& r) {
+    if (!r.mode_key) return "the station controller's status does not report a mode";
+    if (r.no_cat) return "no mode is read: the station controller has no CAT on this radio, its driver runs it";
+    if (r.why.find("CAT-DESYNC") != std::string::npos)
+        return "no mode: CAT stopped after CAT-DESYNC, until the station controller restarts and tunes it";
+    if (r.driver_key && r.channel.empty()) return "no mode yet: the station controller has not tuned this radio yet";
+    return "no mode: the station controller has not tuned this radio yet, or its CAT stopped (CAT-DESYNC)";
+}
+
 // One row per row of the controller's status.radios (Network management):
 // what it reports, nothing decided here. No row assumes a single radio.
 void write_radios(JsonWriter& w, Core& core) {
@@ -1863,7 +1875,7 @@ void write_radios(JsonWriter& w, Core& core) {
         if (r.has_mode) {
             w.field("mode", printable(r.mode));
         } else {
-            w.field_null("mode").field("mode_why", "the station controller's status does not report a mode");
+            w.field_null("mode").field("mode_why", mode_why(r));
         }
         if (r.has_claim) {
             w.begin_object("claim");

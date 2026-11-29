@@ -1488,9 +1488,16 @@ radio: a radio is a row in the controller's radio table.
 - `state`: from the controller's `source`: `net` (`schedule`), `parked`
   (`park`), `claimed` (`claim`), any other word as it is; null when it gives
   none. `since`: when it went there (the controller's UTC text), null for none.
-- `mode`: the mode the controller read back by CAT (`radioMode`, for example
-  `DIG`), when its row carries it. Otherwise `mode` is null and `mode_why` says
-  "the station controller's status does not report a mode".
+- `mode`: the mode the controller read back by CAT on its last tune of the
+  radio (`radioMode`, a mode name such as `DIG`, never a dial), when its row
+  carries one. Otherwise `mode` is null and `mode_why` says why, as far as the
+  row tells: a row with no `radioMode` at all (an older controller), "the
+  station controller's status does not report a mode"; a row with no CAT (it
+  has a `services` list: the RSP2, driven by its own driver), no mode is read;
+  a row whose `why` names CAT-DESYNC, CAT stopped until a restart; a CAT row
+  that names its driver with no channel yet, not tuned yet. The CAT radio's
+  own row cannot tell the last two apart (both null the channel), so it says
+  either.
 - `claim`: the claim that holds it, `{claim, owner, service, kind, priority,
   since, keyed}` as the controller gives it, or null; `keyed`: the row's
   `radioKeyed`.
