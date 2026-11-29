@@ -2457,9 +2457,15 @@ with `decoded_note` "No key for this message on this station.") and
 ### qsl, tag, correct, export
 
 - `{"cmd":"qsl","id","send":"N"}` marks it QSL by this station. With
-  `send=Y` it also queues MSC's receipt line to the originator, for plain
-  ACP 127 traffic only (`not_sent` says why not: PNA1 traffic was acked on
-  the air). Returns `sent`, `out_id`, and `emcon` when EMCON holds it.
+  `send=Y` it marks it and queues MSC's receipt line to the originator, for
+  plain ACP 127 traffic only. Returns `marked`, `sent`, `out_id`, and `emcon`
+  when EMCON holds it. `marked` is true when the call marked it: on
+  `send=N`, and on `send=Y` when the receipt is queued.
+  With `send=Y` on a message that takes no receipt, the call changes
+  nothing: it answers `"ok":true,"marked":false,"sent":false`, with
+  `not_sent` saying why ("only ACP 127 traffic takes a QSL receipt", or PNA1
+  traffic "was acknowledged on the air when it came in"). The message is not
+  marked QSL, and a mark set before stays. `send=N` marks it.
   The receipt waits written for the operator's y like any send. When its y
   is answered n (`key_cancel`), expires unanswered, or its connection
   closes, the receipt is `cancelled` and never keyed, and the QSL mark this
