@@ -2,7 +2,7 @@
 
 A member who has only this box can't edit a settings file. Everything a box
 needs from level zero goes in through a form: the call, the station book, the
-frequency card, net schedules, startup bundles, keymasters, key tapes,
+channel plan's labels, net schedules, startup bundles, keymasters, key tapes,
 handouts and backups. Every form is drawn from a plain-text template, so a
 region can change a form, or add one of its own, on the box and send it out
 signed in a startup bundle. No rebuild, no restart.
@@ -34,7 +34,7 @@ What it changed:
 - **A form runs a call:** an RC form fills a table row. Here a form runs one
   core call from a fixed list, so a form can do nothing a member couldn't do
   by hand.
-- **Secret fields:** a frequency or passphrase is never shown again, never
+- **Secret fields:** a passphrase is never shown again, never
   logged, and wiped from memory after the call.
 - **Plain-English checks:** a slip names the field and what it wants. Nothing
   changes until every field passes.
@@ -55,7 +55,7 @@ What it changed:
 | CARD_LOAD | Take a card from the air or a stick | card_import |
 | CARD_CHECK | Check a card by voice | card_check |
 | BOOK | Station book entry | book_put |
-| CHANNEL | Channel and frequency by hand | channel_put |
+| CHANNEL | A channel's label entry by hand (no frequency or mode: the station controller's) | channel_put |
 | SCHEDULE | Net schedule | sched_put |
 | BUNDLE_MAKE | Startup bundle to a stick | bundle_make |
 | BUNDLE_SEND | Startup bundle over the air | bundle_send |
@@ -77,19 +77,20 @@ The built-ins are `forms/*.form` in the source tree, built into the program.
 ## The template language
 
 ```
-; Channel and frequency, entered by hand.
+; One channel's label entry, entered by hand.
 FORM CHANNEL
-TITLE Channel and frequency
-SUMMARY Enters one channel of your frequency card by hand.
+TITLE Channel
+SUMMARY Enters or changes one channel's label entry by hand: its designator, label, service, use and tuner ports.
 LEVEL ZERO
 ORDER 40
 ACTION channel_put
 PREFILL channel name
 FIELD name Designator(X) required upper max=12 check=designator
-FIELD frequency Frequency(X) required secret check=frequency
-FIELD unit Unit(KHZ,MHZ,HZ) default=KHZ
+FIELD use What it is for(X) upper max=40
 FIELD ant_rx RX antenna, tuner port(1,2)
 FIELD ant_tx TX antenna, tuner port(1,2)
+FIELD service Service(@services)
+FIELD label HFLink label(X) upper max=16
 NEXT CHANNEL SCHEDULE
 BEGIN_HELP
 Designator:
@@ -131,7 +132,8 @@ Sources: `@channels`, `@cards`, `@cards_unchecked`, `@stations`, `@nets`,
 `@schedules`, `@book`, `@keymasters_undecided`, `@forms`, `@msg_cards`,
 `@msg_bundles`, `@msg_tapes`, `@parts_waiting` (sets still missing parts),
 `@parts_requests` (stations asking for parts; flagged ones say so),
-`@parts_queue` (the resend queue, as one choice with its summary). A tape or bundle in parts is
+`@parts_queue` (the resend queue, as one choice with its summary), `@services` (the services
+with a table, from `services_list`). A tape or bundle in parts is
 one choice, with how many of its parts are in.
 
 ### Flags
@@ -189,7 +191,7 @@ See [api.md](api.md#forms). From the CLI:
 appliance-cli form                          # list
 appliance-cli form show CHANNEL name=P1     # the form, filled from what's held
 appliance-cli form check CHANNEL name=P4    # what still needs a look
-appliance-cli form fill CHANNEL name=P4 frequency=3330 use=TIME
+appliance-cli form fill CHANNEL name=P4 use=TIME service=mars
 appliance-cli form template SCHEDULE        # the template text
 appliance-cli form edit SCHEDULE my.form    # change it
 appliance-cli form reset SCHEDULE           # back as built
