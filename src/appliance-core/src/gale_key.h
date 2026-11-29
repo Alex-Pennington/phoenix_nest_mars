@@ -209,10 +209,11 @@ public:
     // A token held against one y dialog. The token never leaves this object.
     struct Held {
         std::string id;     // the prepare_id the kiosk holds
-        std::string kind;   // "air" (one burst) or "standing" (a mode)
+        std::string kind;   // "air" (one burst), "standing" (a mode) or "step" (a station step)
         KeyItem item;       // air
         std::string wav, sha256;  // air: the WAV gale-key bound the token to, and its bytes' sha256
-        std::string mode, service;  // standing
+        std::string mode, service;  // standing; service also for a step
+        std::string step, phrase;   // step: which, and the typed answer its prepare asked for
         double at = 0, until = 0;
         unsigned long long conn = 0;  // the connection that opened it (KeyConnection)
         std::string token;
@@ -235,9 +236,30 @@ public:
     // Takes a held token out for its y. False with *error, and the token still
     // held, when it is sooner than 0.5 s after its prepare. False with *error
     // when there is no such prepare, or it has expired (then it is gone).
-    bool take(const std::string& prepare_id, Held& out, std::string* error);
-    // Drops a held token. False when there was none (unknown, spent or expired).
+    // step: true takes only a step's token (step_confirm), false only another
+    // kind's (key_confirm); the other kind is refused and stays held.
+    bool take(const std::string& prepare_id, Held& out, std::string* error, bool step = false);
+    // Drops a held token, never a step's (step_cancel drops those). False
+    // when there was none (unknown, spent or expired).
     bool cancel(const std::string& prepare_id);
+
+    // The station's steps (docs/api.md, "Steps"; Network management). The
+    // core holds the step's token as a y dialog's: bound to this thread's
+    // connection, at most kGaleKeyTokenS, counted from sent_at (this object's
+    // clock, read with now() before the prepare was sent) so it never
+    // outlives the controller's. h.kind, step, service, item.channel, phrase
+    // and token are the caller's; an older token of the same step is dropped.
+    // Returns the prepare_id ("SP-...") and *expires_s.
+    std::string hold_step(Held h, double sent_at, double life_s, int* expires_s);
+    double now();
+    enum class StepDrop { dropped, none, other_connection };
+    // Drops a step's token held by this connection. other_connection (and
+    // still held) when another connection holds it.
+    StepDrop cancel_step(const std::string& prepare_id);
+    // A token of a step that keys (bench, first_on_air) is held now.
+    bool keying_step_held();
+    // The step a held step token is for; "" when none is held under that id.
+    std::string held_step(const std::string& prepare_id);
     // Drops every token held for a connection (it closed). Returns how many.
     size_t drop_connection(unsigned long long conn);
     // An air token's burst is the very one it was prepared for: the same WAV,
@@ -345,7 +367,7 @@ private:
                             const std::string& extra) const;
     void take_radio(const GaleKeyReply& r);
     std::string wav_path(const std::string& burst) const;
-    std::string new_id();
+    std::string new_id(const char* prefix = "KP-");
     void drop_expired();  // caller holds mu_
     void note(const std::string& msg_id, const std::string& text);
     void worker();

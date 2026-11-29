@@ -1,6 +1,7 @@
 #include "api_server.h"
 #include "api_bbs.h"
 #include "api_key.h"
+#include "api_steps.h"
 #include "api_inbox.h"
 #include "bbs.h"
 #include "api_forms.h"
@@ -2836,6 +2837,8 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // The guide speaks of training while it is on.
         if (cmd.rfind("guide_", 0) == 0)
             if (auto r = handle_guide(core, cmd, req, true)) return mark_training(*r);
+        // The station's steps key the real station's radio: refused, nothing sent.
+        if (is_step_call(cmd)) return mark_training(error_reply(kStepsTraining));
         std::string why = training_refuses(cmd, req);
         if (!why.empty()) return mark_training(error_reply(why));
         // Ask 39: the amateur addresses are the whole box's, never the
@@ -2859,6 +2862,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (auto r = settings::handle(cmd, req, static_cast<int64_t>(std::time(nullptr)))) return *r;
     if (auto r = handle_bbs(core, cmd, req)) return *r;
     if (auto r = handle_key(core, cmd, req)) return *r;
+    if (auto r = handle_steps(core, cmd, req)) return *r;
     if (auto r = handle_inbox(core, cmd, req)) return *r;
     // The tuner (tuner.h): forwarded to greybeard-ale's ldg-tuner daemon. A
     // channel goes by its designator; its frequency is looked up here and
@@ -3463,7 +3467,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (auto r = handle_ops(core, cmd, req)) return *r;
 
     return error_reply(
-        "unknown cmd; use status, services_list, key_prepare, standing_prepare, key_confirm, key_cancel, standing_off, key_status, scanner_status, scanner_hold, scanner_release, scanner_record, scanner_plan, scanner_trim, receivers_status, rx_log, word_feed, identity_get, identity_set, settings_list, settings_set, settings_reset, keying_settings, station_health, captures_list, capture_audio, heard_stations, setup_status, tuner_status, tuner_channel, send, list, get, queue, log, emcon, cancel, hold, release, requeue, link_format, orderwire, rx_raw, overdue, send_file, get_file, send_acp127, send_acp126, send_chat, parse_acp127, "
+        "unknown cmd; use status, services_list, key_prepare, standing_prepare, key_confirm, key_cancel, standing_off, key_status, steps, step_prepare, step_confirm, step_cancel, scanner_status, scanner_hold, scanner_release, scanner_record, scanner_plan, scanner_trim, receivers_status, rx_log, word_feed, identity_get, identity_set, settings_list, settings_set, settings_reset, keying_settings, station_health, captures_list, capture_audio, heard_stations, setup_status, tuner_status, tuner_channel, send, list, get, queue, log, emcon, cancel, hold, release, requeue, link_format, orderwire, rx_raw, overdue, send_file, get_file, send_acp127, send_acp126, send_chat, parse_acp127, "
         "parse_traffic, compose_templates, compose_form, compose_check, compose_send, compose_advise, key_import, keys_list, key_zeroize, key_open, cipher_status, cipher_install, cipher_remove, station_card, station_backup, station_restore, card_import, cards_list, card_check, card_send, net_tape, tape_seal, or the book's calls (docs/api.md): book_*, net_*, sched_*, duty_*, log_add, station_log, report_monthly");
 }
 

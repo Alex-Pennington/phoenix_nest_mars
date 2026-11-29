@@ -61,8 +61,9 @@ its own page for any screen with `guide_page_put`, and it answers `?` there
 ahead of a built-in page for the same screen, until it is reset.
 
 The gale-web screens with built-in pages: GW-SCHEDULE (screens GW-SCHEDULE
-and SCHEDULE), GW-CHANNELS (GW-CHANNELS, CHANNELS), GW-BOOK (GW-BOOK, BOOK)
-and GW-STATION (GW-STATION, STATION).
+and SCHEDULE), GW-CHANNELS (GW-CHANNELS, CHANNELS), GW-BOOK (GW-BOOK, BOOK),
+GW-STATION (GW-STATION, STATION) and GW-STEPS (GW-STEPS, STEPS: the station's
+steps, docs/api.md "Steps").
 
 Two kinds of page aren't written: they are made from what they explain, so
 an edited template changes its page at once.
