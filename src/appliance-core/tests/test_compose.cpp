@@ -231,6 +231,16 @@ static void test_common_mistakes() {
         CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
         v["remarks"] = "MEET ON M900 AT 0100Z. TEMP 17.0C, ALTSTG 29.86.";
         CHECK(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()).ready);
+        // A later part of a sealed tape: its groups follow the part header,
+        // with no GR line, and a random one can read as FREQ and a number.
+        // They are left out; a clear line in the part is still checked.
+        const std::string groups = "IR8PP6HN LYTDG289 BI1UZ8LZ\nCOJ751A6 G9JDU0WK JNFREQY9\n";
+        v["remarks"] = "PART 4 OF 5 PNA TAPE QVY75P8D\n" + groups + "END PART 4 OF 5";
+        CHECK(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()).ready);
+        v["remarks"] = groups;  // the same groups with no header: checked as text
+        CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
+        v["remarks"] = "PART 4 OF 5 PNA TAPE QVY75P8D\n" + groups + "MEET ON 99 MHZ\nEND PART 4 OF 5";
+        CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
     }
     // Lower-case RI with a space for the slash; a bare RI.
     {

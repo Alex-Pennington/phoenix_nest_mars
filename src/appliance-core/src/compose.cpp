@@ -9,6 +9,7 @@
 #include "codress.h"
 #include "digest.h"
 #include "json.h"
+#include "parts.h"
 #include "run_program.h"
 
 #include <algorithm>
@@ -154,6 +155,12 @@ static std::string without_cipher_groups(const std::string& text) {
         if (l.size() > 3 && l.compare(0, 3, "GR ") == 0 &&
             std::all_of(l.begin() + 3, l.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }))
             in_groups = true;
+        // A later part of a sealed tape carries the block's groups with no GR
+        // line before them (that went in part 1): its header starts them.
+        // Random groups otherwise trip the check ("JNFREQY9" reads as FREQ
+        // and a number), and a NET_TAPE copy to a member failed at random.
+        parts::Head ph;
+        if (parts::head(l, ph)) in_groups = true;
         out += line + "\n";
     }
     return out;
