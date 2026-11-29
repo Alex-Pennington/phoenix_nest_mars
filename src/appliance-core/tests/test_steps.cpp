@@ -181,6 +181,35 @@ int main() {
         ctl->replies.erase("steps");
     }
 
+    // ---- Times are never frequencies: gale-key's ISO 8601 times, with
+    // milliseconds, without a fraction, with an offset, pass unchanged; a
+    // frequency in text is still replaced; "N Hz tone" still passes.
+    {
+        const std::string ms1 = "2026-11-29T16:52:07.123Z", ms2 = "2026-11-29T16:53:41.007Z",
+                          ms3 = "2026-11-29T16:55:00.5Z", plain = "2026-11-29T16:52:07Z",
+                          offset = "2026-11-29T11:52:07.123-05:00", minutes = "2026-11-29T16:52+00:00";
+        ctl->replies["steps"] =
+            R"({"ok":true,"ptt":"rts","dummy_load":{"ok":true,"why":"","written":")" + plain + R"(","age_s":1,"left_s":3599,"attested":"agent"},)"
+            R"("bench":{"ok":true,"why":"","at":")" + ms1 + R"(","age_s":1,"ptt":"rts","service":"amateur","channel":"PRAC-SEND","result":"keyed","keyed_s":5.4,"unkey":"sent"},)"
+            R"("ptt_line":{"ok":true,"why":"","written":")" + ms2 + R"(","ptt":"rts","attested":"agent"},)"
+            R"("first_on_air":{"ok":true,"why":"since )" + offset + R"(","written":")" + ms3 + R"(","attested":"agent"},)"
+            R"("t_minutes":")" + minutes + R"(","f1":"on 7.0715 MHz","f2":"on 7071.5 kHz","f3":"on 7071500 Hz",)"
+            R"("f4":"the 1000 Hz tone ran whole","f5":"bench key at )" + ms1 + R"( on 7.0715 MHz","next":null,"held":null})";
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
+        const pna::JsonValue& st = sub(v, "steps");
+        CHECK(okv(v) && str(sub(st, "bench"), "at") == ms1);
+        CHECK(str(sub(st, "ptt_line"), "written") == ms2);
+        CHECK(str(sub(st, "first_on_air"), "written") == ms3);
+        CHECK(str(sub(st, "dummy_load"), "written") == plain);
+        CHECK(str(sub(st, "first_on_air"), "why") == "since " + offset);
+        CHECK(str(st, "t_minutes") == minutes);
+        const std::string hidden = "(gale-key's text named a frequency; not shown)";
+        CHECK(str(st, "f1") == hidden && str(st, "f2") == hidden && str(st, "f3") == hidden);
+        CHECK(str(st, "f5") == hidden);  // a time beside a frequency hides nothing of the frequency
+        CHECK(str(st, "f4") == "the 1000 Hz tone ran whole");
+        ctl->replies.erase("steps");
+    }
+
     // ---- steps refused (a radio that keys itself, no gale-key): the
     // controller's reason in error, channels_reload's shape, nothing nested.
     {
