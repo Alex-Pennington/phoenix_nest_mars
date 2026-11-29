@@ -17,6 +17,7 @@
 //
 // The core reads only the columns it uses (identity, messages, the ID rule, the hourly key cap, the
 // waveforms, trim and park, the word log and the store); it checks the rest only for their shape.
+// messages.formats it neither reads nor checks: a table may carry it or not.
 #pragma once
 
 #include <map>
@@ -31,8 +32,9 @@ struct Service {
     std::string display_name;
     bool worked = false;
     bool transmit = false;
-    std::vector<std::string> formats;          // messages.formats: procedure ids
-    bool encryption = false;                   // messages.encryption
+    // messages.formats is not read: a format's eligibility is the format's
+    // own need for encipherment against this cipher lock (compose.h).
+    bool encryption = false;                   // messages.encryption: the cipher lock
     std::vector<std::string> automatic_modes;  // messages.automatic_modes
     bool station_id = false;                   // keying.station_id is set: an ID goes out
     std::string identity_file;                 // keying.identity_file, "" for null
@@ -51,7 +53,6 @@ struct Service {
     std::string store;                         // data.store (a folder; its LQA database is lqa/lqa.sqlite)
     std::string captures;                      // data.captures (a folder: the scanner's captures of its channels)
     std::string fallback;                      // data.fallback (a folder: captures/ in it while the store fails)
-    bool offers(const std::string& format) const;
     bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
     bool acks_traffic() const { return acks != "none"; }
 };

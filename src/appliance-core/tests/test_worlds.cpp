@@ -8,6 +8,7 @@
 #include "../src/acp127.h"
 #include "../src/api_server.h"
 #include "../src/bbs.h"
+#include "../src/compose.h"
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/frame.h"
@@ -278,7 +279,26 @@ static void tables() {
     // The fixtures load; valid means "has a table".
     auto s = test_services();
     CHECK(s->valid("mars") && s->valid("amateur") && !s->valid("both") && !s->valid("narnia") && !s->valid(""));
-    CHECK(s->find("amateur")->offers("PLAIN") && !s->find("mars")->offers("PLAIN"));
+    // Format eligibility is each format's own need for encipherment against
+    // the service's cipher lock, never the table's messages.formats (docs/api.md,
+    // Services, "Format eligibility"). The amateur fixture still carries
+    // "formats": ["PLAIN"]; it loads, and the list gates nothing.
+    CHECK(!s->find("amateur")->encryption && s->find("mars")->encryption);
+    {
+        int enciphered = 0;
+        for (auto& p : compose::procedures()) {
+            enciphered += p.enciphered;
+            CHECK(compose::format_refusal(p.id, "mars", true).empty());  // a service with cipher takes every format
+            if (!p.enciphered) CHECK(compose::format_refusal(p.id, "amateur", false).empty());
+        }
+        CHECK(enciphered == 1 && compose::needs_encipherment("ACP127_CODRESS"));
+        CHECK(compose::format_refusal("ACP127_CODRESS", "amateur", false) ==
+              "ACP127_CODRESS is enciphered by definition; the amateur service is locked to plaintext");
+        for (const char* f : {"ACP127_PLAINDRESS", "ACP126_PLAINDRESS", "ACP126_SIMPLE", "ACP201_CHAT", "PLAIN", "16L_P2P_FULL"})
+            CHECK(compose::format_refusal(f, "amateur", false).empty());
+        // EFTO is a classification marking parse() refuses, not a format here.
+        CHECK(!compose::find_procedure("EFTO") && !compose::needs_encipherment("EFTO"));
+    }
     CHECK(s->find("amateur")->station_id && !s->find("mars")->station_id);
     CHECK(no_table("narnia") == "no table for service `narnia`");
 
@@ -303,6 +323,20 @@ static void tables() {
     std::vector<std::string> why;
     auto x = Services::from_texts({{"drill", with("\"service\": \"amateur\"", "\"service\": \"drill\"")}}, &why);
     CHECK(x->valid("drill") && why.empty());
+    // messages.formats is ignored: a table loads with it, of any value, or without it.
+    {
+        auto swap = [](std::string t, const std::string& from, const std::string& to) {
+            t.replace(t.find(from), from.size(), to);
+            return t;
+        };
+        const std::string named = "\"service\": \"amateur\"", listed = "\"formats\": [\"PLAIN\"],";
+        CHECK(has(third, listed));
+        x = Services::from_texts({{"noformats", swap(swap(third, named, "\"service\": \"noformats\""), listed, "")},
+                                  {"oddformats", swap(swap(third, named, "\"service\": \"oddformats\""), listed,
+                                                      "\"formats\": 7,")}},
+                                 &why);
+        CHECK(x->valid("noformats") && x->valid("oddformats") && why.empty());
+    }
 
     // Refused whole, with the reason and never a value: the name not the stem,
     // a bad name, another version, a missing column, an unknown key, a wrong type.
@@ -454,7 +488,21 @@ int main() {
             for (auto& s : list->arr)
                 if (str(s, "service") == "amateur") am = &s;
         CHECK(am && str(*am, "display_name") == "Amateur" && am->get("worked") && am->get("worked")->b);
-        CHECK(am && am->get("formats") && am->get("formats")->arr.size() == 1 && am->get("formats")->arr[0].s == "PLAIN");
+        // formats: the formats it may send, as worked out, not the table's ["PLAIN"].
+        auto lists = [](const JsonValue* row, const std::string& f) {
+            const JsonValue* fs = row ? row->get("formats") : nullptr;
+            if (fs && fs->is_array())
+                for (auto& x : fs->arr)
+                    if (x.s == f) return true;
+            return false;
+        };
+        CHECK(lists(am, "PLAIN") && lists(am, "ACP127_PLAINDRESS") && lists(am, "ACP201_CHAT") &&
+              lists(am, "16L_P2P_FULL") && !lists(am, "ACP127_CODRESS"));
+        const JsonValue* ms = nullptr;
+        if (list && list->is_array())
+            for (auto& s : list->arr)
+                if (str(s, "service") == "mars") ms = &s;
+        CHECK(lists(ms, "ACP127_CODRESS") && lists(ms, "ACP127_PLAINDRESS") && lists(ms, "PLAIN"));
         // No call in the amateur identity file: listen only.
         CHECK(am && am->get("listen_only") && am->get("listen_only")->b && am->get("station_id")->b);
         CHECK(!has(ApiServer::handle(a, R"({"cmd":"services_list"})"), "1800000"));
@@ -541,31 +589,72 @@ int main() {
                         {"service", service}});
     };
     CHECK(crossed(compose16("TEST-HAM1", "mars"), "mars", "amateur"));
-    // A service offers only the formats its table lists: no 16L in amateur.
-    CHECK(has(str(compose16("TEST-HAM1", ""), "error"), "not a format of the amateur service"));
     CHECK(out_count(a) == 0);
 
-    // ---- a send's format and cipher against its service's table ------------
+    // ---- a send's format against its service's cipher lock -----------------
+    // Message format is not a service check (docs/api.md, Services, "Format
+    // eligibility"). Every plain format goes in amateur, whose table still
+    // lists only PLAIN; a format enciphered by definition does not. Held under
+    // EMCON, then cancelled, so nothing here goes on the air.
     {
-        auto formats_refused = [&](const JsonValue& v, const std::string& fmt) {
-            return !ok(v) && has(str(v, "error"), fmt + " is not a format of the amateur service");
+        CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "Y"}})));
+        std::vector<std::string> took;
+        auto taken = [&](const JsonValue& v) {
+            if (!ok(v)) std::cerr << "refused: " << str(v, "error") << "\n";
+            if (ok(v)) took.push_back(str(v, "id"));
+            return ok(v);
         };
-        CHECK(formats_refused(call(a, {{"cmd", "send_acp127"}, {"to_station", "TEST-HAM1"}, {"prec", "R"}, {"channel", "QXA"},
-                                       {"routing", "TEST-HAM1"}, {"originator_ri", "STA-A"}, {"from", "STA-A/TEST ONE"},
-                                       {"to", "TEST-HAM1/TEST HAM"}, {"text", "TEST"}}),
-                              "ACP127_PLAINDRESS"));
-        CHECK(formats_refused(call(a, {{"cmd", "send_acp126"}, {"to_station", "TEST-HAM1"}, {"prec", "R"}, {"calls", "TEST-HAM1"},
-                                       {"station", "STA-A"}, {"text", "TEST"}}),
-                              "ACP126_SIMPLE"));
-        CHECK(formats_refused(call(a, {{"cmd", "send_chat"}, {"to_station", "TEST-HAM1"}, {"call", "TEST-HAM1"},
-                                       {"station", "STA-A"}, {"text", "QRU"}}),
-                              "ACP201_CHAT"));
-        // A raw send is checked by the format its text reads as.
-        CHECK(formats_refused(call(a, {{"cmd", "send"}, {"to", "TEST-HAM1"}, {"body", acp127_to("TEST-HAM1", "RAW ACP 127")}}),
-                              "ACP127_PLAINDRESS"));
+        auto queued_in = [&](const std::string& service) {
+            auto m = took.empty() ? std::nullopt : a.get(took.back());
+            return m && m->world == service && m->direction == "out";
+        };
+        CHECK(taken(compose16("TEST-HAM1", "")) && queued_in("amateur"));  // 16L in amateur
+        CHECK(taken(call(a, {{"cmd", "send_acp127"}, {"to_station", "TEST-HAM1"}, {"prec", "R"}, {"channel", "QXA"},
+                             {"routing", "TEST-HAM1"}, {"originator_ri", "STA-A"}, {"from", "STA-A/TEST ONE"},
+                             {"to", "TEST-HAM1/TEST HAM"}, {"text", "TEST"}})) &&
+              queued_in("amateur"));  // ACP 127 plaindress
+        CHECK(taken(call(a, {{"cmd", "send_acp126"}, {"to_station", "TEST-HAM1"}, {"prec", "R"}, {"calls", "TEST-HAM1"},
+                             {"station", "STA-A"}, {"text", "TEST"}})) &&
+              queued_in("amateur"));
+        CHECK(taken(call(a, {{"cmd", "send_chat"}, {"to_station", "TEST-HAM1"}, {"call", "TEST-HAM1"},
+                             {"station", "STA-A"}, {"text", "QRU"}})) &&
+              queued_in("amateur"));
+        // A raw send is checked by the format its text reads as: plaindress goes.
+        CHECK(taken(call(a, {{"cmd", "send"}, {"to", "TEST-HAM1"}, {"body", acp127_to("TEST-HAM1", "RAW ACP 127")}})) &&
+              queued_in("amateur"));
+        // A format enciphered by definition is refused in a service locked to plaintext.
+        SendOpts cod = SendOpts::in("amateur", "", "ACP127_CODRESS");
+        cod.enciphered = false;  // the format alone, not the message's cipher flag
+        CHECK(a.submit("TEST-HAM1", 'R', "VZCZC CODRESS", &e, cod).empty() &&
+              has(e, "refused: ACP127_CODRESS is enciphered by definition; the amateur service is locked to plaintext"));
         // Enciphered traffic only in a service whose table allows it.
         CHECK(a.submit_codress("TEST-HAM1", 'R', "VZCZC CODRESS", "CLEAR", "QXR01", &e).empty() &&
               has(e, "the amateur service carries no enciphered traffic"));
+        // A service with cipher takes them both.
+        SendOpts mcod = SendOpts::in("mars", "", "ACP127_CODRESS");
+        mcod.enciphered = false;
+        std::string id = a.submit("STA-B", 'R', "VZCZC CODRESS", &e, mcod);
+        CHECK(!id.empty());
+        if (!id.empty()) took.push_back(id);
+        id = a.submit_codress("STA-B", 'R', "VZCZC CODRESS", "CLEAR", "QXR01", &e, SendOpts::in("mars"));
+        CHECK(!id.empty());
+        if (!id.empty()) took.push_back(id);
+        // compose_templates: amateur may take ACP 127 plaindress, never codress; mars both.
+        JsonValue t = call(a, {{"cmd", "compose_templates"}});
+        auto in = [&](const std::string& proc, const std::string& service) {
+            if (const JsonValue* ps = t.get("procedures"); ps && ps->is_array())
+                for (auto& pr : ps->arr)
+                    if (str(pr, "id") == proc)
+                        if (const JsonValue* sv = pr.get("services"); sv && sv->is_array())
+                            for (auto& x : sv->arr)
+                                if (x.s == service) return true;
+            return false;
+        };
+        CHECK(in("ACP127_PLAINDRESS", "amateur") && in("16L_P2P_FULL", "amateur") && in("ACP201_CHAT", "amateur"));
+        CHECK(!in("ACP127_CODRESS", "amateur") && in("ACP127_CODRESS", "mars") && in("ACP127_PLAINDRESS", "mars"));
+        for (auto& x : took) CHECK(ok(call(a, {{"cmd", "cancel"}, {"id", x}})));
+        CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "N"}})));
+        CHECK(took.size() == 7 && out_count(a) == 7);
         // One send, one service: a collective, or targets, of two services is refused whole.
         JsonValue v = call(a, {{"cmd", "send"}, {"to", "MIXED"}, {"body", "TO BOTH"}});
         CHECK(!ok(v) && has(str(v, "error"), "two services"));
@@ -573,29 +662,31 @@ int main() {
                      {"routing", "STA-B"}, {"originator", "STA-A"}, {"from", "TEST STATION ONE"},
                      {"to", "RXAAAA/TEST STATION TWO"}, {"to_station", "MIXED"}, {"sign", "N"}, {"text", "TEST"}});
         CHECK(!ok(v) && has(str(v, "error"), "two services"));
-        CHECK(out_count(a) == 0);
+        CHECK(out_count(a) == 7);
     }
 
-    // ---- PLAIN: the operator's text alone, in a service that offers it ------
+    // ---- PLAIN: the operator's text alone, in any service ---------------------
     {
         JsonValue v = call(a, {{"cmd", "compose_send"}, {"template", "PLAIN"}, {"to_station", "TEST-HAM1"},
                                {"text", "QRV\nsee you on the net"}});
         CHECK(ok(v) && str(v, "procedure") == "PLAIN" && v.get("signed") && !v.get("signed")->b);
         auto m = a.get(str(v, "id"));
         CHECK(m && m->world == "amateur" && m->link == "plain" && m->body == "QRV\r\nsee you on the net");
-        CHECK(has(str(call(a, {{"cmd", "compose_send"}, {"template", "PLAIN"}, {"to_station", "STA-B"}, {"text", "QRV"}}),
-                      "error"),
-                  "not a format of the mars service"));
-        // compose_templates names each format's services.
+        // The mars table lists no PLAIN, and PLAIN goes in it all the same (held, then cancelled).
+        JsonValue mv = call(a, {{"cmd", "compose_send"}, {"template", "PLAIN"}, {"to_station", "STA-B"}, {"text", "QRV"},
+                                {"hold", "Y"}});
+        CHECK(ok(mv) && a.get(str(mv, "id")) && a.get(str(mv, "id"))->world == "mars");
+        CHECK(ok(call(a, {{"cmd", "cancel"}, {"id", str(mv, "id")}})));
+        // compose_templates names each format's services: both, for a plain format.
         JsonValue t = call(a, {{"cmd", "compose_templates"}});
-        bool plain_amateur = false, l16_mars = false;
+        bool plain_both = false, l16_both = false;
         for (auto& pr : t.get("procedures")->arr) {
             const JsonValue* sv = pr.get("services");
-            if (str(pr, "id") == "PLAIN")
-                plain_amateur = sv && sv->arr.size() == 1 && sv->arr[0].s == "amateur";
-            if (str(pr, "id") == "16L_P2P_FULL") l16_mars = sv && sv->arr.size() == 1 && sv->arr[0].s == "mars";
+            const bool both = sv && sv->arr.size() == 2 && sv->arr[0].s == "amateur" && sv->arr[1].s == "mars";
+            if (str(pr, "id") == "PLAIN") plain_both = both;
+            if (str(pr, "id") == "16L_P2P_FULL") l16_both = both;
         }
-        CHECK(plain_amateur && l16_mars);
+        CHECK(plain_both && l16_both);
         // It goes as the text alone, with no PNA1 frame (the link format plain).
         CHECK(wait_for([&] { auto x = a.get(str(v, "id")); return x && x->state == "sent"; }, 15000));
         CHECK(logged(a, "sent as plain text"));
@@ -699,6 +790,39 @@ int main() {
         if (!ok(q)) std::cerr << "qsl: " << str(q, "error") << "\n";
         CHECK(ok(q));
     }
+    // qsl on an amateur station's ACP 127 message: the ACP 201 receipt goes in
+    // amateur, whose table lists only PLAIN (the format is not a service check).
+    CHECK(h.set_link_format("STA-A", "plain", &e));
+    {
+        JsonValue hs = call(h, {{"cmd", "send_acp127"}, {"to_station", "STA-A"}, {"prec", "R"}, {"channel", "QXA"},
+                                {"routing", "STA-A"}, {"originator_ri", "TEST-HAM1"}, {"from", "TEST-HAM1/TEST HAM"},
+                                {"to", "STA-A/TEST STATION ONE"}, {"text", "HAM FOR A RECEIPT"}, {"service", "amateur"}});
+        if (!ok(hs)) std::cerr << "send_acp127 from TEST-HAM1: " << str(hs, "error") << "\n";
+        CHECK(ok(hs));
+    }
+    std::string ham_id;
+    CHECK(wait_for([&] {
+        for (auto& m : a.list(300))
+            if (m.direction == "in" && m.id.rfind("PLAIN-", 0) == 0 && has(m.body, "HAM FOR A RECEIPT") &&
+                has(m.body, "NNNN") && m.state == "received")
+                ham_id = m.id;
+        return !ham_id.empty();
+    }, 15000));
+    set_world(dir / "a.db", ham_id, "amateur");
+    {
+        JsonValue q = call(a, {{"cmd", "qsl"}, {"id", ham_id}, {"send", "Y"}});
+        if (!ok(q)) std::cerr << "qsl amateur: " << str(q, "error") << "\n";
+        CHECK(ok(q) && q.get("sent") && q.get("sent")->b && !str(q, "out_id").empty());
+        auto rc = a.get(str(q, "out_id"));
+        CHECK(rc && rc->world == "amateur" && rc->dst == "TEST-HAM1" && has(rc->body, "QSL"));
+        CHECK(qsl_at(dir / "a.db", ham_id) > 0);
+        // A reply is drafted in the message's own format, not turned into PLAIN.
+        JsonValue rd = call(a, {{"cmd", "reply_draft"}, {"id", ham_id}});
+        CHECK(ok(rd) && str(rd, "service") == "amateur" && str(rd, "template") == "GENADMIN" &&
+              str(rd, "procedure") != "PLAIN");
+        if (rc) CHECK(ok(call(a, {{"cmd", "cancel"}, {"id", rc->id}})));
+    }
+    CHECK(h.set_link_format("STA-A", "pna1", &e));
 
     CHECK(b.set_link_format("STA-A", "pna1", &e));
 

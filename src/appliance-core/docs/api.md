@@ -406,7 +406,7 @@ greybeard-ale's `tools/services.py` refuses it.
    "keys":true,"listen_only":false,"listen_only_without_call":true,
    "identity":true,"identity_found":true,"addresses":["CALL"],"own_error":null,
    "station_id":true,"id":{"interval_s":600,"margin_s":30,"form":"cw","wpm":20},
-   "formats":["PLAIN"],"encryption":false,"acks":"none","automatic_modes":[],
+   "formats":["16L_P2P_FULL","...","PLAIN"],"encryption":false,"acks":"none","automatic_modes":[],
    "waveforms":["110a"],"trim":"auto_only","park_channel":"LABEL",
    "reference_old_s":259200,"names_private":true}
   ```
@@ -425,7 +425,10 @@ greybeard-ale's `tools/services.py` refuses it.
     `own_error`: why the file could not be read, or null.
   - `station_id`: an ID goes out. `id` is the ID rule, `{interval_s, margin_s, form, wpm}`,
     or null when the service sends none.
-  - `formats`, `encryption`, `acks`, `automatic_modes` and `waveforms`: the table's columns.
+  - `encryption`, `acks`, `automatic_modes` and `waveforms`: the table's columns.
+  - `formats`: the formats the service may send, as the core works them out from each format's
+    need for encipherment and the table's `encryption` (Format eligibility, below), in the order
+    `compose_templates` lists them. It is never the table's `messages.formats`.
   - `trim`: the trim rule the scanner offers for this service (`auto_only`), or null for none.
   - `park_channel`: the label of the channel the radio rests on for the service, or null.
     A label, never a frequency.
@@ -501,13 +504,31 @@ greybeard-ale's `tools/services.py` refuses it.
   from its destination's, its route's or its channel's. The refusal names both services, and the
   item is never rerouted or queued: `refused: crossing: an amateur message on a MARS channel
   (<LABEL>)`. Each send path has a test that refuses a crossing.
-- **One send is one service.** Format and encryption are checked against that service's table
-  on every send path, as it is queued. Traffic whose service has no table waits queued, with the
+- **One send is one service.** Format and encryption are checked against that service's cipher
+  lock, its table's `messages.encryption`, on every send path, as it is queued. Traffic whose service has no table waits queued, with the
   reason, and goes once the table is there; it is never failed for it.
 - **A plain format.** The `PLAIN` procedure is the operator's text alone: no ACP 127 envelope, no
   MSC digest, no signature and no cipher. It is sent with link format `plain`. `compose_templates`
-  lists each procedure and template with the `services` it may go in. A service offers only the
-  formats its table lists in `formats`.
+  lists each procedure and template with the `services` it may go in, by Format eligibility,
+  below.
+- **Format eligibility comes from each format, not from the table.** A service locks mode and
+  cipher. Message format is not a service check, and routing stays the only guard between
+  services. Each format the core knows carries one property in code: whether it is enciphered
+  by definition (the procedure table in `compose.cpp`). A format enciphered by definition is
+  refused in a service whose `messages.encryption` is false, naming the format and the reason:
+  `refused: ACP127_CODRESS is enciphered by definition; the S service is locked to plaintext`.
+  Every other format may go in every service. ACP127_CODRESS is the one format enciphered by
+  definition: its whole address is "contained only within the encrypted text" [1, para. 146.a].
+  Plaindress shows its addresses outside the text [1, para. 144.a], and the core builds it
+  unclassified only (ZNR UUUUU) [1, para. 222.a]. The ACP 126 forms are plaindress and
+  abbreviated plaindress [2, paras. 106-107]. An ACP 201 chat line, the QSL receipt among them,
+  is in plaindress or abbreviated plaindress format [3, para. 313]. The 16L forms come from
+  the MARS traffic samples, and no publication on file defines them. EFTO is a security
+  marking, not a format [4]: the core accepts UNCLAS traffic only. An enciphered message in a service locked to plaintext is still refused, whatever
+  its format: `refused: the S service carries no enciphered traffic`. No format needs a mode
+  that a table may lack, so the mode lock plays no part.
+- **A table's `messages.formats` is ignored.** A table that carries it loads as before, and a
+  table without it loads too. The core never reads its value and gates nothing on it.
 - **No station-wide transmit world.** A send carries its own service. The settings row
   `tx-world` and the keying file's `tx_world` retire.
 - **The controller, not gale-key.** The core hands each message to greybeard-ale's station
@@ -567,6 +588,11 @@ greybeard-ale's `tools/services.py` refuses it.
 
 `procedure` and `prec` are what MARS stations use for that template in the
 traffic samples; `procedures` lists every procedure the template may go in.
+`services` on a procedure names the services it may go in, and on a template the
+services any of its procedures may go in: every service, except that a procedure
+enciphered by definition (ACP127_CODRESS) leaves out each service whose table's
+`messages.encryption` is false (Services, "Format eligibility"). No service's
+`messages.formats` list enters it.
 Ids are the ones the samples' SOURCES.csv uses, and `parse_traffic` names
 received messages the same way.
 
@@ -3063,3 +3089,13 @@ controller ends a held step with its claim, at most 120 s after the prepare.
 
 In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
 "training: the station's steps are not taken in practice", and nothing is sent.
+
+## References
+
+[1] CCEB, *Tape Relay Procedures*, ACP 127(G).
+
+[2] CCEB, *Common Instructions Teletype (Teleprinter) Procedures*, ACP 126(C).
+
+[3] CCEB, *Communication Instructions Internet Protocol (IP) Services*, ACP 201(A).
+
+[4] USMCEB, *ACP 127 US SUP-1(K) Correction 1-1*, addition to para. 203.A.

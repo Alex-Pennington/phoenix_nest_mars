@@ -20,7 +20,9 @@ namespace {
 // The column kinds of docs/services.md, "The columns".
 // There is no sideband column: all digital traffic is USB, and a table that
 // still carries radio.default_sideband is refused as an unknown key.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId };
+// Ignored: a column the core no longer reads. A table may carry it, of any
+// value, or leave it out; either way it loads.
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored };
 
 struct Col {
     const char* key;
@@ -45,7 +47,10 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"keys_per_hour", K::Num}}},
         {"priority", {{"radio", K::Num}, {"operator", K::Num}, {"automatic", K::Num}}},
         {"messages",
-         {{"formats", K::StrList},
+         // messages.formats is ignored: a format's eligibility comes from the
+         // format itself against messages.encryption (compose.h,
+         // format_refusal; docs/api.md, Services, "Format eligibility").
+         {{"formats", K::Ignored},
           {"encryption", K::Bool},
           {"key_source", K::StrOrNull},
           {"acks", K::Str},
@@ -111,6 +116,7 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::StrList: ok = is_str_list(v); break;
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
+    case K::Ignored: return true;
     case K::StationId:
         if (v.type == JsonValue::Type::Null) return true;
         if (!v.is_object()) break;
@@ -126,6 +132,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
+        if (!v && c.kind == K::Ignored) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -151,10 +158,6 @@ std::string str_or_empty(const JsonValue* v) {
 }
 
 }  // namespace
-
-bool Service::offers(const std::string& format) const {
-    return std::find(formats.begin(), formats.end(), format) != formats.end();
-}
 
 bool Service::allows(const std::string& mode) const {
     return std::find(automatic_modes.begin(), automatic_modes.end(), mode) != automatic_modes.end();
@@ -212,7 +215,6 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.display_name = v.get("display_name")->s;
     s.worked = v.get("worked")->b;
     s.transmit = v.get("transmit")->b;
-    s.formats = strs(*msgs.get("formats"));
     s.encryption = msgs.get("encryption")->b;
     s.automatic_modes = strs(*msgs.get("automatic_modes"));
     s.station_id = keying.get("station_id")->type != JsonValue::Type::Null;
