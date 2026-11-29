@@ -2625,6 +2625,7 @@ void write_training(JsonWriter& w, Core& core, const std::shared_ptr<Training>& 
     w.begin_object("real")
         .field("received", s.counts.received)
         .field("queued", s.counts.queued)
+        .field("written", s.counts.written)
         .field("unacked", s.counts.unacked)
         .field("emcon", s.emcon)
         .end_object();
@@ -2840,6 +2841,11 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // Ask 39: the amateur addresses are the whole box's, never the
         // practice station's: checked, never written.
         if (cmd == "identity_set") return mark_training(sv::identity_check(core, req));
+        // The scanner is the real station's, and training has none of its
+        // own: its status is read from the real station (read only; the
+        // scanner's orders stay refused by the practice station).
+        if (cmd == "scanner_status")
+            if (auto r = sv::handle(core, cmd, req)) return mark_training(*r);
         return mark_training(handle_call(t->core(), line));
     }
 

@@ -168,11 +168,16 @@ Every guide reply has `training`.
 
 - `training {on:Y|N, reload:Y}` and `training_status`: `on`, `since`,
   `samples` (sample messages played in), `practice_station` (TRAIN-NCS) and
-  `real` (`received`, `queued`, `unacked`, `emcon` of the real station).
+  `real` (`received`, `queued`, `written`, `unacked`, `emcon` of the real
+  station; `written` is its messages in the outbox not keyed yet).
   These two are always answered by the real station.
 
 While training is on, every other call is answered by the practice station
-and its reply has `"training":true`. See docs/guide.md, Training mode.
+and its reply has `"training":true`. See docs/guide.md, Training mode. One
+exception: `scanner_status` is read from the real station's scanner, because
+the practice station has none (it answers with `"training":true` too). The
+scanner's orders (`scanner_hold` and the rest) still go to the practice
+station.
 
 ## status
 

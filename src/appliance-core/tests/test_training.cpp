@@ -11,6 +11,7 @@
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/keys.h"
+#include "../src/link_monitor.h"
 #include "../src/loopback_modem.h"
 #include "../src/ops.h"
 #include "../src/station.h"
@@ -18,8 +19,14 @@
 #include "check.h"
 #include "services_fixture.h"
 
+#include <poll.h>
+#include <sqlite3.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -58,7 +65,7 @@ struct Station {
     std::atomic<size_t> heard{0};
 };
 
-static void make_station(const fs::path& dir, Station& s) {
+static void make_station(const fs::path& dir, Station& s, const std::string& scanner_socket = "") {
     std::string base = (dir / "STA-T").string();
     auto radio = std::make_unique<LoopbackModem>(0);
     s.far_owner = std::make_unique<LoopbackModem>(0);
@@ -78,6 +85,7 @@ static void make_station(const fs::path& dir, Station& s) {
     CHECK(station::make_identity("STA-T", static_cast<int64_t>(std::time(nullptr)), *id, &err) &&
           station::save_identity(base + ".id", *id, &err));
     s.core->set_identity(id, base + ".id");
+    if (!scanner_socket.empty()) s.core->set_link_monitor(std::make_shared<LinkMonitor>(scanner_socket, 200));
     s.core->start();
 }
 
@@ -249,6 +257,78 @@ static void resend_in_training(Station& s) {
     CHECK(real_rows() == real_before);
 }
 
+// A scanner's control socket that answers every request with its status.
+struct FakeScanner {
+    int fd = -1;
+    std::atomic<bool> run{true};
+    std::thread t;
+    explicit FakeScanner(const fs::path& p) {
+        fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        std::strncpy(a.sun_path, p.c_str(), sizeof a.sun_path - 1);
+        ::unlink(p.c_str());
+        CHECK(p.string().size() < sizeof a.sun_path);
+        CHECK(::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(fd, 4) == 0);
+        t = std::thread([this] {
+            while (run) {
+                pollfd q{fd, POLLIN, 0};
+                if (::poll(&q, 1, 50) <= 0) continue;
+                int c = ::accept(fd, nullptr, nullptr);
+                if (c < 0) continue;
+                char buf[256];
+                (void)::recv(c, buf, sizeof buf, 0);
+                const std::string out = "{\"ok\":true,\"state\":\"scan\",\"plan\":\"day\",\"engine\":true}\n";
+                (void)::send(c, out.data(), out.size(), MSG_NOSIGNAL);
+                ::close(c);
+            }
+        });
+    }
+    ~FakeScanner() {
+        run = false;
+        t.join();
+        ::close(fd);
+    }
+};
+
+// training_status counts the real station's written messages, and in training
+// scanner_status shows the real station's scanner (the practice one has none).
+static void real_written_and_scanner(const fs::path& dir) {
+    FakeScanner scanner(dir / "scan.sock");
+    Station s;
+    make_station(dir, s, (dir / "scan.sock").string());
+    CHECK(s.core->link_monitor() != nullptr);
+    s.core->link_monitor()->poll_once();
+    Core& core = *s.core;
+    // A written message on the real station (not keyed yet), as the controller's link leaves it.
+    {
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open((dir / "STA-T.db").string().c_str(), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 2000);
+        const std::string now = std::to_string(static_cast<long long>(std::time(nullptr)));
+        CHECK(sqlite3_exec(db, ("INSERT INTO messages(id, direction, src, dst, prec, body, state, created_at, updated_at,"
+                                " world) VALUES('STA-T-W1','out','STA-T','STA-B','R','WRITTEN','written'," + now + "," +
+                                now + ",'mars')").c_str(),
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    CHECK(ok(call(core, {{"cmd", "training"}, {"on", "Y"}})));
+    JsonValue ts = call(core, {{"cmd", "training_status"}});
+    const JsonValue* real = ts.get("real");
+    const JsonValue* w = real ? real->get("written") : nullptr;
+    CHECK(w && w->type == JsonValue::Type::Number && w->n == 1);
+    JsonValue sc = call(core, {{"cmd", "scanner_status"}});
+    const JsonValue* src = sc.get("source");
+    const JsonValue* tr = sc.get("training");
+    if (str(sc, "view") != "scanning") std::cout << "  scanner_status in training: " << str(sc, "view") << "\n";
+    CHECK(ok(sc) && src && src->type == JsonValue::Type::Bool && src->b);
+    CHECK(str(sc, "view") == "scanning");
+    CHECK(tr && tr->type == JsonValue::Type::Bool && tr->b);
+    CHECK(ok(call(core, {{"cmd", "training"}, {"on", "N"}})));
+    s.core->stop();
+    s.far->stop();
+}
+
 int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_training_" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -267,6 +347,10 @@ int main() {
         resend_in_training(s);
         s.core->stop();
         s.far->stop();
+    }
+    {
+        fs::create_directories(dir / "w");
+        real_written_and_scanner(dir / "w");
     }
     fs::remove_all(dir);
     return check::report("test_training");
