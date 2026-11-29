@@ -181,12 +181,19 @@ int main() {
         ctl->replies.erase("steps");
     }
 
-    // ---- A radio that keys itself (no gale-key): steps answers with the
-    // controller's why, not a failure.
+    // ---- steps refused (a radio that keys itself, no gale-key): the
+    // controller's reason in error, channels_reload's shape, nothing nested.
     {
         ctl->replies["steps"] = R"({"ok":false,"exit":2,"reason":"the radio is a radio head: it keys itself, and no gale-key keys it"})";
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
-        CHECK(okv(v) && !okv(sub(v, "steps")) && contains(str(sub(v, "steps"), "reason"), "no gale-key"));
+        CHECK(!okv(v) && err_of(v) == "the station controller: the radio is a radio head: it keys itself, and no gale-key keys it");
+        CHECK(!has(v, "steps"));
+        // steps silent: isn't answering, with its why.
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"steps"})"));
+        CHECK(!okv(v) && err_of(v).rfind("the station controller isn't answering: ", 0) == 0 &&
+              contains(err_of(v), "didn't answer") && !has(v, "steps"));
+        ctl->answer = true;
         ctl->replies.erase("steps");
     }
 
@@ -307,9 +314,19 @@ int main() {
         clock.add(1);
         ctl->replies["step"] = R"({"ok":false,"exit":4,"reason":"EMCON came on: the key was cut","keyed":true,"keyed_s":2.0,"unkey":"sent"})";
         v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
-        CHECK(!okv(v) && err_of(v) == "EMCON came on: the key was cut" && str(v, "reason") == err_of(v) &&
-              nm(v, "exit") == 4 && bl(v, "keyed") && str(v, "unkey") == "sent");
+        CHECK(!okv(v) && err_of(v) == "the station controller: EMCON came on: the key was cut" &&
+              str(v, "reason") == "EMCON came on: the key was cut" && nm(v, "exit") == 4 && bl(v, "keyed") &&
+              str(v, "unkey") == "sent" && !has(v, "controller"));
         ctl->replies.erase("step");
+        // step_confirm silent, for a step that keys: isn't answering, result unknown.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        clock.add(1);
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v).rfind("the station controller isn't answering: ", 0) == 0 &&
+              contains(err_of(v), "result is unknown"));
+        ctl->answer = true;
+        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"))));
     }
 
     // ---- The steps that key nothing: the marker; the act's own timeout.
@@ -325,6 +342,21 @@ int main() {
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
         CHECK(okv(v) && str(sub(v, "marker"), "name") == "DUMMY_LOAD_CONFIRMED");
         CHECK(ctl->last_timeout() == pna::kStepActMs);
+        // step_confirm refused by the controller, for a step that keys nothing.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":false,"exit":2,"reason":"the approver did not answer: nothing is written"})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v) == "the station controller: the approver did not answer: nothing is written" &&
+              nm(v, "exit") == 2 && !has(v, "marker"));
+        // ... and silent.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        clock.add(1);
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v).rfind("the station controller isn't answering: ", 0) == 0 &&
+              !contains(err_of(v), "result is unknown"));
+        ctl->answer = true;
         // A wrong answer of a step that keys nothing: spent, nothing sent at all.
         ctl->clear();
         pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"ptt_line"})")), "prepare_id");
@@ -367,9 +399,17 @@ int main() {
         pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
         ctl->replies["step_cancel"] = R"({"ok":false,"exit":2,"reason":"the step's key is under way: it is released when the key ends"})";
         v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"));
-        CHECK(!okv(v) && bl(v, "dropped") && str(v, "reason") == "the step's key is under way: it is released when the key ends");
+        CHECK(!okv(v) && bl(v, "dropped") && str(v, "reason") == "the step's key is under way: it is released when the key ends" &&
+              err_of(v) == "the station controller: the step's key is under way: it is released when the key ends");
         CHECK(gk->held_step(pid).empty());
         ctl->replies.erase("step_cancel");
+        // step_cancel silent: isn't answering; the core's token is dropped all the same.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(!okv(v) && bl(v, "dropped") && err_of(v).rfind("the station controller isn't answering: ", 0) == 0);
+        CHECK(gk->held_step(pid).empty());
+        ctl->answer = true;
         // A keying step held under another prepare_id: a stale cancel sends nothing.
         pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
         const int before = ctl->count("step_cancel");
@@ -383,7 +423,8 @@ int main() {
     {
         ctl->replies["step_prepare"] = R"({"ok":false,"exit":2,"reason":"a step is under way"})";
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
-        CHECK(!okv(v) && err_of(v) == "a step is under way" && str(v, "reason") == "a step is under way" && nm(v, "exit") == 2);
+        CHECK(!okv(v) && err_of(v) == "the station controller: a step is under way" &&
+              str(v, "reason") == "a step is under way" && nm(v, "exit") == 2 && !has(v, "prepare_id"));
         CHECK(ctl->count("step_cancel") == 0);  // its claim is not ours to release
         // A summary for another service or channel is not held, and the claim is released.
         ctl->replies["step_prepare"] = FakeController::prepare_reply("bench", "mars", "PRAC-TWO");
@@ -396,7 +437,8 @@ int main() {
         // An unanswered prepare of a step that keys: its claim is released.
         ctl->answer = false;
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
-        CHECK(!okv(v) && contains(err_of(v), "not prepared") && ctl->count("step_cancel") == 3);
+        CHECK(!okv(v) && err_of(v).rfind("the station controller isn't answering: ", 0) == 0 &&
+              contains(err_of(v), "not prepared") && ctl->count("step_cancel") == 3);
         pna::JsonValue st = parsed(api(*core, R"({"cmd":"steps"})"));
         CHECK(!okv(st) && contains(str(st, "why"), "isn't answering"));
         ctl->answer = true;
