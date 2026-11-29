@@ -246,7 +246,7 @@ static void stations(const fs::path& dir) {
     for (auto& f : r.get("fields")->arr)
         if (str(f, "key") == "key") key_field = str(f, "default") == today;
     CHECK(key_field);
-    r = call(a, {{"cmd", "compose_check"},
+    r = call(a, {{"cmd", "compose_check"}, {"service", "mars"},
                  {"template", "FREE_FORM"},
                  {"procedure", "ACP127_CODRESS"},
                  {"key", today},

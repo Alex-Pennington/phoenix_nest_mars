@@ -34,6 +34,16 @@ static compose::Context ctx() {
     return c;
 }
 
+// A station of a service whose table names its identity, as the MARS fixture
+// table does (tests/fixtures/services/mars.json, messages.originator_prefix and
+// messages.channel_designator).
+static compose::Context svc_ctx() {
+    compose::Context c = ctx();
+    c.originator_prefix = "MARS STATION";
+    c.channel_designator = "MMM";
+    return c;
+}
+
 static bool has(const compose::Result& r, const std::string& field, const std::string& level,
                 const std::string& words = "") {
     for (auto& i : r.issues)
@@ -299,7 +309,7 @@ static void test_common_mistakes() {
             v["routing"] = std::string(p) == "ACP127_PLAINDRESS" ? "UHAAAA" : "AAR4XY";
             v["calls"] = "AAR4XY";
             v["station"] = "AAR4XX";
-            auto r = compose::check(draft("RRI_PASTE_STRIPS", p, v), ctx());
+            auto r = compose::check(draft("RRI_PASTE_STRIPS", p, v), svc_ctx());
             CHECK(r.ready);
             if (!r.ready) dump(r);
             CHECK(r.message.find(strip + "\r\r\n") != std::string::npos);
@@ -310,7 +320,7 @@ static void test_common_mistakes() {
             for (auto& l : m.text) found = found || l == strip;
             CHECK(found);
             v["wrap"] = "Y";
-            r = compose::check(draft("RRI_PASTE_STRIPS", p, v), ctx());
+            r = compose::check(draft("RRI_PASTE_STRIPS", p, v), svc_ctx());
             const compose::Issue* i = issue(r, "wrap", "error");
             CHECK(!r.ready && i && i->example == "N" && has(r, "wrap", "error", "never broken"));
         }
@@ -337,11 +347,11 @@ static void test_common_mistakes() {
             v["station"] = "AAR4XX";
             v["subj"] = "TEST";
             v["remarks"] = longline;
-            auto r = compose::check(draft("GENADMIN_SIMPLE", p, v), ctx());
+            auto r = compose::check(draft("GENADMIN_SIMPLE", p, v), svc_ctx());
             CHECK(r.ready && r.message.find(longline) != std::string::npos && longest(r.message) > 69);
             if (!r.ready) dump(r);
             v["wrap"] = "Y";
-            r = compose::check(draft("GENADMIN_SIMPLE", p, v), ctx());
+            r = compose::check(draft("GENADMIN_SIMPLE", p, v), svc_ctx());
             CHECK(r.ready && r.message.find(longline) == std::string::npos && longest(r.message) <= 69);
             if (!r.ready) dump(r);
         }
@@ -349,7 +359,7 @@ static void test_common_mistakes() {
         auto r = compose::check(draft("MARSSTATUS", "ACP127_PLAINDRESS",
                                       {{"routing", "UHAAAA"}, {"to", "UHAAAA/REGION FOUR RJMOG"}, {"town", "SPRINGFIELD"},
                                        {"county", "GREENE"}, {"state", "MO"}, {"count", "12"}}),
-                                ctx());
+                                svc_ctx());
         CHECK(r.ready);
         if (!r.ready) dump(r);
     }
@@ -357,16 +367,16 @@ static void test_common_mistakes() {
     {
         std::map<std::string, std::string> v = {{"routing", "UHAAAA"}, {"to", "UHAAAA/REGION FOUR RJMOG"},
                                                 {"subj", "net schedule"}, {"remarks", "see you at 0100z"}};
-        auto r = compose::check(draft("GENADMIN_SIMPLE", "ACP127_PLAINDRESS", v), ctx());
+        auto r = compose::check(draft("GENADMIN_SIMPLE", "ACP127_PLAINDRESS", v), svc_ctx());
         CHECK(r.ready && has(r, "", "tip", "capitals"));
         CHECK(r.message.find("SUBJ/NET SCHEDULE//") != std::string::npos);
         v["remarks"] = "R&R AT #2";
-        r = compose::check(draft("GENADMIN_SIMPLE", "ACP127_PLAINDRESS", v), ctx());
+        r = compose::check(draft("GENADMIN_SIMPLE", "ACP127_PLAINDRESS", v), svc_ctx());
         const compose::Issue* i = issue(r, "remarks", "error");
         CHECK(i && i->example.find("AND") != std::string::npos && i->example.find("NR2") != std::string::npos);
         // 16L carries them.
         v["routing"] = "AAR4XY";
-        CHECK(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()).ready);
+        CHECK(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), svc_ctx()).ready);
     }
     // 16L RI from a call sign, and P2P from an RI.
     {
@@ -470,13 +480,13 @@ static void test_forms_and_serials() {
     auto r = compose::check(draft("GENADMIN_SIMPLE", "ACP127_PLAINDRESS",
                                   {{"routing", "UHAAAA"}, {"to", "UHAAAA/REGION FOUR RJMOG"}, {"subj", "T"},
                                    {"remarks", "T"}}),
-                            ctx(), s);
+                            svc_ctx(), s);
     CHECK(r.ready);
     CHECK(r.message.rfind("VZCZCMMM012", 0) == 0);
     CHECK(r.message.find("DE AAR4XX #0037 3251355") != std::string::npos);
     CHECK(r.message.find("MSGID/GENADMIN/MARS STATION AAR4XX/37//") != std::string::npos);
     CHECK(r.channel_counter == "acp127.channel.MMM" && r.serial_counter == "acp127.station.AAR4XX");
-    auto c = compose::check(draft("FREE_FORM", "ACP126_SIMPLE", {{"calls", "NET"}, {"text", "AAR4XX-NCS"}}), ctx(), s);
+    auto c = compose::check(draft("FREE_FORM", "ACP126_SIMPLE", {{"calls", "NET"}, {"text", "AAR4XX-NCS"}}), svc_ctx(), s);
     CHECK(c.ready && c.message.find("NET DE AAR4XX NR 037") != std::string::npos);
     CHECK(c.serial_counter == "acp126.nr.AAR4XX" && c.serial_wrap == 999);
 }
@@ -609,8 +619,58 @@ static void test_plain() {
     CHECK(!compose::check(d, ctx()).ready);
 }
 
+// The identity defaults come from the service's table, never a word in code
+// (docs/api.md, compose_form, "Where the identity defaults come from").
+static void test_identity_from_table() {
+    std::string err;
+    std::map<std::string, compose::Field> plain, named;
+    for (auto& x : compose::form("COMSPOT", "ACP127_PLAINDRESS", ctx(), &err)) plain[x.key] = x;
+    for (auto& x : compose::form("COMSPOT", "ACP127_PLAINDRESS", svc_ctx(), &err)) named[x.key] = x;
+    // No identity columns: the call alone, and the channel letters asked for.
+    CHECK(plain["from"].def == "AAR4XX" && plain["msgid_from"].def == "AAR4XX");
+    CHECK(plain["channel"].def.empty() && plain["channel"].required);
+    // The table's words, when it has them.
+    CHECK(named["from"].def == "MARS STATION AAR4XX" && named["msgid_from"].def == "MARS STATION AAR4XX");
+    CHECK(named["channel"].def == "MMM");
+    compose::Context other = ctx();
+    other.originator_prefix = "DRILL NET";
+    other.channel_designator = "DRL";
+    for (auto& x : compose::form("COMSPOT", "ACP126_PLAINDRESS", other, &err)) {
+        if (x.key == "from") CHECK(x.def == "DRILL NET AAR4XX");
+        if (x.key == "msgid_from") CHECK(x.def == "DRILL NET AAR4XX");
+        if (x.key == "channel") CHECK(x.def == "DRL");
+    }
+    // In every form, a station with no identity columns sees no service's words.
+    int seen = 0;
+    for (auto& t : compose::templates())
+        for (auto& p : t.procedures)
+            for (auto& x : compose::form(t.id, p, ctx(), &err)) {
+                ++seen;
+                for (const std::string* s : {&x.def, &x.hint, &x.example})
+                    if (s->find("MARS STATION") != std::string::npos || s->find("MMM") != std::string::npos) {
+                        std::cout << "  " << t.id << " in " << p << ": " << x.key << " carries " << *s << "\n";
+                        CHECK(false);
+                    }
+            }
+    CHECK(seen > 1000);
+    // ACP 127 with no channel letters: the field says so, with letters to use.
+    auto r = compose::check(draft("COMSPOT", "ACP127_PLAINDRESS",
+                                  {{"routing", "UHAAAA"}, {"to", "UHAAAA/TEST NET"}, {"area", "AREA 1"}, {"remarks", "T"}}),
+                            ctx());
+    const compose::Issue* i = issue(r, "channel", "error");
+    CHECK(!r.ready && i && i->example == "ABC");
+    // 16L and ACP 126 go with none: a bare VZCZC.
+    auto b = compose::check(draft("COMSPOT", "16L_P2P_FULL",
+                                  {{"routing", "AAR4XY"}, {"to", "UHAAAA/TEST NET"}, {"area", "AREA 1"}, {"remarks", "T"}}),
+                            ctx());
+    CHECK(b.ready && b.message.rfind("VZCZC\r", 0) == 0 && b.message.find("FM AAR4XX\r") != std::string::npos &&
+          b.message.find("MSGID/COMSPOT/AAR4XX/") != std::string::npos && b.channel_counter.empty());
+    if (!b.ready) dump(b);
+}
+
 int main() {
     test_plain();
+    test_identity_from_table();
     test_first_time_operator();
     test_first_time_operator_wrapped();
     test_common_mistakes();

@@ -9,7 +9,9 @@
 //    anyone but its owner, is not root's (unless the caller lifts that for a
 //    test stand), or fails the format: version 1, `service` equal to the file's
 //    stem, a name of 1 to 16 of a-z, 0-9 and -, starting with a letter and never
-//    "both", every column written out, no unknown key, each value of its type.
+//    "both", every column written out (but messages.originator_prefix and
+//    messages.channel_designator, which are optional), no unknown key, each
+//    value of its type.
 //    The other files still load.
 //  - a service is valid when it has a table. A name with none is refused with
 //    "no table for service `NAME`", never read as MARS or any default.
@@ -46,6 +48,9 @@ struct Service {
     std::string acks;                          // messages.acks: "none", or how the core ACKs
     long long reference_old_s = 0;             // messages.reference_old_s
     bool names_private = false;                // messages.names_private
+    // Optional (absent: ""). The service's identity on a composed message:
+    std::string originator_prefix;             // messages.originator_prefix: before $CALL on FM and MSGID
+    std::string channel_designator;            // messages.channel_designator: the letters after VZCZC
     std::vector<std::string> waveforms;        // radio.waveforms
     std::string trim;                          // receive.trim, "" for null
     std::string park_channel;                  // receive.park_channel, "" for null (a label)

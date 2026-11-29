@@ -29,7 +29,9 @@
     "acks": "none",
     "automatic_modes": ["routing", "machine", "auto_qsl"],
     "reference_old_s": 259200,
-    "names_private": true
+    "names_private": true,
+    "originator_prefix": "MARS STATION",
+    "channel_designator": "MMM"
   },
   "receive": {
     "scan_plan": null,

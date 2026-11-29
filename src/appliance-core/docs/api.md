@@ -438,6 +438,9 @@ greybeard-ale's `tools/services.py` refuses it.
     book's stations and nets) must never go out in a send of another service; the kiosk's
     names check reads it. Both are required columns of greybeard-ale `docs/services.md`: a
     table without either is refused whole, as the loader refuses it.
+  - The table's optional `messages.originator_prefix` and `messages.channel_designator` are
+    the service's identity on a composed message. They are not in this list.
+    `compose_form`, "Where the identity defaults come from", says how they are read.
 - **`service` on every record.** Every address-book entry (`book_put`, `book_get`,
   `book_list`, and a `service` column in `book_import`/`book_export`), routing rule
   (`route_list`, `route_set`), channel (`channels_list`, `channels_get_full`, `channel_put`) and
@@ -586,8 +589,8 @@ greybeard-ale's `tools/services.py` refuses it.
                "procedure":"16L_P2P_FULL","prec":"R","procedures":["16L_P2P_FULL", ...]}, ...]}
 ```
 
-`procedure` and `prec` are what MARS stations use for that template in the
-traffic samples; `procedures` lists every procedure the template may go in.
+`procedure` and `prec` are what the traffic samples use for that template;
+`procedures` lists every procedure the template may go in.
 `services` on a procedure names the services it may go in, and on a template the
 services any of its procedures may go in: every service, except that a procedure
 enciphered by definition (ACP127_CODRESS) leaves out each service whose table's
@@ -601,9 +604,13 @@ GENADMIN_CODE_GROUPS, AKNLDG, RI, RRI, RRI_PASTE_STRIPS, RRI_METAR,
 MARSSTATUS, BARE_STRIP, COMSPOT, COMSPOT_NET_REPORT, COMSPOT_GST_NET_REPORT,
 ORDER, WXOBS, SVC, FREE_FORM.
 
+The templates carry no service's identity. The defaults that name the sender
+come from the service's table, through `compose_form` (below, "Where the identity
+defaults come from"), never from a word in code.
+
 ## compose_form
 
-`{"cmd":"compose_form","template":"MARSSTATUS"}` (add `"procedure"` to pick
+`{"cmd":"compose_form","template":"MARSSTATUS","service":"S"}` (add `"procedure"` to pick
 another than the usual one) →
 
 ```
@@ -617,7 +624,7 @@ another than the usual one) →
 
 Envelope fields come first, then the message's own. Every procedure but
 chat ends its envelope with `wrap` ("Break lines at 69 characters", `yn`,
-default `N`): N sends each line as written, the way MARS stations do; Y breaks
+default `N`): N sends each line as written, as the traffic samples do; Y breaks
 prose at 69 and refuses a strip that won't fit, since strips are never broken. `default` is already
 filled in for this station and the current UTC time. `kind` says which input
 fits:
@@ -631,6 +638,38 @@ fits:
 | `dtg`, `dtg_or_dash`, `ddhhmm`, `datetime` | `DDHHMMZ`; that or `-`; `DDHHMM`; `YYYYMMDDHHMMZ` |
 | `choice`, `prec` | one of `choices` |
 | `yn`, `number`, `state` | Y or N; digits; two letters |
+
+### Where the identity defaults come from
+
+Three defaults name the sender: `from` (the FM line), `msgid_from` (the MSGID
+signer) and `channel` (the letters after VZCZC). They come from the table of the
+request's `service`, from two optional columns in its `messages` group. No service
+is named in code.
+
+- `messages.originator_prefix`: the words before this station's call in the
+  originator's designation. ACP 127(G) Annex B gives format line 6 as the
+  originator: "Prosign FM; originator's designation", shown "by plain language,
+  routing indicator, address group or call sign"; para 133 gives FM as the
+  "Originator's sign". `from` and `msgid_from` default to the prefix, a space and
+  the call. A table without the column gives the call alone. The value is capital
+  words of A-Z, 0-9 and `-`, one space between them, at most 32 characters, with no
+  `/` (a `/` would split the FM line's RI from its plain name, and the MSGID
+  line's fields). A table with any other value is refused whole.
+- `messages.channel_designator`: the three letters after VZCZC, the "Station and
+  Channel Designator" of ACP 127(G) para 112.a, which para 202.c.(1) puts after
+  ZCZC in the transmission identification. `channel` defaults to it. A table
+  without the column gives none. The value is three capital letters A-Z. A table
+  with any other value is refused whole. In ACP127_PLAINDRESS and ACP127_CODRESS
+  the field is required, because ACP 127(G) para 131 puts the channel number in
+  every transmission identification. With none from the table, `compose_check`
+  asks for the letters. 16L and ACP 126 send a bare VZCZC when the field is empty.
+
+`compose_form` reads the table of `service`. With no `service` there is no
+prefix and no channel. A name with no table is refused, "no table for service
+`NAME`". `compose_check`, `compose_send` and `compose_advise` fill a field the
+draft leaves out from the same table: the request's `service`, or else the
+service the route function gives the first station in `to_station`, as
+`compose_send` works the message's service out.
 
 ## compose_check
 

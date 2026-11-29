@@ -67,6 +67,24 @@ bool names(const pna::JsonValue& v, const std::string& key, const std::string& n
     return false;
 }
 
+// The drill table with its own identity on composed messages: the two optional
+// columns (docs/api.md, compose_form, "Where the identity defaults come from").
+std::string with_identity(std::string t, const std::string& prefix, const std::string& channel) {
+    return replace_all(t, "\"names_private\": true",
+                       "\"names_private\": true,\n    \"originator_prefix\": \"" + prefix +
+                           "\",\n    \"channel_designator\": \"" + channel + "\"");
+}
+
+// compose_form's defaults, by field key.
+std::map<std::string, std::string> form_defaults(pna::Core& core, const std::string& service) {
+    std::map<std::string, std::string> out;
+    pna::JsonValue v = parsed(api(core, R"({"cmd":"compose_form","template":"COMSPOT","procedure":"ACP127_PLAINDRESS")" +
+                                            std::string(service.empty() ? "" : R"(,"service":")" + service + "\"") + "}"));
+    if (const pna::JsonValue* f = v.get("fields"))
+        for (auto& e : f->arr) out[str(e, "key")] = str(e, "default");
+    return out;
+}
+
 bool no_freq(const std::string& s) { return s.find("khz") == std::string::npos && s.find("7102") == std::string::npos; }
 
 }  // namespace
@@ -78,7 +96,7 @@ int main() {
     fs::create_directories(gale);
     for (const char* n : {"amateur", "mars"}) put_table(tables, n, slurp(test_services_source_dir() + "/" + n + ".json"));
     // The third service, and one whose table is not worked: table files only.
-    put_table(tables, "drill", third_table("drill", true));
+    put_table(tables, "drill", with_identity(third_table("drill", true), "DRILL NET", "DRL"));
     put_table(tables, "spare", third_table("spare", false));
 
     pna::Services::Options so;
@@ -93,6 +111,32 @@ int main() {
         std::vector<std::string> r;
         auto one = pna::Services::from_texts({{"broken", t}}, &r);
         CHECK(!one->valid("broken") && r.size() == 1 && contains(r[0], "missing column messages.names_private"));
+    }
+
+    // ---- the identity columns: optional, and checked when there ------------------
+    {
+        // A table without them loads, and gives none; the MARS fixture's gives its words.
+        CHECK(svc->find("amateur") && svc->find("amateur")->originator_prefix.empty() &&
+              svc->find("amateur")->channel_designator.empty());
+        CHECK(svc->find("mars") && svc->find("mars")->originator_prefix == "MARS STATION" &&
+              svc->find("mars")->channel_designator == "MMM");
+        CHECK(svc->find("drill") && svc->find("drill")->originator_prefix == "DRILL NET" &&
+              svc->find("drill")->channel_designator == "DRL");
+        std::vector<std::string> r;
+        auto bad = pna::Services::from_texts(
+            {{"slash", with_identity(third_table("slash", true), "DRILL/NET", "DRL")},
+             {"lower", with_identity(third_table("lower", true), "Drill net", "DRL")},
+             {"chan", with_identity(third_table("chan", true), "DRILL NET", "DR")},
+             {"chanlow", with_identity(third_table("chanlow", true), "DRILL NET", "drl")}},
+            &r);
+        CHECK(r.size() == 4 && !bad->valid("slash") && !bad->valid("lower") && !bad->valid("chan") &&
+              !bad->valid("chanlow"));
+        int prefix_refusals = 0, chan_refusals = 0;
+        for (auto& x : r) {
+            prefix_refusals += contains(x, "messages.originator_prefix is not");
+            chan_refusals += contains(x, "messages.channel_designator is not three capital letters");
+        }
+        CHECK(prefix_refusals == 2 && chan_refusals == 2);
     }
 
     auto core = std::make_unique<pna::Core>(pna::CoreConfig{"STA-A", (s.dir / "STA-A.db").string(), 3, 1, true},
@@ -129,6 +173,46 @@ int main() {
     const pna::JsonValue* sp = entry(v, "spare");
     CHECK(sp && !bl(*sp, "worked") && !bl(*sp, "can_turn_on"));
     CHECK(names(v, "worked", "drill") && names(v, "worked", "mars") && !names(v, "worked", "spare"));
+
+    // ---- compose defaults: each service's identity from its table ---------------
+    {
+        // The amateur service names no prefix and no channel letters: the call alone.
+        auto am = form_defaults(*core, "amateur");
+        CHECK(am["from"] == "STA-A" && am["msgid_from"] == "STA-A" && am["channel"].empty());
+        for (auto& [k, d] : am) CHECK(!contains(d, "MARS") && !contains(d, "MMM"));
+        // MARS keeps its words, because its table carries them.
+        auto ma = form_defaults(*core, "mars");
+        CHECK(ma["from"] == "MARS STATION STA-A" && ma["msgid_from"] == "MARS STATION STA-A" && ma["channel"] == "MMM");
+        // A service no code names, by its table alone.
+        auto dr = form_defaults(*core, "drill");
+        CHECK(dr["from"] == "DRILL NET STA-A" && dr["msgid_from"] == "DRILL NET STA-A" && dr["channel"] == "DRL");
+        // No service, or one with no table: none.
+        auto none = form_defaults(*core, "");
+        CHECK(none["from"] == "STA-A" && none["channel"].empty());
+        // A name with no table is refused, never read as MARS or any default.
+        pna::JsonValue ns = parsed(api(*core, R"({"cmd":"compose_form","template":"COMSPOT","service":"nosuch"})"));
+        CHECK(!okv(ns) && contains(str(ns, "error"), "no table for service `nosuch`"));
+        // The checked message carries them: FM and MSGID from the defaults.
+        pna::JsonValue c = parsed(api(*core, R"({"cmd":"compose_check","service":"amateur","template":"COMSPOT",)"
+                                             R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
+                                             R"("channel":"ABC","area":"AREA 1","remarks":"TEST"})"));
+        CHECK(okv(c) && bl(c, "ready") && contains(str(c, "preview"), "FM STA-A\r") &&
+              contains(str(c, "preview"), "MSGID/COMSPOT/STA-A/") && !contains(str(c, "preview"), "MARS"));
+        c = parsed(api(*core, R"({"cmd":"compose_check","service":"mars","template":"COMSPOT",)"
+                               R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
+                               R"("area":"AREA 1","remarks":"TEST"})"));
+        CHECK(okv(c) && bl(c, "ready") && contains(str(c, "preview"), "VZCZCMMM001") &&
+              contains(str(c, "preview"), "FM MARS STATION STA-A\r") &&
+              contains(str(c, "preview"), "MSGID/COMSPOT/MARS STATION STA-A/"));
+        // ACP 127 always sends channel letters: with none from the table, the field asks for them.
+        c = parsed(api(*core, R"({"cmd":"compose_check","service":"amateur","template":"COMSPOT",)"
+                               R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
+                               R"("area":"AREA 1","remarks":"TEST"})"));
+        bool asks = false;
+        if (const pna::JsonValue* is = c.get("issues"))
+            for (auto& i : is->arr) asks = asks || (str(i, "field") == "channel" && str(i, "level") == "error");
+        CHECK(okv(c) && !bl(c, "ready") && asks);
+    }
 
     // ---- book, channels and the route function ---------------------------------
     CHECK(okv(parsed(api(*core, R"({"cmd":"book_put","name":"DRILL ONE","call":"TEST-DR1","service":"drill"})"))));
