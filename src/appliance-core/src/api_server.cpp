@@ -3147,7 +3147,10 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                     std::ifstream f(idf);
                     std::error_code ec;
                     const bool there = std::filesystem::exists(idf, ec);
-                    w.field("identity_found", static_cast<bool>(f)).begin_array("addresses");
+                    // Whether it opened, taken before it is read: a stream read to
+                    // its end is in its fail state, which is not an error.
+                    const bool opened = static_cast<bool>(f);
+                    w.field("identity_found", opened).begin_array("addresses");
                     std::string line;
                     while (f && std::getline(f, line)) {
                         size_t i = line.find_first_not_of(" \t\r");
@@ -3162,7 +3165,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                         if (ok) w.field("", call);
                     }
                     w.end_array();
-                    if (there && !f) w.field("own_error", "can't read the identity file");
+                    if (there && !opened) w.field("own_error", "can't read the identity file");
                     else w.field_null("own_error");
                 }
                 w.field("station_id", x->station_id);
