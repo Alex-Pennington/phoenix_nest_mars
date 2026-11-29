@@ -1158,16 +1158,28 @@ std::string station_health(Core& core) {
         }
         w.end_object();
     }
-    // Words in the last hour, from the word log.
+    // Words in the last hour, across every service the station works: each
+    // service's newest word log and the station's, a word in two counted once
+    // (read_logs, as word_feed with no service).
     {
-        WordLog L = read_word_log(p);
-        w.begin_object("words_last_hour").field("available", L.available);
-        if (L.available) {
-            write_hour_counts(w, L, now);
-            w.field("partial", L.cut && !L.words.empty() && now - L.words.front().unix < 3600);
-        } else {
-            w.field("why", L.why);
+        ChannelNames names(core);
+        std::string why;
+        std::vector<LogRead> logs = read_logs(core, p, nullptr, names, &why);
+        std::vector<Word> words;
+        std::vector<std::pair<std::string, std::string>> srcs;
+        bool partial = false;
+        for (auto& r : logs) {
+            words.insert(words.end(), r.log.words.begin(), r.log.words.end());
+            srcs.emplace_back(r.service, r.log.file);
+            partial = partial || (r.log.cut && !r.log.words.empty() && now - r.log.words.front().unix < 3600);
         }
+        w.begin_object("words_last_hour").field("available", !logs.empty());
+        if (!logs.empty()) {
+            write_hour_counts(w, words, now);
+            w.field("partial", partial);
+        }
+        write_sources(w, srcs);
+        if (logs.empty() || !why.empty()) w.field("why", why);
         w.end_object();
     }
     // The scanner's own word on its state, when there is a scanner socket.

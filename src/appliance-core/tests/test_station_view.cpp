@@ -608,6 +608,34 @@ int main() {
         JsonValue wh = sub(v, "words_last_hour");
         CHECK(nm(wh, "words") == 9 && nm(wh, "local") == 4 && nm(wh, "station") == 4 && nm(wh, "remote") == 1 &&
               nm(wh, "primary") == 5);
+        CHECK(bl(wh, "available") && sub(wh, "sources").arr.size() == 1);
+        // Every service the station works (Data link layer): a service's own
+        // log counts too, and a word in both logs counts once.
+        {
+            fs::create_directories(gale / "amateur/words");
+            std::string aw = word(now - 8, 4864.213, "TO", "N0C", 9.0, 1) + "\n" +
+                             word(now - 7.6, 4864.213, "DATA", "ALL", 9.0, 1) + "\n" +
+                             word(now - 7000, 4864.213, "TIS", "OLD", 9.0, 1) + "\n" +
+                             word(now - 2, 17532.975, "TIS", "AB1", 20.0, 2) + "\n";  // the station log's too
+            write(gale / "amateur/words/words-20991231.jsonl", aw);
+            wh = sub(parsed(api(*core, R"({"cmd":"station_health"})")), "words_last_hour");
+            CHECK(bl(wh, "available") && nm(wh, "words") == 11 && nm(wh, "local") == 6 && nm(wh, "primary") == 5);
+            CHECK(sub(wh, "sources").arr.size() == 2);
+            bool sta = false, am = false;
+            for (auto& x : sub(wh, "sources").arr) {
+                sta = sta || (x.get("service") && x.get("service")->type == JsonValue::Type::Null);
+                am = am || str(x, "service") == "amateur";
+            }
+            CHECK(sta && am);
+            // The station's log gone: the service's still counts, and why says what's missing.
+            fs::rename(gale / "words-20991231.jsonl", gale / "hold.jsonl.x");
+            fs::rename(gale / "words-20200101.jsonl", gale / "hold2.jsonl.x");
+            wh = sub(parsed(api(*core, R"({"cmd":"station_health"})")), "words_last_hour");
+            CHECK(bl(wh, "available") && nm(wh, "words") == 3 && contains(str(wh, "why"), "no word log"));
+            fs::rename(gale / "hold.jsonl.x", gale / "words-20991231.jsonl");
+            fs::rename(gale / "hold2.jsonl.x", gale / "words-20200101.jsonl");
+            fs::remove_all(gale / "amateur");
+        }
         // A stop and a stale clock.
         write(gale / "ale-scan.log", "[ale_scan_gangleri] 2026-11-25T10:00:00Z starting ale-scan\n"
                                      "[ale_scan_gangleri] 2026-11-25T11:00:00Z stopped; no plan: x\n");

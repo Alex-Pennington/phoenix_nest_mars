@@ -1364,8 +1364,14 @@ doesn't edit it.
   restarts}`: counts since the last start, read as gale-term read them.
 - `radio {available, radio, why, t?}`: the launcher's own word, e.g. "no
   radio" and why.
-- `words_last_hour {words, gaps, local, station, remote, primary, partial}`,
-  counted as in `word_feed`.
+- `words_last_hour {available, words, gaps, local, station, remote, primary,
+  partial, sources[], why?}`: every service the station works, counted as in
+  `word_feed` with no service. The newest word log of every service with a
+  table and the station's `words` log are read, each file once, and a word in
+  two logs is counted once. `sources[]` is the logs read, `{service, file}`
+  (`service` null for the station's own). `available` is false, with `why`,
+  only when no log could be read; `why` also names a log that could not be
+  read beside ones that could.
 - `scanner {reachable, state, engine, clock, why?}` or null.
 - `sources`: the files read.
 
