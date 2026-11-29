@@ -171,6 +171,9 @@ public:
     // When the oldest of those went (unix seconds), 0 when none: the cap
     // has room again an hour after it.
     int64_t auto_oldest_last_hour();
+    // The message ids of those sends, so the status strip counts a send once
+    // when the station controller's key of it counts too.
+    std::vector<std::string> auto_ids_last_hour();
     // Empty when an automatic send may be queued now; otherwise why not.
     // routed: also needs routing on.
     std::string gate(bool routed);

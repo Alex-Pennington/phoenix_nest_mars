@@ -187,6 +187,9 @@ public:
     void set_part_ask(const std::string& request_id, int part, const std::string& state, const std::string& sent_id,
                       int64_t at);
     std::vector<Store::PartAsk> part_asks();
+    // Bursts the station controller reported keyed in the hour before now
+    // (Store::Keyed): the status strip's `keyed` source (docs/api.md, status).
+    std::vector<Store::Keyed> keyed_last_hour();
 
     CoreStatus status();
     // greybeard-ale's link state (see link_monitor.h). Set before start().

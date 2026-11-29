@@ -234,6 +234,7 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.identity_file = str_or_empty(keying.get("identity_file"));
     s.call_pattern = str_or_empty(keying.get("call_pattern"));
     s.listen_only_without_call = keying.get("listen_only_without_call")->b;
+    s.keys_per_hour = static_cast<int>(keying.get("keys_per_hour")->n);
     if (!s.call_pattern.empty()) {
         try {
             std::regex re(s.call_pattern);

@@ -1133,6 +1133,14 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     const bool sis = by != "gale-key";
     const std::string kd = "keyed by " + by + (sis && keyed && !why.empty() ? " on " + why : std::string());
     const std::string said = keyed ? kd : "not keyed by " + by + ": " + (why.empty() ? "no reason given" : why);
+    // Every key the core is told of counts toward the hourly room (docs/api.md,
+    // status `cap`, source `keyed`), whatever state its message is in now.
+    if (keyed) {
+        auto a = answer_bursts_.find(burst);
+        store_.add_keyed(Store::Keyed{burst, m ? m->id : std::string(),
+                                      m ? m->world : a != answer_bursts_.end() ? a->second.world : std::string(),
+                                      now_utc()});
+    }
     if (auto a = answer_bursts_.find(burst); a != answer_bursts_.end() && !m) {
         // An ACK or orderwire: its result is logged only.
         log(a->second.about, a->second.what + " (" + burst + ") " + said);
@@ -1441,6 +1449,11 @@ void Core::set_part_ask(const std::string& request_id, int part, const std::stri
 std::vector<Store::PartAsk> Core::part_asks() {
     std::lock_guard<std::mutex> g(mu_);
     return store_.part_asks();
+}
+
+std::vector<Store::Keyed> Core::keyed_last_hour() {
+    std::lock_guard<std::mutex> g(mu_);
+    return store_.keyed_since(now_utc() - 3600);
 }
 
 // Caller holds mu_.

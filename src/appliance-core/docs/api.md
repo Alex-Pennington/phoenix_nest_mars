@@ -197,16 +197,40 @@ its own cap over a rolling hour (not a clock hour):
 - `bbs_auto`: machine mode's automatic sends, answers and routed traffic
   (`auto_per_hour` in bbs_set, default 12; see BBS). Active only while
   machine mode is on.
+- `keyed`: every burst the station controller (or gale-key, on `link = burst`)
+  reported keyed in the hour: the operator's sends, automatic sends, ACKs and
+  orderwires alike, each burst once. Its `per_hour` is the `keys_per_hour` of
+  every service on this station that transmits, added up, and its `room` is what
+  is left of each service's count, added up, because the controller counts each
+  service on its own. A key of a service not on this station counts in `used`
+  only. Listed only on a station with a controller (`--link controller`, or
+  gale-key); always active there. The count is kept in the store, so it holds
+  across a restart.
 
-The top-level numbers add up the active sources:
-- `per_hour`: the total cap. 0 when a source has no cap
-  (`--parts-resend-per-hour 0`); `room` is then -1.
-- `used`: sends counted in the last hour. `room`: how many more may go now.
+The top-level numbers are for the automatic sources (`parts_resend`, and
+`bbs_auto` while active), bounded by `keyed` where it is listed, because no
+automatic send goes once the controller's hourly count is used up:
+- `per_hour`: the automatic sources' caps added up; with `keyed`, the smaller of
+  that and `keyed`'s. 0 when a source has no cap (`--parts-resend-per-hour 0`)
+  and there is no `keyed`; `room` is then -1. With `keyed`, an automatic source
+  with no cap leaves `keyed`'s numbers.
+- `used`: sends counted in the last hour, each once, whichever sources count it
+  (a machine answer the controller keyed counts in both `bbs_auto` and `keyed`).
+- `room`: how many more automatic sends may go now; with `keyed`, never more
+  than `keyed`'s room.
 - `resets_at`: Unix time the oldest counted send ages out of its hour and
   room opens again; 0 when nothing counts against the cap.
 
-`sources` gives the same for each source, with `active`. Ordinary traffic
-the operator sends, ACKs and orderwire have no per-hour cap.
+`sources` gives the same for each source, with `active`. Ordinary traffic the
+operator sends, ACKs and orderwire have no per-hour cap of the core's own, but
+their keys use up `keyed`'s room as the controller counts them.
+
+`keyed` counts only the keys the core is told of: a result on the SIS socket
+(confirm) or in `BURST.key.json`. A key the controller makes on its own (a
+sounding, a link call, anything not handed down by the core) never reaches the
+core, and the 5066 interface carries no count of it, so `keyed` leaves it out
+and can show more room than the controller has. The controller's own count, and
+its refusal ("the hourly cap"), decide.
 
 `advisor` names the helper plugged in with `--advisor`, or is empty.
 

@@ -140,6 +140,8 @@ Store::Store(const std::string& path) {
          " station TEXT NOT NULL, kind TEXT NOT NULL, tag TEXT NOT NULL, state TEXT NOT NULL,"
          " sent_id TEXT NOT NULL DEFAULT '', asked INTEGER NOT NULL, at INTEGER NOT NULL DEFAULT 0,"
          " PRIMARY KEY(request_id, part))");
+    exec("CREATE TABLE IF NOT EXISTS keyed (burst TEXT PRIMARY KEY, msg_id TEXT NOT NULL, service TEXT NOT NULL,"
+         " at INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS messages_queue ON messages(direction, state, prec, created_at)");
 }
 
@@ -627,6 +629,23 @@ void Store::set_part_ask(const std::string& request_id, int part, const std::str
     Stmt s(db_, "UPDATE part_asks SET state = ?, sent_id = ?, at = ? WHERE request_id = ? AND part = ?");
     s.bind(1, state).bind(2, sent_id).bind(3, at).bind(4, request_id).bind(5, static_cast<int64_t>(part));
     s.step();
+}
+
+void Store::add_keyed(const Keyed& k) {
+    Stmt s(db_, "INSERT OR IGNORE INTO keyed(burst, msg_id, service, at) VALUES(?,?,?,?)");
+    s.bind(1, k.burst).bind(2, k.msg_id).bind(3, k.service).bind(4, k.at);
+    s.step();
+    Stmt d(db_, "DELETE FROM keyed WHERE at < ?");
+    d.bind(1, k.at - 86400);
+    d.step();
+}
+
+std::vector<Store::Keyed> Store::keyed_since(int64_t t) {
+    Stmt s(db_, "SELECT burst, msg_id, service, at FROM keyed WHERE at > ? ORDER BY at, burst");
+    s.bind(1, t);
+    std::vector<Keyed> out;
+    while (s.step()) out.push_back(Keyed{s.text(0), s.text(1), s.text(2), s.i64(3)});
+    return out;
 }
 
 std::vector<Store::PartAsk> Store::part_asks(const std::string& state) {

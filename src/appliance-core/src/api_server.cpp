@@ -1394,11 +1394,14 @@ std::vector<ResendGroup> resend_groups(const std::vector<Store::PartAsk>& asks) 
 }
 
 // Resends that go out within the hour before t (each send counted once).
-int resends_near(const std::vector<Store::PartAsk>& asks, int64_t t, int64_t* oldest) {
+int resends_near(const std::vector<Store::PartAsk>& asks, int64_t t, int64_t* oldest,
+                 std::set<std::string>* ids = nullptr) {
     std::map<std::string, int64_t> sends;
     for (auto& a : asks)
         if ((a.state == "sent" || a.state == "held") && !a.sent_id.empty() && a.at > t - 3600 && a.at <= t)
             sends[a.sent_id] = a.at;
+    if (ids)
+        for (auto& [id, at] : sends) ids->insert(id);
     if (oldest) {
         *oldest = 0;
         for (auto& [id, at] : sends) *oldest = *oldest ? std::min(*oldest, at) : at;
@@ -2891,8 +2894,15 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         //   parts_resend  the resend queue (parts_resend_per_hour; 0: no cap)
         //   bbs_auto      machine mode's automatic sends (auto_per_hour);
         //                 counted in the total only while machine mode is on
-        // resets_at: when the oldest counted send ages out and room opens
-        // again (0 when nothing counts). per_hour 0 with room -1: no cap.
+        //   keyed         every burst the station controller reported keyed
+        //                 (operator's, automatic, ACKs, orderwires), against
+        //                 the keys_per_hour of each service on this station;
+        //                 listed only on a station with a controller. It
+        //                 bounds the total: no automatic send goes once the
+        //                 controller's count is used up.
+        // used counts each send once, whichever sources count it. resets_at:
+        // when the oldest counted send ages out and room opens again (0 when
+        // nothing counts). per_hour 0 with room -1: no cap.
         {
             struct Src {
                 std::string name;
@@ -2900,33 +2910,70 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 int cap;  // -1: no cap
                 int used;
                 int64_t oldest;
+                int room;  // -1: from cap - used
             };
             std::vector<Src> srcs;
+            std::set<std::string> sent_ids;  // every send counted, once
             int64_t oldest = 0;
+            const int64_t t = now_utc();
             const int pc = core.parts_resend_per_hour();
-            const int pu = resends_near(core.part_asks(), now_utc(), &oldest);
-            srcs.push_back({"parts_resend", true, pc > 0 ? pc : -1, pu, oldest});
+            const int pu = resends_near(core.part_asks(), t, &oldest, &sent_ids);
+            srcs.push_back({"parts_resend", true, pc > 0 ? pc : -1, pu, oldest, -1});
             bbs::Engine& be = bbs::engine(core);
             const bbs::Settings bs = be.settings();
             srcs.push_back({"bbs_auto", bs.machine_mode, std::max(0, bs.auto_per_hour), be.auto_sent_last_hour(),
-                            be.auto_oldest_last_hour()});
-            int per = 0, used = 0, room = 0;
+                            be.auto_oldest_last_hour(), -1});
+            if (bs.machine_mode)
+                for (auto& id : be.auto_ids_last_hour()) sent_ids.insert(id);
+            const bool has_keyed = core.gale_key() != nullptr;
+            if (has_keyed) {
+                // Per service, as the controller counts: room is what is left
+                // of each service's keys_per_hour, added up. A key of a
+                // service not on this station counts in used only.
+                std::map<std::string, int> per_service;
+                int kc = 0, ku = 0, kroom = 0;
+                int64_t ko = 0;
+                for (auto& k : core.keyed_last_hour()) {
+                    ++ku;
+                    ++per_service[k.service];
+                    ko = ko ? std::min(ko, k.at) : k.at;
+                    sent_ids.insert(k.msg_id.empty() ? "burst:" + k.burst : k.msg_id);
+                }
+                if (const Services* sv = core.services())
+                    for (auto& name : core.services_on())
+                        if (const Service* x = sv->find(name); x && x->transmit) {
+                            const int c = std::max(0, x->keys_per_hour);
+                            kc += c;
+                            kroom += std::max(0, c - per_service[name]);
+                        }
+                srcs.push_back({"keyed", true, kc, ku, ko, kroom});
+            }
+            int per = 0, room = 0;
             bool uncapped = false;
             int64_t resets = 0;
             for (auto& x : srcs) {
-                if (!x.active) continue;
-                used += x.used;
+                if (!x.active || x.name == "keyed") continue;
                 if (x.cap < 0) uncapped = true;
                 else {
                     per += x.cap;
                     room += std::max(0, x.cap - x.used);
                 }
             }
+            if (has_keyed) {
+                const Src& k = srcs.back();
+                per = uncapped ? k.cap : std::min(per, k.cap);
+                room = uncapped ? k.room : std::min(room, k.room);
+                uncapped = false;
+            }
             for (auto& x : srcs)
-                if (x.used > 0 && x.oldest > 0) resets = resets ? std::min(resets, x.oldest + 3600) : x.oldest + 3600;
+                if (x.used > 0 && x.oldest > 0)
+                    resets = resets ? std::min(resets, x.oldest + 3600) : x.oldest + 3600;
+            auto src_room = [](const Src& x) {
+                return x.room >= 0 ? x.room : x.cap < 0 ? -1 : std::max(0, x.cap - x.used);
+            };
             w.begin_object("cap")
                 .field("per_hour", uncapped ? 0 : per)
-                .field("used", used)
+                .field("used", static_cast<int>(sent_ids.size()))
                 .field("room", uncapped ? -1 : room)
                 .field("resets_at", static_cast<long long>(resets));
             w.begin_array("covers");
@@ -2938,7 +2985,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                     .field("active", x.active)
                     .field("per_hour", x.cap < 0 ? 0 : x.cap)
                     .field("used", x.used)
-                    .field("room", x.cap < 0 ? -1 : std::max(0, x.cap - x.used))
+                    .field("room", src_room(x))
                     .field("resets_at", static_cast<long long>(x.used > 0 && x.oldest > 0 ? x.oldest + 3600 : 0))
                     .end_object();
             w.end_array().end_object();

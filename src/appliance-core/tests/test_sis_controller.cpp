@@ -64,6 +64,18 @@ static JsonValue parsed(const std::string& s) {
     return v;
 }
 static bool ok(const std::string& reply) { return flag(parsed(reply), "ok"); }
+static long long num(const JsonValue& v, const char* k) {
+    const JsonValue* x = v.is_object() ? v.get(k) : nullptr;
+    return x && x->type == JsonValue::Type::Number ? static_cast<long long>(x->n) : -999;
+}
+// status.cap's source `name`, or null when it is not listed.
+static JsonValue cap_source(const JsonValue& cap, const std::string& name) {
+    const JsonValue* a = cap.is_object() ? cap.get("sources") : nullptr;
+    if (a && a->is_array())
+        for (auto& x : a->arr)
+            if (str(x, "source") == name) return x;
+    return JsonValue();
+}
 static bool has(const std::string& s, const std::string& p) { return s.find(p) != std::string::npos; }
 static std::string hex(const std::string& b) {
     static const char* h = "0123456789abcdef";
@@ -556,6 +568,17 @@ int main() {
         m = s.core->get(rj);
         CHECK(m && has(m->last_error, "not keyed: refused: channel P1: passband outside the data segments"));
 
+        // ---- the status strip's hourly room counts the controller's keys: two keyed
+        //      (one in each service), the refused one not. Each fixture service allows 12.
+        {
+            JsonValue cap = sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap");
+            JsonValue k = cap_source(cap, "keyed");
+            if (num(k, "used") != 2) std::cout << "  cap: " << call(*s.core, {{"cmd", "status"}}) << "\n";
+            CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 24 && num(k, "room") == 22);
+            CHECK(num(k, "resets_at") > 0);
+            CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 12 && num(cap, "room") == 12);
+        }
+
         // ---- over 2048 bytes: refused before the y, nothing handed down
         f.mode = "confirm";
         const size_t before = f.count_reqs();
@@ -808,6 +831,9 @@ int main() {
             CHECK(s.core->get(stuck)->last_error == kSisResultUnknown);
             CHECK(has(s.events_text(), "its status gave no result within 1 s"));
             CHECK(s.gk->unsettled() == 0);
+            // The hourly room holds across the restarts: keyed, slow and down were keyed.
+            JsonValue k = cap_source(sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap"), "keyed");
+            CHECK(num(k, "used") == 3 && num(k, "room") == 24 - 3);
         }
         CHECK(f2.count_reqs() == 0);  // nothing went down a second time
         f2.stop();
