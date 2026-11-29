@@ -1519,7 +1519,9 @@ the most recently heard first, then favourites not heard yet (`last_heard`
 null). Data link layer: the networking controller's read-only view of the LQA
 records. `source` is `lqa` (the LQA databases, read only; stamps before the
 replay cut-off left out) or `word log` (no database readable: from the recent
-calls, as `word_feed` reads them).
+calls, as `word_feed` reads them). From the word log, `last_channel` is the word row's own
+`label` (the station controller's channel-table label) of the station's latest transmission
+when the row carries a non-empty one, else the scan plan's name for its dial.
 
 The databases are each service's own (`data.store`'s `lqa/lqa.sqlite`; see
 Services) and the station's own (`lqa-db`). A row's service is the database's

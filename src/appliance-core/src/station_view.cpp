@@ -940,7 +940,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                     }
                     if (t.end >= r.last) {
                         r.last = t.end;
-                        r.channel = names.name(t.khz);
+                        r.channel = dial_name(names, t.khz, t.label);
                     }
                     ++r.n;
                     if (t.start > now - 86400) ++r.n24;
