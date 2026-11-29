@@ -224,11 +224,13 @@ static void first_start_service(const fs::path& dir) {
 
     // A frequency card by hand: no frequency in any reply or the log.
     std::string all;
+    // Labels only: channels by their label entries; an old-style frequency, --mode
+    // or --unit the CLI is given is never sent.
     all += cli(port, "channels add p1 5000.0 --mode USB --use PRIMARY --service mars");
-    all += cli(port, "channels add P2 10 --unit mhz --mode USB --use SECONDARY --service mars");
-    all += cli(port, "channels add S1 2500000 --unit hz --mode ALE --use SCAN --service mars");
-    // And by the channel form: the CHU time signal, 3330 kHz.
-    std::string shown = cli(port, "form fill CHANNEL name=t1 frequency=3330 use=TIME service=mars");
+    all += cli(port, "channels add P2 --use SECONDARY --service mars");
+    all += cli(port, "channels add S1 --use SCAN --service mars --label SCAN-1");
+    // And by the channel form.
+    std::string shown = cli(port, "form fill CHANNEL name=t1 use=TIME service=mars");
     r = parse(cli(port, "form show CHANNEL name=T1"));
     CHECK(ok(r) && yes(r, "prefilled"));
     shown += cli(port, "form show CHANNEL name=T1");  // lists the units, so no MHZ check
@@ -335,47 +337,41 @@ static void hand_entered_into_bundle(const fs::path& dir) {
     Box A = open_box(dir / "hand", "NCS-A");
     Box B = open_box(dir / "hand", "STA-B");
     std::string raw;
+    // Labels only: a channel by hand is its label entry. An older client's
+    // frequency and mode are ignored, with a note, and never stored.
     JsonValue r = api(*A.core, {{"cmd", "channel_put"}, {"name", "p1"}, {"frequency", "5000.0"}, {"mode", "usb"}, {"use", "Primary"}, {"world", "mars"}}, &raw);
-    CHECK(ok(r) && str(r, "name") == "P1" && str(r, "result") == "added" && str(r, "mode") == "USB");
+    CHECK(ok(r) && str(r, "name") == "P1" && str(r, "result") == "added" && !r.get("mode") && r.get("ignored"));
     CHECK(!leaks(raw, "5000"));
     auto p1 = A.ops->channels().get("P1");
-    CHECK(p1 && p1->hz == 5000000 && p1->source == "ENTERED BY HAND");
-    // The same again is "same"; a new frequency replaces it, keeping mode and use.
-    r = api(*A.core, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", "5000.0"}});
-    CHECK(ok(r) && str(r, "result") == "same");
+    CHECK(p1 && p1->tuner_hz == 0 && p1->source == "ENTERED BY HAND" && p1->use == "PRIMARY");
+    // The same again is "same", a frequency or not.
     r = api(*A.core, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", "3330"}}, &raw);
-    CHECK(ok(r) && str(r, "result") == "replaced" && yes(r, "frequency_changed") && str(r, "use") == "PRIMARY");
-    CHECK(!leaks(raw, "3330") && A.ops->channels().get("P1")->hz == 3330000);
-    CHECK(ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", "5"}, {"unit", "MHZ"}})));
-    CHECK(A.ops->channels().get("P1")->hz == 5000000);
-    // What it refuses: no frequency, one it can't read, out of range, a bad designator or unit.
+    CHECK(ok(r) && str(r, "result") == "same" && !leaks(raw, "3330") && A.ops->channels().get("P1")->tuner_hz == 0);
+    // What it refuses: a bad designator, a new channel with no service.
+    CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P 2"}, {"service", "mars"}})));
     CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}})));
-    CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}, {"frequency", "TEN"}})));
-    CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}, {"frequency", "5"}, {"unit", "hz"}})));
-    CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P 2"}, {"frequency", "10000"}})));
-    CHECK(!ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}, {"frequency", "10000"}, {"unit", "ghz"}})));
     CHECK(!A.ops->channels().get("P2"));
     // A use that looks like a frequency isn't kept.
-    r = api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}, {"frequency", "10000"}, {"use", "ALT 10000.0 KHZ"}, {"world", "mars"}}, &raw);
+    r = api(*A.core, {{"cmd", "channel_put"}, {"name", "P2"}, {"use", "ALT 10000.0 KHZ"}, {"world", "mars"}}, &raw);
     CHECK(ok(r) && str(r, "use").empty() && !leaks(raw, "10000"));
     r = api(*A.core, {{"cmd", "channels_list"}}, &raw);
     CHECK(ok(r) && !leaks(raw, "5000") && !leaks(raw, "10000"));
-    // A channel kept for the amateur world never goes in a MARS bundle (asks 37, 40).
-    CHECK(ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "A1"}, {"frequency", "15000"}, {"world", "amateur"}})));
+    // A channel of another service never goes in this service's bundle.
+    CHECK(ok(api(*A.core, {{"cmd", "channel_put"}, {"name", "A1"}, {"world", "amateur"}})));
 
-    // Entered by hand, sealed to B in B's bundle, and B's plan fills in.
+    // B's bundle carries the channels' label entries, and no frequency.
     CHECK(ok(api(*A.core, {{"cmd", "card_import"}, {"text", station::format_card(*B.core->identity())}})));
     CHECK(ok(api(*A.core, {{"cmd", "card_check"}, {"station", "STA-B"}, {"fingerprint", B.fp}})));
     CHECK(ok(api(*B.core, {{"cmd", "card_import"}, {"text", station::format_card(*A.core->identity())}})));
     CHECK(ok(api(*B.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
     r = api(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-B"}});
-    CHECK(ok(r) && str(r, "frequencies") == "sealed" && num(r, "frequencies_sealed") == 2);
+    CHECK(ok(r) && str(r, "frequencies") == "none_held" && num(r, "frequencies_sealed") == 0);
     std::string text = str(r, "text");
     CHECK(!leaks(text, "5000") && !leaks(text, "10000"));
     r = api(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", text}});
-    CHECK(ok(r) && str(r, "frequencies") == "opened" && num(r, "frequencies_added") == 2);
-    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
-    CHECK(B.ops->channels().get("P2") && B.ops->channels().get("P2")->hz == 10000000);
+    CHECK(ok(r) && str(r, "frequencies") != "opened" && r.get("need_frequency") && r.get("need_frequency")->arr.empty());
+    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->world == "mars");
+    CHECK(B.ops->channels().get("P2") && B.ops->channels().get("P2")->tuner_hz == 0);
     CHECK(!B.ops->channels().get("A1"));
     A.core->stop();
     B.core->stop();

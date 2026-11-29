@@ -252,12 +252,16 @@ int main() {
         "X9     LATER        USB    NO FREQUENCY YET\n";
     r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", card}}, &raw);
     const JsonValue& s2 = sheet0(r);
-    CHECK(ok(r) && str(s2, "kind") == "freq" && num(s2, "imported") == 3 && strs(s2, "problems").size() == 2);
+    // Labels only: each channel's designator and use; its frequency and mode are
+    // the station controller's, withheld (X9 needs none now).
+    CHECK(ok(r) && str(s2, "kind") == "freq" && num(s2, "imported") == 4 && strs(s2, "problems").size() == 1);
+    CHECK(num(s2, "frequencies_withheld") == 5);
     CHECK(raw.find("5000.0") == std::string::npos && raw.find("10000") == std::string::npos &&
           raw.find("2500") == std::string::npos);
-    CHECK(ops->channels().get("P2") && ops->channels().get("P2")->hz == 10000000);
+    CHECK(ops->channels().get("P2") && ops->channels().get("P2")->tuner_hz == 0 &&
+          ops->channels().get("P2")->use == "SECONDARY" && ops->channels().get("P2")->world == "mars");
     r = call(core, {{"cmd", "channels_list"}}, &raw);
-    CHECK(ok(r) && r.get("channels")->arr.size() == 3);
+    CHECK(ok(r) && r.get("channels")->arr.size() == 4);
     CHECK(raw.find("5000") == std::string::npos && raw.find("hz") == std::string::npos);
     struct stat st{};
     CHECK(::stat((dir / "NCS-A.channels").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -266,7 +270,7 @@ int main() {
     // A second Ops on the same database reads the plan back.
     {
         Ops again("NCS-A", db);
-        CHECK(again.channels().size() == 3 && again.channels().get("S1")->mode == "ALE");
+        CHECK(again.channels().size() == 4 && again.channels().get("S1")->legacy_mode.empty());
     }
 
     // 4. A net schedule. Days and times as people write them.
@@ -280,16 +284,16 @@ int main() {
     r = call(core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", sched}}, &raw);
     const JsonValue& s3 = sheet0(r);
     CHECK(ok(r) && str(s3, "kind") == "schedule" && num(s3, "imported") == 3 && strs(s3, "problems").size() == 2);
-    CHECK(num(s3, "frequencies_withheld") == 1);
+    CHECK(num(s3, "frequencies_withheld") == 2);  // a frequency names no channel here (labels only)
     CHECK(raw.find("20000") == std::string::npos && raw.find("10000") == std::string::npos);
     auto pr = ops->sched_get("PRACTICE NET");
     CHECK(pr && pr->days == "TUE,THU" && pr->start == 1140 && pr->minutes == 60 && pr->channel == "P1");
     auto rn = ops->sched_get("REGION NET");
-    CHECK(rn && rn->days == "1SAT,3SAT" && rn->start == 780 && rn->minutes == 90 && rn->channel == "P2");
+    CHECK(rn && rn->days == "1SAT,3SAT" && rn->start == 780 && rn->minutes == 90 && rn->channel.empty());
     auto on = ops->sched_get("ODD NET");
     CHECK(on && on->channel.empty() && on->minutes == 60);
     r = call(core, {{"cmd", "sched_list"}}, &raw);
-    CHECK(ok(r) && raw.find("\"channel\":\"P2\"") != std::string::npos);
+    CHECK(ok(r) && raw.find("\"channel\":\"P1\"") != std::string::npos && raw.find("10000") == std::string::npos);
     // A frequency typed as a schedule's channel is refused.
     r = call(core, {{"cmd", "sched_put"}, {"name", "X NET"}, {"days", "MON"}, {"time", "1900"}, {"channel", "5.000"}});
     CHECK(!ok(r) && str(r, "error").find("designator") != std::string::npos);
@@ -361,10 +365,10 @@ int main() {
     auto an = imp("DES,FREQ,Name,Assigned1,Assigned2,Assigned3,Assigned4\r\n"
                   "T1,5000.0,,TestNet,,,\r\nT2,10000,,,,,\r\nTAA,2500.0,TEST NAME,,,,\r\n");
     CHECK(an.kind == "freq" && an.imported == 3 && contains(an.left_out, "Assigned1"));
-    CHECK(ops->channels().get("T2") && ops->channels().get("T2")->hz == 10000000);
+    CHECK(ops->channels().get("T2") && ops->channels().get("T2")->tuner_hz == 0 && an.frequencies_withheld == 3);
     // MSC's channels.csv: no header, "DES kHz" a line.
     auto cl = imp("T3 5000.0\r\nT4 2500.0 \r\nT5 10000.0\r\n");
-    CHECK(cl.kind == "freq" && cl.imported == 3 && ops->channels().get("T4")->hz == 2500000);
+    CHECK(cl.kind == "freq" && cl.imported == 3 && ops->channels().get("T4") && cl.frequencies_withheld == 3);
 
     // A checkerboard in local time (one real shape): channel columns, then
     // the days; the zone is in the corner. 8PM EDST is 0000Z the next day.

@@ -263,12 +263,12 @@ int main() {
         Core b(CoreConfig{"B", (dir / "B.db").string(), 3, 1, true},
                std::make_unique<GreybeardModem>(cfg("B", "", capB)));
         b.set_services(test_services());
-        // Both hear on a MARS channel of their plan: the captures carry its dial.
+        // Both hear on a MARS channel of their plan: each capture's sidecar
+        // names its label (the core keeps labels only, never a dial).
         for (Core* x : {&a, &b}) {
             x->set_ops(std::make_shared<Ops>(x->station(), x->db_path()));
             Channel ch;
             ch.name = "P1";
-            ch.hz = 5000000;
             ch.world = "mars";
             std::string e;
             CHECK(x->ops()->channels().put(ch, &e));
@@ -280,7 +280,7 @@ int main() {
             while (run) {
                 run_program({"python3", "-I", kSrc + "/tools/stub_channel.py", "--once", "--key-results", "--from",
                              (dir / "A-outbox").string(), "--to", capB, "--from", (dir / "B-outbox").string(),
-                             "--to", capA, "--dial-khz", "5000"},
+                             "--to", capA, "--dial-khz", "5000", "--label", "P1"},
                             10000);
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
@@ -404,7 +404,7 @@ int main() {
     }
 
     // C4: no log line quotes a capture's file name with its dial tag
-    // (_<dial>kHz). The channel's designator stands in, else "a capture".
+    // (_<dial>kHz): "a capture" stands in (the core keeps no dial to name it by).
     {
         std::string cap = (dir / "K-cap").string();
         fs::create_directories(cap);
@@ -420,7 +420,7 @@ int main() {
         Core k(CoreConfig{"K", db, 3, 1, true}, std::make_unique<GreybeardModem>(c));
         k.set_services(test_services());
         k.set_ops(std::make_shared<Ops>("K", db));
-        CHECK(ApiServer::handle(k, R"({"cmd":"channel_put","name":"P1","frequency":"13579","world":"mars"})").find("\"ok\":true") !=
+        CHECK(ApiServer::handle(k, R"({"cmd":"channel_put","name":"P1","world":"mars"})").find("\"ok\":true") !=
               std::string::npos);
         std::mutex lm;
         std::string lines;
@@ -462,8 +462,8 @@ int main() {
         for (auto& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         CHECK(low.find("khz") == std::string::npos);
         if (low.find("khz") != std::string::npos) std::fprintf(stderr, "%s", all.c_str());
-        // The designator where the dial is a channel, "a capture" where not.
-        CHECK(all.find("bytes from a capture on P1") != std::string::npos);
+        // "a capture", never the dial.
+        CHECK(all.find("bytes from a capture") != std::string::npos);
         CHECK(all.find("skipped a capture:") != std::string::npos ||
               all.find("skipped a capture ") != std::string::npos);
         k.stop();

@@ -37,11 +37,12 @@
 //   appliance-cli [--port 4100] import FILE [--kind roster|book|freq|schedule]
 //                                 a roster, address book, frequency card or net schedule (.xlsx or text)
 //   appliance-cli [--port 4100] channels         the channel plan, by designator (never frequencies)
-//   appliance-cli [--port 4100] channels add NAME FREQ [--mode USB] [--use "PRIMARY"] [--unit khz|mhz|hz]
-//                 [--service S]   (a new channel names its service: none is never read as MARS)
+//   appliance-cli [--port 4100] channels add NAME [--label L] [--use "PRIMARY"] [--service S]
+//                 [--ant-rx 1|2] [--ant-tx 1|2]   (labels only: no frequency or mode; a new channel
+//                 names its service)
 //   appliance-cli [--port 4100] form [list] | form show ID | form fill ID KEY=VALUE ... | form check ID ...
 //   appliance-cli [--port 4100] form template ID | form edit ID FILE | form reset ID
-//                                 enter one channel by hand (FREQ in kHz unless --unit says)
+//                                 enter one channel's label entry by hand
 //   appliance-cli [--port 4100] channels remove NAME
 //
 // "api" sends any call in docs/api.md: appliance-cli api net_callup who=all.
@@ -341,20 +342,28 @@ int main(int argc, char** argv) {
         w = JsonWriter();
         if (sub.empty() || sub == "list") {
             w.begin_object().field("cmd", "channels_list");
-        } else if (sub == "add" && i + 1 < argc) {
-            w.begin_object().field("cmd", "channel_put").field("name", std::string(argv[i])).field(
-                "frequency", std::string(argv[i + 1]));
-            for (i += 2; i + 1 < argc; i += 2) {
+        } else if (sub == "add" && i < argc) {
+            // Labels only (docs/api.md): a frequency, --mode or --unit is the
+            // station controller's, never sent.
+            w.begin_object().field("cmd", "channel_put").field("name", std::string(argv[i++]));
+            if (i < argc && argv[i][0] != '-') {
+                std::cerr << "channels add: a frequency is the station controller's: not sent\n";
+                ++i;
+            }
+            for (; i + 1 < argc; i += 2) {
                 std::string a = argv[i];
-                if (a == "--mode") w.field("mode", std::string(argv[i + 1]));
+                if (a == "--label") w.field("label", std::string(argv[i + 1]));
                 else if (a == "--use") w.field("use", std::string(argv[i + 1]));
-                else if (a == "--unit") w.field("unit", std::string(argv[i + 1]));
                 else if (a == "--service") w.field("service", std::string(argv[i + 1]));
+                else if (a == "--ant-rx") w.field("ant_rx", std::string(argv[i + 1]));
+                else if (a == "--ant-tx") w.field("ant_tx", std::string(argv[i + 1]));
+                else if (a == "--mode" || a == "--unit")
+                    std::cerr << "channels add: " << a << " is the station controller's: not sent\n";
             }
         } else if (sub == "remove" && i < argc) {
             w.begin_object().field("cmd", "channel_remove").field("name", std::string(argv[i]));
         } else {
-            std::cerr << "channels | channels add NAME FREQ [--mode M] [--use TEXT] [--unit khz|mhz|hz] [--service S]"
+            std::cerr << "channels | channels add NAME [--label L] [--use TEXT] [--service S] [--ant-rx 1|2] [--ant-tx 1|2]"
                          " | channels remove NAME\n";
             return 2;
         }

@@ -1820,17 +1820,11 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
         if (member.empty()) {
             text = bundle::format(b, me);
         } else {
-            auto card = member == me.station ? std::optional<station::Card>(station::card_of(me)) : core.card_for(member);
-            bool checked = member == me.station || core.card_verified(member);
-            if (card && checked && !b.freqs.empty()) {
-                state = "sealed";
-                if (sealed_n) *sealed_n = static_cast<int>(b.freqs.size());
-                text = bundle::format(b, me, &*card);
-            } else {
-                state = !card ? "no_card" : !checked ? "card_not_checked" : "none_held";
-                b.for_station = member;
-                text = bundle::format(b, me);
-            }
+            // Labels only: the core holds no frequency to seal (docs/api.md, Startup bundles).
+            state = "none_held";
+            if (sealed_n) *sealed_n = 0;
+            b.for_station = member;
+            text = bundle::format(b, me);
         }
         for (auto& f : b.freqs) f.second = 0;
         if (freqs) *freqs = state;
@@ -2031,16 +2025,8 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
         if (b.for_station != me.station) {
             freq_state = "sealed_to_other";
         } else {
-            std::vector<std::pair<std::string, int64_t>> fs;
-            std::string ferr;
-            if (bundle::open_freqs(b, me, fs, &ferr)) {
-                freq_state = "opened";
-                fa = bundle::apply_freqs(b, fs, ops->channels(), trusted, source, req["service"]);
-                for (auto& f : fs) f.second = 0;
-            } else {
-                freq_state = "not_opened";
-                a.problems.push_back("frequencies not opened: " + ferr);
-            }
+            // Labels only: sealed frequencies are the station controller's, left unread.
+            freq_state = "not_opened";
         }
     } else if (!b.for_station.empty()) {
         freq_state = b.for_station == me.station ? "none_for_you" : "none";
@@ -2117,6 +2103,8 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
     w.begin_array("problems");
     for (auto& p : a.problems) w.field("", p);
     w.end_array();
+    if (freq_state == "not_opened")
+        w.field("note", "frequencies and modes are the station controller's: this bundle's are left unread");
     if (fa.kept > 0)
         w.field("next", std::to_string(fa.kept) + " channel(s) here have a different frequency from the bundle and were "
                         "kept: " + b.by + "'s card isn't checked on this box. Check it by voice and load the bundle again "
@@ -3147,7 +3135,10 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                     std::ifstream f(idf);
                     std::error_code ec;
                     const bool there = std::filesystem::exists(idf, ec);
-                    w.field("identity_found", static_cast<bool>(f)).begin_array("addresses");
+                    // Whether it opened, taken before it is read: a stream read to
+                    // its end is in its fail state, which is not an error.
+                    const bool opened = static_cast<bool>(f);
+                    w.field("identity_found", opened).begin_array("addresses");
                     std::string line;
                     while (f && std::getline(f, line)) {
                         size_t i = line.find_first_not_of(" \t\r");
@@ -3162,7 +3153,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                         if (ok) w.field("", call);
                     }
                     w.end_array();
-                    if (there && !f) w.field("own_error", "can't read the identity file");
+                    if (there && !opened) w.field("own_error", "can't read the identity file");
                     else w.field_null("own_error");
                 }
                 w.field("station_id", x->station_id);

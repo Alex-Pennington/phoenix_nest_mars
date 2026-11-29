@@ -34,7 +34,7 @@ struct SheetResult {
     std::vector<std::string> names;            // book names, designators or net names, as stored
     std::vector<std::string> left_out;         // columns not imported (personal details and the like)
     std::vector<std::string> problems;         // "row 12: ...", never repeating a frequency
-    int frequencies_withheld = 0;              // schedule rows that gave a frequency, not a designator
+    int frequencies_withheld = 0;              // frequencies and modes read past, never stored (labels only)
 };
 
 // kind: "auto" (the default) or one of the four, applied to every sheet.

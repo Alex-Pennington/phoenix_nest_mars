@@ -99,6 +99,7 @@ bool ChannelPlan::load(std::string* error) {
             else cur += c;
         }
         if (p.size() < 5) continue;
+        // The old frequency and mode columns are carried over as they are.
         Channel c{p[0], std::atoll(p[1].c_str()), p[2], p[3], p[4]};
         // Antenna ports came later: a record without them is 1 and 1.
         c.ant_rx = p.size() > 5 && p[5] == "2" ? 2 : 1;
@@ -108,12 +109,29 @@ bool ChannelPlan::load(std::string* error) {
         // shape has none either.
         c.world = p.size() > 7 && valid_service_name(p[7]) ? p[7] : "";
         c.label = p.size() > 8 && valid_channel_label(p[8]) ? p[8] : "";
-        if (valid_designator(c.name) && c.hz > 0) ch_.push_back(c);
+        if (c.tuner_hz < 0) c.tuner_hz = 0;
+        if (valid_designator(c.name)) ch_.push_back(c);
     }
     return true;
 }
 
 bool ChannelPlan::save_locked(std::string* error) {
+    // The file as it was before the first write by labels: kept once, beside it.
+    {
+        std::ifstream have(path_);
+        const std::string keep = path_ + ".pre-labels";
+        std::ifstream kept(keep);
+        if (have && !kept) {
+            std::ofstream out(keep, std::ios::binary);
+            out << have.rdbuf();
+            out.close();
+            ::chmod(keep.c_str(), 0600);
+            if (!out) {
+                if (error) *error = "cannot keep a copy of " + path_ + " before writing it";
+                return false;
+            }
+        }
+    }
     std::string tmp = path_ + ".new";
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
@@ -122,7 +140,7 @@ bool ChannelPlan::save_locked(std::string* error) {
     }
     std::string out = std::string(kHead) + "\n";
     for (auto& c : ch_)
-        out += c.name + "|" + std::to_string(c.hz) + "|" + c.mode + "|" + c.use + "|" + c.source + "|" +
+        out += c.name + "|" + std::to_string(c.tuner_hz) + "|" + c.legacy_mode + "|" + c.use + "|" + c.source + "|" +
                std::to_string(c.ant_rx == 2 ? 2 : 1) + "|" + std::to_string(c.ant_tx == 2 ? 2 : 1) + "|" +
                c.world + "|" + c.label + "\n";
     bool ok = ::write(fd, out.data(), out.size()) == static_cast<ssize_t>(out.size()) && ::fsync(fd) == 0;
@@ -138,20 +156,14 @@ bool ChannelPlan::save_locked(std::string* error) {
 
 static bool check(Channel& c, std::string* error) {
     c.name = clean(c.name);
-    c.mode = clean(c.mode);
     c.use = clean(c.use);
     c.source = clean(c.source);
     if (!valid_designator(c.name)) {
         if (error) *error = "designator: 1 to 12 letters, digits or -, with a letter (CH01, P1)";
         return false;
     }
-    if (c.hz < 100000 || c.hz > 3000000000LL) {
-        if (error) *error = "channel " + c.name + ": no frequency it could read";
-        return false;
-    }
     if (compose::looks_like_frequency(c.use)) c.use.clear();
     if (c.use.size() > 40) c.use.resize(40);
-    if (c.mode.size() > 12) c.mode.resize(12);
     if (c.ant_rx < 0 || c.ant_rx > 2 || c.ant_tx < 0 || c.ant_tx > 2) {
         if (error) *error = "channel " + c.name + ": the tuner antenna is 1 or 2";
         return false;
@@ -173,6 +185,9 @@ static bool check(Channel& c, std::string* error) {
 // So are a world not given ("": what the plan held; a new channel must name one) and a label
 // not given.
 static void keep_antennas(Channel& c, const Channel* old) {
+    // Never from a request: what the plan held, or none.
+    c.tuner_hz = old ? old->tuner_hz : 0;
+    c.legacy_mode = old ? old->legacy_mode : std::string();
     if (c.ant_rx == 0) c.ant_rx = old ? old->ant_rx : 1;
     if (c.ant_tx == 0) c.ant_tx = old ? old->ant_tx : 1;
     if (c.world.empty() && old) c.world = old->world;  // a new channel names its own: no default
@@ -244,36 +259,15 @@ std::optional<Channel> ChannelPlan::get(const std::string& name) {
     return std::nullopt;
 }
 
-std::string ChannelPlan::designator_for(int64_t hz) {
+std::optional<Channel> ChannelPlan::by_label(const std::string& label) {
     std::lock_guard<std::mutex> g(mu_);
-    // A channel with no label is named by its designator; one with a label
-    // (an HFLink channel) is not a designator.
+    const std::string l = clean(label);
+    if (l.empty()) return std::nullopt;
     for (auto& c : ch_)
-        if (c.label.empty() && std::llabs(c.hz - hz) <= 50) return c.name;
-    return "";
-}
-
-std::string ChannelPlan::display_name_for(int64_t hz) {
-    std::lock_guard<std::mutex> g(mu_);
-    // A designator first; else a channel's label.
-    std::string labelled;
-    for (auto& c : ch_) {
-        if (std::llabs(c.hz - hz) > 50) continue;
-        if (c.label.empty()) return c.name;
-        if (labelled.empty()) labelled = c.label;
-    }
-    return labelled;
-}
-
-std::string ChannelPlan::service_for(int64_t hz) {
-    std::lock_guard<std::mutex> g(mu_);
-    std::string svc;
-    for (auto& c : ch_) {
-        if (std::llabs(c.hz - hz) > 50) continue;
-        if (!svc.empty() && svc != c.world) return "";
-        svc = c.world;
-    }
-    return svc;
+        if (!c.label.empty() && c.label == l) return c;
+    for (auto& c : ch_)
+        if (c.name == l) return c;
+    return std::nullopt;
 }
 
 size_t ChannelPlan::size() {

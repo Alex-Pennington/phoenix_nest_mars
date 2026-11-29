@@ -254,14 +254,22 @@ TunerOutcome TunerKeying::channel(const Channel& c) {
         o.steps.push_back("no tuner");
         return o;
     }
-    if (c.hz < kMinHz || c.hz > kMaxHz) {
+    // The departure in docs/api.md: the plan's old frequency column, to the
+    // tuner's local socket only. A channel added by label alone has none.
+    if (c.tuner_hz <= 0) {
+        o.code = "refused-range";
+        o.reason = "channel " + c.name + " has no frequency held for the tuner: the tuner wasn't told";
+        log(o.reason);
+        return o;
+    }
+    if (c.tuner_hz < kMinHz || c.tuner_hz > kMaxHz) {
         o.code = "refused-range";
         o.reason = "channel " + c.name + " is outside the tuner's range (1.8 to 54 MHz): the tuner wasn't told";
         log(o.reason);
         return o;
     }
     int rx = c.ant_rx == 2 ? 2 : 1, tx = c.ant_tx == 2 ? 2 : 1;
-    o.last = call("tuner_channel", args_of({{"freq_hz", std::to_string(c.hz)},
+    o.last = call("tuner_channel", args_of({{"freq_hz", std::to_string(c.tuner_hz)},
                                             {"ant_rx", std::to_string(rx)},
                                             {"ant_tx", std::to_string(tx)}}));
     if (!o.last.reached) {
@@ -616,7 +624,7 @@ std::optional<std::string> handle_tuner(TunerKeying* tk, const std::string& cmd,
         std::optional<Channel> c;
         if (auto bad = channel_of(c)) return bad;
         TunerOutcome o = tk->channel(*c);
-        c->hz = 0;
+        c->tuner_hz = 0;
         return reply_of(cmd, o, c->name);
     }
 
@@ -633,8 +641,9 @@ std::optional<std::string> handle_tuner(TunerKeying* tk, const std::string& cmd,
     if (cmd == "tuner_recall") {
         std::optional<Channel> c;
         if (auto bad = channel_of(c)) return bad;
-        long long hz = c->hz;
-        c->hz = 0;
+        long long hz = c->tuner_hz;
+        c->tuner_hz = 0;
+        if (hz <= 0) return refuse(cmd, "refused-range", "channel " + c->name + " has no frequency held for the tuner");
         if (hz < kMinHz || hz > kMaxHz)
             return refuse(cmd, "refused-range", "channel " + c->name + " is outside the tuner's range (1.8 to 54 MHz)");
         return reply_of(cmd, tk->link()->call(cmd, args_of({{"freq_hz", std::to_string(hz)}}), 30000));

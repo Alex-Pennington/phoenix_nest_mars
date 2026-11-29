@@ -141,7 +141,7 @@ int main() {
         v = parsed(api(*core, line));
         CHECK(!okv(v) && contains(str(v, "error"), "no table for service `nosuch`"));
     }
-    v = parsed(api(*core, R"({"cmd":"channel_put","name":"DR1","frequency":"7102.5","service":"drill","label":"DRILL-1"})"));
+    v = parsed(api(*core, R"({"cmd":"channel_put","name":"DR1","service":"drill","label":"DRILL-1"})"));
     CHECK(okv(v) && str(v, "service") == "drill");
     v = parsed(api(*core, R"({"cmd":"channels_list"})"));
     {
@@ -185,6 +185,13 @@ int main() {
     CHECK(!fs::exists(gale / "amateur/own_address.txt"));  // the amateur file is untouched
     v = parsed(api(*core, R"({"cmd":"identity_get","service":"drill"})"));
     CHECK(okv(v) && bl(v, "file_found") && sub(v, "addresses").arr.size() == 1);
+    // services_list: the file read, its calls listed, and no own_error.
+    {
+        const pna::JsonValue sl = parsed(api(*core, R"({"cmd":"services_list"})"));
+        const pna::JsonValue* dr = entry(sl, "drill");
+        CHECK(dr && bl(*dr, "identity_found") && sub(*dr, "addresses").arr.size() == 1);
+        CHECK(dr && dr->get("own_error") && dr->get("own_error")->type == pna::JsonValue::Type::Null);
+    }
     v = parsed(api(*core, R"({"cmd":"identity_get","service":"mars"})"));
     CHECK(!okv(v) && contains(str(v, "error"), "keys without a call of its own"));
     v = parsed(api(*core, R"({"cmd":"identity_get"})"));
@@ -209,7 +216,9 @@ int main() {
         CHECK(okv(v) && bl(v, "available") && str(v, "service") == "drill" && str(v, "world") == "drill" && no_freq(raw));
         CHECK(sub(v, "transmissions").arr.size() == 1 &&
               str(sub(v, "transmissions").arr[0], "service") == "drill" &&
-              str(sub(v, "transmissions").arr[0], "channel") == "DRILL-1");
+              // Labels only: the core's plan holds no dial, so a dial the scanner's plan
+              // doesn't name is "unlisted", never a frequency.
+              str(sub(v, "transmissions").arr[0], "channel") == "unlisted");
         v = parsed(api(*core, R"({"cmd":"word_feed","service":"amateur"})"));
         CHECK(okv(v) && !bl(v, "available"));  // the amateur log is its own, and there is none
         // The service's own call is known to be of that service.

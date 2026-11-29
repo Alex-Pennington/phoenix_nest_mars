@@ -396,31 +396,24 @@ static void drill(const fs::path& dir) {
     CHECK(A.call == "NCS-A" && C.call == "STA-C");
     JsonValue r;
 
-    // Net control enters its frequency card by hand, then the book and the net.
-    r = form(*A.core, "CHANNEL", {{"name", "p1"}, {"frequency", "5000.0"}, {"use", "PRIMARY"}});
-    CHECK(ok(r) && str(sub(r, "result"), "result") == "added" && str(sub(r, "result"), "mode") == "USB");
+    // Net control enters its channels by hand (labels only), then the book and the net.
+    r = form(*A.core, "CHANNEL", {{"name", "p1"}, {"use", "PRIMARY"}});
+    CHECK(ok(r) && str(sub(r, "result"), "result") == "added" && !sub(r, "result").get("mode"));
     CHECK(arr(r, "next_forms").size() == 2 && str(arr(r, "next_forms")[0], "form") == "CHANNEL");
-    r = form(*A.core, "CHANNEL", {{"name", "P2"}, {"frequency", "10"}, {"unit", "mhz"}, {"use", "SECONDARY"}});
+    r = form(*A.core, "CHANNEL", {{"name", "P2"}, {"use", "SECONDARY"}});
     CHECK(ok(r));
-    r = form(*A.core, "CHANNEL", {{"name", "S1"}, {"frequency", "2500"}, {"mode", "ale"}, {"use", "SCAN"}});
+    r = form(*A.core, "CHANNEL", {{"name", "S1"}, {"use", "SCAN"}, {"label", "SCAN-1"}});
     CHECK(ok(r));
     // A slip: the form names the field and repeats no value.
-    r = form(*A.core, "CHANNEL", {{"name", "P3"}, {"frequency", "99"}, {"unit", "KHZ"}});
-    CHECK(!ok(r) && str(arr(r, "problems")[0], "field") == "frequency" && !A.ops->channels().get("P3"));
-    r = form(*A.core, "CHANNEL", {{"name", "P 3"}, {"frequency", "7000"}, {"mode", "SSB"}});
-    CHECK(!ok(r) && arr(r, "problems").size() == 2);
-    // A frequency left blank keeps the one a channel holds (asks 27, 29), so
-    // the form doesn't ask for it; a new channel without one is refused by
-    // channel_put itself, and nothing is added.
-    r = call(*A.core, {{"cmd", "form_check"}, {"form", "CHANNEL"}, {"name", "P4"}});
-    CHECK(ok(r) && yes(r, "ready"));
-    r = form(*A.core, "CHANNEL", {{"name", "P4"}});
-    CHECK(!ok(r) && str(r, "error").find("frequency") != std::string::npos && !A.ops->channels().get("P4"));
-    // Opening P1 again fills in what's held, never its frequency.
+    r = form(*A.core, "CHANNEL", {{"name", "P 3"}});
+    CHECK(!ok(r) && !arr(r, "problems").empty() && str(arr(r, "problems")[0], "field") == "name");
+    // The form has no frequency, unit or mode field.
+    r = show(*A.core, "CHANNEL");
+    CHECK(ok(r) && !field_of(r, "frequency") && !field_of(r, "unit") && !field_of(r, "mode"));
+    // Opening P1 again fills in what's held.
     r = show(*A.core, "CHANNEL", "name", "P1");
     CHECK(ok(r) && yes(r, "prefilled") && str(*field_of(r, "use"), "value") == "PRIMARY");
-    CHECK(yes(*field_of(r, "frequency"), "has_value") && !field_of(r, "frequency")->get("value"));
-    CHECK(A.ops->channels().get("P2")->hz == 10000000);
+    CHECK(A.ops->channels().get("P2") && A.ops->channels().get("P2")->tuner_hz == 0);
 
     for (auto& [name, call] : std::vector<std::pair<std::string, std::string>>{
              {"NCS-A", "NCS-A"}, {"STA-B", "STA-B"}, {"STA-C", "STA-C"}}) {
@@ -499,23 +492,24 @@ static void drill(const fs::path& dir) {
     CHECK(ok(form(*A.core, "CARD_LOAD", {{"file", (stick / "STA-C-CARD.TXT").string()}})));
     CHECK(ok(form(*A.core, "CARD_CHECK", {{"station", "STA-C"}, {"fingerprint", C.fp}})));
 
-    // The startup bundle: B's own copy over the air, frequencies sealed to it.
+    // The startup bundle: B's own copy over the air. Labels only: no frequencies.
     r = form(*A.core, "BUNDLE_SEND", {{"to", "STA-B"}, {"label", "practice region"}});
-    CHECK(ok(r) && str(arr(sub(r, "result"), "sent")[0], "frequencies") == "sealed");
+    CHECK(ok(r) && str(arr(sub(r, "result"), "sent")[0], "frequencies") == "none_held");
     std::string bid = pick(*B.core, "BUNDLE_LOAD", "id");
     CHECK(!bid.empty());
     r = form(*B.core, "BUNDLE_LOAD", {{"id", bid}});
-    CHECK(ok(r) && yes(sub(r, "result"), "loaded") && str(sub(r, "result"), "frequencies") == "opened");
-    CHECK(num(sub(r, "result"), "frequencies_added") == 3);
-    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
+    CHECK(ok(r) && yes(sub(r, "result"), "loaded") && str(sub(r, "result"), "frequencies") != "opened");
+    // The bundle's channels are added by their label entry, in its service.
+    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->world == "mars" &&
+          B.ops->channels().get("P1")->tuner_hz == 0);
     CHECK(B.ops->sched_list().size() == 1 && B.ops->book_get("PRACTICE NET"));
     // C's copy on the stick, made for C: C's box asks first, as it hasn't checked A.
     r = form(*A.core, "BUNDLE_MAKE", {{"for", "STA-C"}, {"out", (stick / "region.pnb").string()}});
-    CHECK(ok(r) && str(sub(r, "result"), "frequencies") == "sealed");
+    CHECK(ok(r) && str(sub(r, "result"), "frequencies") == "none_held");
     r = form(*C.core, "BUNDLE_LOAD", {{"file", (stick / "region.pnb").string()}});
     CHECK(ok(r) && yes(sub(r, "result"), "needs_yes") && C.ops->book_list().empty());
     r = form(*C.core, "BUNDLE_LOAD", {{"file", (stick / "region.pnb").string()}, {"accept", "Y"}});
-    CHECK(ok(r) && str(sub(r, "result"), "frequencies") == "opened" && C.ops->channels().get("S1"));
+    CHECK(ok(r) && str(sub(r, "result"), "frequencies") != "opened" && C.ops->channels().get("S1"));
 
     // Key tape: sealed to B over the air, and handouts on the stick.
     r = form(*A.core, "NET_TAPE", {{"net", "practice net"},

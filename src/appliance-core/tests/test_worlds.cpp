@@ -139,10 +139,13 @@ struct FakeDecoder : ModemDriver {
         return true;
     }
     std::string describe() const override { return "fake decoder"; }
-    void hear(const std::string& capture, const std::string& bytes) {
+    void hear(const std::string& capture, const std::string& bytes, const std::string& label = "",
+              const std::string& service = "") {
         ModemDecode d;
         d.bytes = bytes;
         d.source = capture;
+        d.label = label;      // the capture's sidecar: its channel's label
+        d.service = service;  // and its service, when the engine wrote it
         d.waveform = "110A";
         if (cb.on_decode) cb.on_decode(d);
         if (cb.on_rx) cb.on_rx(bytes);
@@ -177,8 +180,8 @@ static void decode_path(const fs::path& dir) {
     z.set_ops(ops);
     std::string e;
     Channel m1, h1;
-    m1.name = "M1", m1.hz = 5100000, m1.world = "mars";
-    h1.name = "H1", h1.hz = 5200000, h1.world = "amateur";
+    m1.name = "M1", m1.world = "mars";
+    h1.name = "H1", h1.world = "amateur", h1.label = "HAM-ONE", h1.label_given = true;
     CHECK(ops->channels().put(m1, &e) && ops->channels().put(h1, &e));
     z.start();
     auto frame = [](const std::string& id, const std::string& body) {
@@ -190,11 +193,18 @@ static void decode_path(const fs::path& dir) {
         f.body = body;
         return encode(f);
     };
-    air->hear("a_5100kHz.m110a.0.bin", frame("TEST-FAR-1", "ON THE MARS CHANNEL"));
-    air->hear("b_5200kHz.m110a.0.bin", frame("TEST-FAR-2", "ON THE AMATEUR CHANNEL"));
+    // By label, never by dial: the capture's sidecar names the plan channel
+    // (M1 by its designator, H1 by its label), or gives its service outright.
+    air->hear("a_5100kHz.m110a.0.bin", frame("TEST-FAR-1", "ON THE MARS CHANNEL"), "M1");
+    air->hear("b_5200kHz.m110a.0.bin", frame("TEST-FAR-2", "ON THE AMATEUR CHANNEL"), "ham-one");
+    air->hear("e_5100kHz.m110a.0.bin", frame("TEST-FAR-3", "BY THE SIDECAR SERVICE"), "", "amateur");
+    air->hear("f_5100kHz.m110a.0.bin", frame("TEST-FAR-4", "A DIAL ALONE"));
     CHECK(wait_for([&] { return z.get("TEST-FAR-1") && z.get("TEST-FAR-2"); }));
     CHECK(z.get("TEST-FAR-1") && z.get("TEST-FAR-1")->world == "mars");
     CHECK(z.get("TEST-FAR-2") && z.get("TEST-FAR-2")->world == "amateur");
+    CHECK(wait_for([&] { return z.get("TEST-FAR-3") && z.get("TEST-FAR-4"); }));
+    CHECK(z.get("TEST-FAR-3") && z.get("TEST-FAR-3")->world == "amateur");
+    CHECK(z.get("TEST-FAR-4") && z.get("TEST-FAR-4")->world.empty());  // a dial names no channel here
     // The decode's own row, kept as it came, takes its capture's channel's service too.
     for (auto& m : z.list(100))
         if (m.state == "unverified" && has(m.body, "ON THE AMATEUR CHANNEL")) CHECK(m.world == "amateur");
@@ -205,8 +215,8 @@ static void decode_path(const fs::path& dir) {
     const std::string whole = acp127_to("STA-Z", "WHOLE ON MARS");
     std::string part = acp127_to("STA-Z", "CUT SHORT ON THE AMATEUR CHANNEL");
     part = part.substr(0, part.find("CUT SHORT") + 9);
-    air->hear("c_5200kHz.m110a.0.bin", part);
-    air->hear("d_5100kHz.m110a.0.bin", whole);
+    air->hear("c_5200kHz.m110a.0.bin", part, "HAM-ONE");
+    air->hear("d_5100kHz.m110a.0.bin", whole, "M1");
     std::optional<Message> cut, full;
     CHECK(wait_for(
         [&] {
@@ -724,8 +734,7 @@ int main() {
 
     // ---- received traffic takes the service of the channel it was heard on --
     {
-        ChannelPlan& cp = ops->channels();
-        CHECK(cp.service_for(5100000) == "mars" && cp.service_for(5200000) == "amateur" && cp.service_for(9999000).empty());
+        // By the capture's label, never its dial (decode_path checks each case).
         decode_path(dir);
     }
 

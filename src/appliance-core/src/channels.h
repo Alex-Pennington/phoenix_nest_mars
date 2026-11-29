@@ -1,10 +1,13 @@
-// The station's channel plan: each channel's designator and its frequency.
+// The station's channel plan: each channel's label entry, and nothing of the
+// radio (Network layer; docs/api.md, Services, "Channels belong to the link
+// controller; the core keeps labels only"). The channel table of record, with
+// each channel's frequency and mode, is the station controller's.
 //
-// Frequencies are controlled information. They live only here, in one file
-// beside the database (NAME.channels, mode 0600), and nothing that leaves the
-// engine carries them: the API, the log, the book and every message name a
-// channel by its designator only. The plan is filled from a frequency card
-// (mars_import.h) and is there for the radio side to tune by designator.
+// One file beside the database (NAME.channels, mode 0600). A file written
+// before keeps its frequency and mode columns: they are carried over as they
+// are on every write, never set from a client and never served. The one read
+// is the tuner's (tuner_hz, below), a written departure for one release.
+// Before the first write a copy is kept as NAME.channels.pre-labels.
 #pragma once
 
 #include <cstdint>
@@ -17,8 +20,11 @@ namespace pna {
 
 struct Channel {
     std::string name;     // the designator, upper case: what everyone else sees
-    int64_t hz = 0;       // controlled: never shown or sent
-    std::string mode;     // USB, LSB, ALE, DATA ...
+    // The file's old frequency column, carried over unchanged. Read only to tell
+    // the local LDG tuner daemon the channel (tuner.h), the departure in
+    // docs/api.md; never set from a request, never shown or sent. 0: none.
+    int64_t tuner_hz = 0;
+    std::string legacy_mode;  // the file's old mode column, carried over unread
     std::string use;      // what the card says it's for, frequency-free
     std::string source;   // which import it came from
     // The LDG tuner's antenna port for this channel (Alex: "assign the ant1
@@ -44,21 +50,15 @@ public:
     explicit ChannelPlan(std::string path);
     bool load(std::string* error);
     // Adds or replaces by designator and writes the file. False with *error
-    // for a bad designator, or a frequency outside 100 kHz to 3 GHz.
+    // for a bad designator. A channel's tuner_hz and legacy_mode are never
+    // taken from c: they keep what the plan held (none for a new channel).
     bool put(const Channel& c, std::string* error);
     bool put_all(const std::vector<Channel>& cs, std::vector<std::string>* errors);
     bool remove(const std::string& name);
     std::vector<Channel> list();
     std::optional<Channel> get(const std::string& name);
-    // The designator of a channel with no label on a frequency, when the plan
-    // holds one (within 50 Hz). A labelled channel is named by its label.
-    std::string designator_for(int64_t hz);
-    // The name to show for a frequency: a channel's designator, else a
-    // labelled channel's label, or "".
-    std::string display_name_for(int64_t hz);
-    // The service of the plan's channel on a dial (within 50 Hz), or "" when
-    // none is there, or channels of two services share it.
-    std::string service_for(int64_t hz);
+    // The channel whose label, else designator, is `label` (case folded).
+    std::optional<Channel> by_label(const std::string& label);
     size_t size();
 
 private:

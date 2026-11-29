@@ -181,13 +181,11 @@ std::map<std::string, std::string> prefill(Core& core, const forms::Library& lib
         for (auto& c : arr(held(core, flat({{"cmd", "channels_list"}})), "channels"))
             if (s_of(c, "name") == k) {
                 v["name"] = k;
-                v["mode"] = s_of(c, "mode");
                 v["use"] = s_of(c, "use");
                 for (auto f : {"ant_rx", "ant_tx"}) {
                     const JsonValue* a = c.get(f);
                     v[f] = a && a->type == JsonValue::Type::Number && a->n == 2 ? "2" : "1";
                 }
-                v["frequency?"] = "held";  // held here; never shown
                 v["service"] = s_of(c, "service");
                 v["label"] = s_of(c, "label");
             }

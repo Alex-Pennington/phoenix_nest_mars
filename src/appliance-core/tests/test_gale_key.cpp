@@ -308,6 +308,12 @@ struct Station {
         for (auto* p : {&gc.captures_dir, &gc.work_dir, &gc.outbox_dir}) fs::create_directories(*p);
         CoreConfig cc{name, (dir / (name + ".db")).string(), 3, 1, true};
         cc.ack_timeout_s = 600;
+        // A plan written before labels: P1's old frequency column stays, read only
+        // for the tuner (the departure in docs/api.md). Made-up dial.
+        {
+            std::ofstream plan(dir / (name + ".channels"));
+            plan << "PNA CHANNEL PLAN 1\nP1|5000000|USB|PRIMARY|card|1|1|mars|\n";
+        }
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
         core->set_services(test_services());
         core->set_ops(std::make_shared<Ops>(name, cc.db_path));
@@ -965,8 +971,13 @@ int main() {
             s.now = s.now + 2;
             return ok(call(*s.core, {{"cmd", "key_confirm"}, {"prepare_id", id}, {"confirm", "Y"}}));
         };
-        auto hear = [&](const std::string& name, const Frame& in) {
+        // The capture's sidecar names its channel by label (the core keeps no dial).
+        auto hear = [&](const std::string& name, const Frame& in, const std::string& label) {
             const std::string bytes = encode(in);
+            {
+                std::ofstream j(fs::path(s.gc.captures_dir) / (name + ".json"));
+                j << R"({"label":")" << label << R"("})";
+            }
             {
                 std::ofstream b(fs::path(s.gc.captures_dir) / (name + ".m110a.0.bin"), std::ios::binary);
                 b << bytes;
@@ -977,7 +988,7 @@ int main() {
         };
         // FARSTN is a MARS station in the book: an orderwire to it takes its service.
         CHECK(ok(call(*s.core, {{"cmd", "book_put"}, {"name", "FARSTN"}, {"kind", "station"}, {"world", "mars"}})));
-        // A message to us, heard on P1's dial (the capture's name carries it).
+        // A message to us, heard on P1 (the capture's sidecar names it).
         Frame in;
         in.type = FrameType::Msg;
         in.id = "FARSTN-7";
@@ -985,19 +996,19 @@ int main() {
         in.dst = "FFF";
         in.prec = 'R';
         in.body = "HELLO FFF";
-        hear("in_5000kHz", in);
+        hear("in_5000kHz", in, "P1");
         CHECK(wait_for([&] { return s.core->answer_bursts() == 1; }, 10000));
         {
             auto m = s.core->get("FARSTN-7");
             CHECK(m && m->world == "mars");
         }
-        // One heard on an amateur channel's dial is of the amateur service, and no
+        // One heard on an amateur channel is of the amateur service, and no
         // automatic ACK answers it.
         Frame ham = in;
         ham.id = "TEST-HAM3-1";
         ham.src = "TEST-HAM3";
         ham.body = "HELLO FROM THE HAM SIDE";
-        hear("ham_15000kHz", ham);
+        hear("ham_15000kHz", ham, "AMX");
         CHECK(wait_for([&] { return s.core->get("TEST-HAM3-1").has_value(); }, 10000));
         CHECK(s.core->get("TEST-HAM3-1")->world == "amateur");
         std::string err;
@@ -1038,7 +1049,7 @@ int main() {
             un.id = "TEST-HAM5-1";
             un.src = "TEST-HAM5";
             un.body = "HEARD ON NO CHANNEL OF THE PLAN";
-            hear("un_9999kHz", un);
+            hear("un_9999kHz", un, "");
             CHECK(wait_for([&] { return s.core->get("TEST-HAM5-1").has_value(); }, 10000));
             CHECK(s.core->get("TEST-HAM5-1")->world.empty());
             // Refused before it is even written: an ACK is MARS only until stage 5.
@@ -1055,7 +1066,7 @@ int main() {
             Frame m8 = in;
             m8.id = "FARSTN-8";
             m8.body = "HELLO AGAIN FFF";
-            hear("in8_5000kHz", m8);
+            hear("in8_5000kHz", m8, "P1");
             CHECK(wait_for([&] { return has(s.events_text(), "ack to FARSTN written to the outbox as") &&
                                         s.core->get("FARSTN-8").has_value(); },
                            10000));

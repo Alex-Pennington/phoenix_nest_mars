@@ -155,10 +155,10 @@ or check signatures with another station:
 keymaster: the box asks about each one, and takes no tape until you accept.
 Accept only after you have read the fingerprint back with a voice you know,
 or in person. A bundle from a station you haven't checked loads only with
-`--yes`, and changes no card or key either way. A bundle made for you carries
-the frequencies sealed to your card, so your channel plan fills in with no
-frequency card; to get one, send your card to the net's keymaster and check
-it by voice.
+`--yes`, and changes no card or key either way. A bundle carries the
+channels' designators and uses, never their frequencies: this box keeps
+channel labels only, and frequencies are the station controller's channel
+table.
 
 When a key for today is loaded, the Messages panel offers codress, and every
 message you send is signed. Keymasters, see docs/crypto.md for making tapes
@@ -180,10 +180,11 @@ spreadsheet or text, one at a time:
     appliance-cli import frequency-card.csv
     appliance-cli import net-schedule.xlsx
 
-Load the frequency card before the schedule. The reply says what each file
-was taken for, how many entries went in, and any row it couldn't use.
-Personal details in a roster are left out. Frequencies are kept in their own
-file, and everything else names channels by designator. docs/formats.md says
+The reply says what each file was taken for, how many entries went in, and
+any row it couldn't use. Personal details in a roster are left out. A
+frequency card gives each channel's designator and use only: its
+frequencies and modes are never stored here (they are the station
+controller's), and the reply counts them in `frequencies_withheld`. docs/formats.md says
 what each file should look like.
 
 ## 6. Backups

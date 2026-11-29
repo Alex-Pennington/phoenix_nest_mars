@@ -83,9 +83,8 @@ std::string Core::without_dial_tags(const std::string& text) {
         size_t j = i;
         while (j < text.size() && !stop(text[j])) ++j;
         const std::string tok = text.substr(i, j - i);
-        if (const int64_t hz = dial_tag_hz(tok)) {
-            const std::string des = ops_ ? ops_->channels().display_name_for(hz) : std::string();
-            out += des.empty() ? "a capture" : "a capture on " + des;
+        if (dial_tag_hz(tok)) {
+            out += "a capture";  // the core keeps no dial to name it by (labels only)
         } else {
             out += tok;
         }
@@ -312,10 +311,16 @@ std::string Core::radio_label_locked() {
     return r.known ? r.label : std::string();
 }
 
-std::string Core::heard_service(const std::string& source) {
-    const int64_t hz = dial_tag_hz(source);
-    if (!hz || !ops_) return "";
-    return ops_->channels().service_for(hz);
+std::string Core::heard_service(const ModemDecode& d) {
+    // By label, never by dial (docs/api.md, Services, "Received traffic"): the
+    // capture's own service, else its label's channel in the plan.
+    std::shared_ptr<const Services> s = std::atomic_load(&services_);
+    std::string svc = d.service;
+    for (auto& c : svc) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (!svc.empty() && s && s->valid(svc)) return svc;
+    if (!d.label.empty() && ops_)
+        if (auto c = ops_->channels().by_label(d.label)) return c->world;
+    return "";
 }
 
 std::string Core::submit_codress(const std::string& to, char prec, const std::string& codress,
@@ -1234,7 +1239,7 @@ void Core::decode_in(const ModemDecode& d) {
     // same bytes hold (handle_rx, next) take it too.
     // A decode names its channel by its capture's dial: no plan channel on
     // that dial is no service. --rx-service is for links that name no channel.
-    pending_service_ = heard_service(d.source);
+    pending_service_ = heard_service(d);
     pending_decode_ = true;
     rx_service_ = pending_service_;  // the decode's own row
     if (store_.exists(id)) {
