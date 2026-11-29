@@ -338,6 +338,34 @@ class ReceiverByHand(unittest.TestCase):
         self.assertEqual(self.rx.c["resyncs"], 1)
         self.assertLessEqual(self.rx.queued_frames(), rtp.MAX_QUEUED)
 
+    def test_a_backlog_is_trimmed_back_to_the_target(self):
+        # Har after a boot, 2026-11-29: the sender caught up a 0.4 s backlog at once, and the
+        # steering would have drained it at 1 ms a second. Fed 0.5 s at once, then steady.
+        blocks = [self.block() for _ in range(200)]
+        for k in range(50):
+            self.feed(100 + k, 5000 + k * FR, blocks[k])
+        for k in range(50, 200):
+            self.feed(100 + k, 5000 + k * FR, blocks[k])
+            for _ in range(2):
+                self.rx.pump()
+                self.sink.consume(FR // 2)
+                self.rx.t_ctl -= 0.6                    # make control() act each pass
+                self.rx.control()
+                self.t[0] += 0.005
+        self.assertGreater(self.rx.c["trimmed_frames"], 0)
+        self.assertEqual(self.rx.c["trimmed_frames"] % FR, 0)
+        fill_ms = (self.sink.delay() + self.rx.queued_frames()) * 1000 / rtp.RATE
+        self.assertLess(fill_ms, 40 + rtp.TRIM_MS)
+
+    def test_a_clock_step_resets_the_epoch(self):
+        e = rtp.Epoch()
+        for i in range(100):
+            e.add(1000.0 + i * 0.01, 500.0 + (i % 3) * 1e-4)
+        self.assertAlmostEqual(e.value(), 500.0)
+        e.add(1001.5, 500.0 + 165062.47)                  # chrony steps the clock
+        self.assertEqual(e.steps, 1)
+        self.assertAlmostEqual(e.value(), 500.0 + 165062.47)
+
     def test_a_new_ssrc_is_a_new_stream(self):
         self.run_stream(list(range(8)))
         self.feed(9, 999999, self.block(), ssrc=0x9999)
