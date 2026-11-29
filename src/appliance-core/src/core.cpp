@@ -16,6 +16,7 @@
 #include "route.h"
 
 #include <algorithm>
+#include <iostream>
 #include <cctype>
 #include <ctime>
 #include <filesystem>
@@ -96,8 +97,27 @@ std::string Core::without_dial_tags(const std::string& text) {
 void Core::log(const std::string& msg_id, const std::string& raw) {
     // caller holds mu_ (the store is not shared across threads otherwise)
     const std::string text = without_dial_tags(raw);
-    store_.log_event(msg_id, text);
+    // A log line the store can't take (locked past its wait) is lost, said
+    // on stderr: the work that logged it goes on.
+    try {
+        store_.log_event(msg_id, text);
+    } catch (const std::exception& e) {
+        std::cerr << "appliance-core: log line not stored (" << e.what() << "): " << text << "\n";
+    }
     if (log_fn_) log_fn_(msg_id.empty() ? text : msg_id + ": " + text);
+}
+
+// A thread of the core's own (the loop, a modem callback) runs f: what it
+// throws is said and the thread goes on. Nothing thrown may end the process.
+template <class F>
+static void guarded(const char* where, F&& f) {
+    try {
+        f();
+    } catch (const std::exception& e) {
+        std::cerr << "appliance-core: " << where << " failed, carrying on: " << e.what() << "\n";
+    } catch (...) {
+        std::cerr << "appliance-core: " << where << " failed, carrying on\n";
+    }
 }
 
 void Core::start() {
@@ -120,15 +140,15 @@ void Core::start() {
         }
     }
     ModemDriver::Callbacks cb;
-    cb.on_rx = [this](const std::string& b) { handle_rx(b); };
-    cb.on_decode = [this](const ModemDecode& d) { decode_in(d); };
-    cb.on_tx_done = [this](bool ok, const std::string& e) { handle_tx_done(ok, e); };
+    cb.on_rx = [this](const std::string& b) { guarded("receive", [&] { handle_rx(b); }); };
+    cb.on_decode = [this](const ModemDecode& d) { guarded("decode", [&] { decode_in(d); }); };
+    cb.on_tx_done = [this](bool ok, const std::string& e) { guarded("send done", [&] { handle_tx_done(ok, e); }); };
     cb.on_tx_written = [this](const std::string& burst) {
         std::lock_guard<std::mutex> g(mu_);
         written_burst_ = burst;
     };
     cb.on_key_result = [this](const std::string& burst, bool keyed, const std::string& why) {
-        handle_key_result(burst, keyed, why);
+        guarded("key result", [&] { handle_key_result(burst, keyed, why); });
     };
     cb.on_event = [this](const std::string& t) {
         std::lock_guard<std::mutex> g(mu_);
@@ -810,7 +830,7 @@ void Core::tick() {
 
 void Core::loop() {
     while (running_) {
-        tick();
+        guarded("tick", [this] { tick(); });
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }

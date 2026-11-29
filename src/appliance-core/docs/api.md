@@ -5,6 +5,9 @@ One JSON object per line over TCP on 127.0.0.1 (port 4100 unless
 the web port: see "Web port" below. Every reply is one line with `"ok"`; on
 `"ok": false` it also has `"error"`. Request values may be strings, numbers or
 booleans; multi-line values are strings with `\n`.
+A call that fails inside the core (its store stayed locked past its wait,
+say) answers `{"ok":false,"error":"not done: <why>"}`; the connection and the
+core go on, and the call may be sent again.
 
 Every reply also ends with `"store_mode"`: `"real"`, or `"training"` when the
 practice station answered it. Any request may carry `"expect_store"`
