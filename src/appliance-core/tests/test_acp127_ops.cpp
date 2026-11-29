@@ -185,10 +185,14 @@ static void handling_and_expiry(const fs::path& dir) {
         cfg.expire_h = 2;
     });
     std::string err;
+    // EMCON while they are filed and held: the core is running, and on a
+    // loaded host its tick would otherwise send one before hold() reaches it.
+    c->set_emcon(true);
     std::string late = c->submit("STA-B", 'R', "LATE BUT NOT EXPIRED", &err, SendOpts::in("mars"));
     std::string old = c->submit("STA-B", 'R', "TOO OLD TO SEND", &err, SendOpts::in("mars"));
     std::string fresh = c->submit("STA-B", 'R', "JUST FILED", &err, SendOpts::in("mars"));
     CHECK(c->hold(late, &err) && c->hold(old, &err) && c->hold(fresh, &err));
+    c->set_emcon(false);
     age(dir / "NCS-A.db", late, 90 * 60);
     age(dir / "NCS-A.db", old, 3 * 3600);
     CHECK(wait_for([&] { return state_of(*c, old) == "expired"; }));
