@@ -54,6 +54,10 @@ public:
     virtual bool send(const std::string& bytes) = 0;
     // Short text for status, e.g. "MS-DMT 127.0.0.1:4998/4999 600S".
     virtual std::string describe() const = 0;
+    // A burst on_tx_written named has its final result (keyed, or refused):
+    // a modem that writes burst files removes that one. Never called for a
+    // burst whose result is unknown, which may still be settled from it.
+    virtual void drop_burst(const std::string& burst) { (void)burst; }
 };
 
 }  // namespace pna

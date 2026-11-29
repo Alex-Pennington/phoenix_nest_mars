@@ -462,6 +462,13 @@ struct Station {
         CHECK(wait_for([&] { return state(id) == "written"; }, 10000));
         return id;
     }
+    // The burst file of a message still written (KeyItem::burst), "" when none.
+    std::string burst_of(const std::string& id) {
+        KeyItem it;
+        std::string why;
+        return core->key_item(id, "", it, &why) ? it.burst : std::string();
+    }
+    bool in_outbox(const std::string& burst) { return !burst.empty() && fs::exists(fs::path(gc.outbox_dir) / burst); }
     std::string events_text() {
         std::string all;
         for (auto& e : core->events(0, 5000)) all += e.text + "\n";
@@ -528,6 +535,8 @@ int main() {
         std::string prep;
         const std::string id = s.written("FARSTN", "KEY ME ON SIS");
         CHECK(s.core->get(id)->channel.empty());  // the controller chooses it
+        const std::string id_burst = s.burst_of(id);
+        CHECK(id_burst.size() > 6 && id_burst.compare(id_burst.size() - 6, 6, ".frame") == 0 && s.in_outbox(id_burst));
         JsonValue v = s.y(id, &prep);
         JsonValue cf = sub(parsed(prep), "confirm");
         if (str(cf, "channel") != "P1") std::cout << "  prepare: " << prep << "\n";
@@ -547,6 +556,8 @@ int main() {
         auto m = s.core->get(id);
         CHECK(m && m->sends == 1 && m->next_try_at > 0);
         CHECK(has(s.events_text(), "keyed by the station controller on P1: sent, waiting for ack"));
+        // The keyed result is final: the core's frame file is gone from the outbox.
+        CHECK(!s.in_outbox(id_burst));
         // Nothing went to the local socket for a send: no prepare, key or cancel.
         CHECK(f.count_json("prepare") == 0 && f.count_json("key") == 0 && f.count_json("cancel") == 0);
         CHECK(!ok(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", id}})));
@@ -562,11 +573,14 @@ int main() {
         // ---- REJECTED -> failed, with the controller's sentence from status.last
         f.mode = "reject";
         const std::string rj = s.written("FARSTN", "REJECT ME");
+        const std::string rj_burst = s.burst_of(rj);
+        CHECK(s.in_outbox(rj_burst));
         v = s.y(rj);
         CHECK(flag(v, "ok") && flag(v, "asked"));
         CHECK(wait_for([&] { return s.state(rj) == "failed"; }, 5000));
         m = s.core->get(rj);
         CHECK(m && has(m->last_error, "not keyed: refused: channel P1: passband outside the data segments"));
+        CHECK(!s.in_outbox(rj_burst));  // a reject is final too
 
         // ---- the status strip's hourly room counts the controller's keys: two keyed
         //      (one in each service), the refused one not. Each fixture service allows 12.
@@ -708,6 +722,7 @@ int main() {
         f.mode = "hold";
         const size_t h0 = f.count_reqs();
         const std::string ho = s.written("FARSTN", "NO ANSWER AND NO WORD");
+        const std::string ho_burst = s.burst_of(ho);
         CHECK(flag(s.y(ho), "asked"));
         const std::string hk = s.written("FARSTN", "NO ANSWER BUT KEYED");
         CHECK(flag(s.y(hk), "asked"));
@@ -723,6 +738,7 @@ int main() {
         CHECK(wait_for([&] { return s.state(ho) == "failed"; }, 5000));
         CHECK(s.core->get(ho)->last_error == kSisResultUnknown);
         CHECK(has(s.events_text(), "no answer from the station controller within 5 s"));
+        CHECK(s.in_outbox(ho_burst));  // unknown: kept, a late answer is read against it
         // The grace past the TTL covers the longest key and gale-key's order timeout.
         CHECK(SisLinkConfig().answer_grace_s >= 120 + 150);
 

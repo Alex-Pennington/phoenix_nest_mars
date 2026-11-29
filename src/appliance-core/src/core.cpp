@@ -1058,6 +1058,7 @@ void Core::key_answers(bool machine_on) {
                     log(x->second.about, x->second.what + " (" + it.burst + ") not accepted by the controller: " +
                                              no_frequency(rep.reason));
                     answer_bursts_.erase(x);
+                    modem_->drop_burst(it.burst);  // final: its file is done with
                     return;
                 }
                 x->second.asked = false;
@@ -1108,6 +1109,7 @@ void Core::key_automatic() {
                                             no_frequency(rep.reason.empty() ? "no reason given" : rep.reason);
                     store_.set_state(it.msg_id, "failed", why);
                     log(it.msg_id, it.burst + " " + why + "; failed (requeue to try again)");
+                    modem_->drop_burst(it.burst);  // final: a requeue writes a new one
                     return;
                 }
                 store_.unclaim_key(it.msg_id, it.burst);
@@ -1129,6 +1131,17 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     std::lock_guard<std::mutex> g(mu_);
     auto id = store_.id_by_burst(burst);
     auto m = id ? store_.get(*id) : std::nullopt;
+    // A result, keyed or refused, is final for this burst: the core's outbox
+    // file (BURST.frame, or BURST.wav on link = burst) is removed, as nothing
+    // else does. A requeue writes a new one. Only a burst the core knows of.
+    struct Drop {
+        ModemDriver* modem;
+        std::string burst;
+        bool known;
+        ~Drop() {
+            if (known) modem->drop_burst(burst);
+        }
+    } drop{modem_.get(), burst, m.has_value() || answer_bursts_.count(burst) > 0};
     // From the station controller a keyed result's why names the channel it keyed on.
     const bool sis = by != "gale-key";
     const std::string kd = "keyed by " + by + (sis && keyed && !why.empty() ? " on " + why : std::string());

@@ -2204,6 +2204,14 @@ That answer is the result:
   live bounds only the wait before the key starts, and the answer comes after the key.
 - A result for an ack or orderwire is logged only.
 - `status` counts `written`.
+- **The outbox file goes with a final result.** The core writes each frame to its outbox as
+  `BURST.frame` (`BURST.wav` on `link = burst`), and nothing else removes it: the controller
+  takes the bytes over SIS and removes only its own burst files, and gale-key only its own
+  48 kHz copy. A confirm or a reject (or `BURST.key.json` keyed or refused, or a refusal at
+  gale-key's accept) is final for that burst, so the core removes its file then, whatever
+  state the message is in now. A requeue writes a new one. A result that is unknown keeps the
+  file, because a late answer, or the settling below after a restart, reads the frame's
+  sha256 from it. A burst the core holds no row or answer for is left alone.
 
 **A frame nobody is waiting on.** A message `written` and handed down when the core stops has
 no one waiting for its SIS answer. Nor has one whose answer did not come in time, or whose
