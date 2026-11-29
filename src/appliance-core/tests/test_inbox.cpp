@@ -363,7 +363,11 @@ int main() {
     CHECK(ok(ml) && len(ml, "events") >= 1);
     for (auto& ev : ml.get("events")->arr) CHECK(str(ev, "id") == s31 || str(ev, "text").find("0031") != std::string::npos);
     JsonValue tail = call(a, {{"cmd", "log"}, {"stream", "io"}, {"after", std::to_string(static_cast<long long>(num(io, "last")))}});
-    CHECK(ok(tail) && len(tail, "events") == 0);
+    // Only lines newer than the cursor. Not "none": the core runs on, and on
+    // a loaded host a line can be logged between the two calls.
+    CHECK(ok(tail) && tail.get("events"));
+    if (tail.get("events"))
+        for (auto& ev : tail.get("events")->arr) CHECK(num(ev, "seq") > num(io, "last"));
     CHECK(!ok(call(a, {{"cmd", "log"}, {"stream", "everything"}})));
     CHECK(ok(call(a, {{"cmd", "log"}})));  // the plain call, unchanged
 
