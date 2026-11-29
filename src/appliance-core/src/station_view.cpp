@@ -1529,47 +1529,100 @@ std::string listing_of(const std::vector<RecFolder>& folders, const Recording& r
     return fs::is_regular_file(l, ec) ? l.string() : "";
 }
 
-// The radios the folders' recordings came from, by the station controller's
-// status (station-controller.md, the radio table): the scanner's captures from
-// the receive-only radio its own driver runs (a row with a `services` list),
-// when there is one such; a radio recordings folder's from the radio the
-// receive schedule drives (a radio the controller drives itself: the one that
-// transmits, else the first by name), when the station has one such folder.
-// "" when the status does not settle it.
+// A folder name as the radio table's recordings_dir allows it
+// (station-controller.md): lower-case letters, digits, _ and -, at most 32,
+// starting with a letter or digit.
+bool recordings_dir_name(const std::string& n) {
+    if (n.empty() || n.size() > 32) return false;
+    for (size_t i = 0; i < n.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(n[i]);
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if (!alnum && (i == 0 || (c != '_' && c != '-'))) return false;
+    }
+    return true;
+}
+
+std::string name_list(const std::vector<std::string>& v) {
+    std::string o;
+    for (size_t i = 0; i < v.size(); ++i) o += (i ? (i + 1 == v.size() ? " and " : ", ") : "") + v[i];
+    return o;
+}
+
+// The radios the folders' recordings came from. The scanner's captures: the
+// receive-only radio its own driver runs (a status row with a `services`
+// list), when there is one such. Each radio recordings folder's (Data link):
+// the radio table's row whose recordings_dir is the folder's own name, a row
+// with none reading as kLegacyRecordingsDir (station-controller.md, "Each
+// radio's recordings folder"); of several such rows, those that set it
+// outright, then those the controller drives by CAT (a status row with no
+// `services` list); the one left. A folder no row names: the station's one
+// radio the controller drives by CAT, when it has exactly one. "" where that
+// does not settle it, with a why naming the folder. No radio or folder name
+// is built in here: both come from the table and the status.
 struct RecRadios {
-    std::string scanner, recorder;
-    std::string why;  // why one is "", when it is
+    std::string scanner, scanner_why;
+    std::vector<std::string> of, why_of;  // by folder index; "" for a scanner folder
+    const std::string& radio(const std::vector<RecFolder>& folders, size_t i) const {
+        return folders[i].radio ? of[i] : scanner;
+    }
+    const std::string& why(const std::vector<RecFolder>& folders, size_t i) const {
+        return folders[i].radio ? why_of[i] : scanner_why;
+    }
 };
 RecRadios rec_radios(Core& core, const std::vector<RecFolder>& folders) {
     RecRadios out;
+    out.of.assign(folders.size(), "");
+    out.why_of.assign(folders.size(), "");
     GaleKey* gk = core.gale_key();
-    if (!gk) {
-        out.why = "no station controller is set up for this station (controller-socket)";
-        return out;
-    }
-    ControllerStatus cs = gk->controller_status();
-    if (!cs.answered) {
-        out.why = "the station controller hasn't reported its radios yet";
-        return out;
-    }
-    std::vector<std::string> own_driver, driven, sends;
+    ControllerStatus cs;
+    if (gk) cs = gk->controller_status();
+    const std::string status_why = !gk ? "no station controller is set up for this station (controller-socket)"
+                                       : "the station controller hasn't reported its radios yet";
+    std::vector<std::string> own_driver, cat;
     for (auto& r : cs.radios) {
         if (r.no_cat && !r.transmit) own_driver.push_back(printable(r.radio));
-        if (!r.no_cat) {
-            driven.push_back(printable(r.radio));
-            if (r.transmit) sends.push_back(printable(r.radio));
-        }
+        if (!r.no_cat) cat.push_back(printable(r.radio));
     }
-    std::sort(driven.begin(), driven.end());
-    std::sort(sends.begin(), sends.end());
-    if (own_driver.size() == 1) out.scanner = own_driver[0];
-    int radio_folders = 0;
-    for (auto& f : folders) radio_folders += f.radio;
-    if (radio_folders == 1) out.recorder = !sends.empty() ? sends[0] : !driven.empty() ? driven[0] : "";
-    if (out.scanner.empty() || out.recorder.empty())
-        out.why = radio_folders > 1 ? "the station has more than one radio recordings folder: the station controller's "
-                                      "status does not say which radio made which"
-                                    : "the station controller's status names no single radio for these recordings";
+    std::sort(cat.begin(), cat.end());
+    if (!cs.answered) out.scanner_why = status_why;
+    else if (own_driver.size() == 1) out.scanner = own_driver[0];
+    else out.scanner_why = "the station controller's status names no single radio for the scanner's captures";
+    const RadioTable table = radio_table();
+    for (size_t i = 0; i < folders.size(); ++i) {
+        if (!folders[i].radio) continue;
+        const std::string name = fs::path(norm_dir(folders[i].dir)).filename().string();
+        std::vector<const TableRadio*> rows;
+        for (auto& r : table.radios)
+            if (!r.recordings_dir.empty() && r.recordings_dir == name) rows.push_back(&r);
+        if (rows.size() > 1 && std::any_of(rows.begin(), rows.end(), [](const TableRadio* r) { return r->recordings_dir_set; }))
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [](const TableRadio* r) { return !r->recordings_dir_set; }),
+                       rows.end());
+        if (rows.size() > 1) {
+            std::vector<const TableRadio*> by_cat;
+            for (auto* r : rows)
+                if (std::find(cat.begin(), cat.end(), r->radio) != cat.end()) by_cat.push_back(r);
+            if (!by_cat.empty()) rows = by_cat;
+        }
+        if (rows.size() == 1) {
+            out.of[i] = rows[0]->radio;
+            continue;
+        }
+        const std::string folder = "the recordings folder " + printable(name);
+        if (rows.size() > 1) {
+            std::vector<std::string> n;
+            for (auto* r : rows) n.push_back(r->radio);
+            out.why_of[i] = folder + " is named by more than one radio-table row (" + name_list(n) +
+                            ": recordings_dir), so which radio made it is not settled";
+            continue;
+        }
+        const std::string unnamed = folder + " is named by no radio-table row (recordings_dir" +
+                                    (table.read ? std::string() : ": " + table.why) + ")";
+        if (!cs.answered) out.why_of[i] = unnamed + ", and " + status_why;
+        else if (cat.size() == 1) out.of[i] = cat[0];
+        else if (cat.empty()) out.why_of[i] = unnamed + ", and the station controller drives no radio by CAT";
+        else out.why_of[i] = unnamed + ", and the station controller drives more than one radio by CAT (" +
+                             name_list(cat) + ")";
+    }
     return out;
 }
 
@@ -1617,26 +1670,34 @@ StreamHeads stream_heads(Core& core, const Paths& p, const std::vector<std::stri
     const std::vector<RecFolder> folders = rec_folders(core, p);
     const RecRadios radios = rec_radios(core, folders);
     std::map<std::string, std::set<std::string>> claims;  // head -> radios
-    for (auto& f : folders) {
-        if (!f.radio || !f.there || radios.recorder.empty()) continue;
-        std::vector<std::string> ls;
+    // Each radio's listings, from every folder that is its, newest first
+    // across them (a name starts with its UTC start).
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> listings;  // radio -> (name, path)
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const RecFolder& f = folders[i];
+        if (!f.radio || !f.there || radios.of[i].empty()) continue;
+        std::vector<std::pair<std::string, std::string>> ls;
         std::error_code ec;
         for (auto& e : fs::directory_iterator(fs::path(f.dir) / "captures", ec)) {
             const std::string n = e.path().filename().string();
-            if (!n.empty() && n[0] != '.' && has_suffix(n, ".modems.json")) ls.push_back(e.path().string());
+            if (!n.empty() && n[0] != '.' && has_suffix(n, ".modems.json")) ls.push_back({n, e.path().string()});
         }
-        std::sort(ls.rbegin(), ls.rend());  // names start with the UTC start: newest first
-        int read = 0;
+        std::sort(ls.rbegin(), ls.rend());
+        if (ls.size() > static_cast<size_t>(kHeadListings)) ls.resize(kHeadListings);
+        auto& all = listings[radios.of[i]];
+        all.insert(all.end(), ls.begin(), ls.end());
+    }
+    for (auto& [radio, ls] : listings) {
+        std::stable_sort(ls.begin(), ls.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (auto& l : ls) {
-            if (read++ >= kHeadListings) break;
             JsonValue v;
             double mt = 0;
             std::string why;
-            if (!read_json_file(l, &v, &mt, &why)) continue;
+            if (!read_json_file(l.second, &v, &mt, &why)) continue;
             const std::string h = stream_head(str(v, "stream"));
             if (h.empty()) continue;
-            claims[h].insert(radios.recorder);
-            auto& hs = out.heads[radios.recorder];
+            claims[h].insert(radio);
+            auto& hs = out.heads[radio];
             if (std::find(hs.begin(), hs.end(), h) == hs.end()) hs.push_back(h);
         }
     }
@@ -1838,7 +1899,9 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         for (auto& f : folders) {
             w.begin_object().field("kind", f.radio ? "radio" : "scanner");
             text_or_null(w, "service", f.service);
-            text_or_null(w, "source", f.radio ? radios.recorder : radios.scanner);
+            const size_t i = static_cast<size_t>(&f - folders.data());
+            text_or_null(w, "source", radios.radio(folders, i));
+            if (f.radio && radios.of[i].empty()) w.field("source_why", radios.why_of[i]);
             w.field("fallback", f.fallback).field("there", f.there).end_object();
         }
         w.end_array();
@@ -1865,10 +1928,17 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     // folders with no recording in them (a station with no scanner, its
     // captures folder empty) leaves every row with a source.
     {
-        bool unnamed = false;
+        std::vector<std::string> whys;
         for (auto& r : all)
-            if ((folders[r.folder].radio ? radios.recorder : radios.scanner).empty()) unnamed = true;
-        if (unnamed) w.field("source_why", radios.why);
+            if (radios.radio(folders, r.folder).empty()) {
+                const std::string& y = radios.why(folders, r.folder);
+                if (std::find(whys.begin(), whys.end(), y) == whys.end()) whys.push_back(y);
+            }
+        if (!whys.empty()) {
+            std::string y;
+            for (auto& x : whys) y += (y.empty() ? "" : "; ") + x;
+            w.field("source_why", y);
+        }
     }
     write_folders();
     std::map<std::string, std::set<std::string>> files;  // folder -> its files, read once each
@@ -1885,8 +1955,9 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         const RecFolder& f = folders[r.folder];
         // The id is of the file's own name; the name shown has its dial named.
         w.begin_object().field("id", r.id()).field("name", name_dials(r.base, names));
-        const std::string source = f.radio ? radios.recorder : radios.scanner;
+        const std::string source = radios.radio(folders, r.folder);
         text_or_null(w, "source", source);
+        if (f.radio && source.empty()) w.field("source_why", radios.why_of[r.folder]);
         if (fb_set || any_fb) w.field("fallback", f.fallback);
         auto sz = fs::file_size(r.sound(), ec);
         if (ec) w.field_null("size");
@@ -2213,7 +2284,7 @@ void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::str
     ChannelNames names(core);
     const RecRadios radios = rec_radios(core, folders);
     w.begin_object("capture").field("id", hit->id()).field("source", printable(source));
-    text_or_null(w, "radio", folders[hit->folder].radio ? radios.recorder : radios.scanner);
+    text_or_null(w, "radio", radios.radio(folders, hit->folder));
     JsonValue d;
     double mt = 0;
     std::string why;
@@ -2694,6 +2765,8 @@ Paths paths() {
     return g_paths.resolved();
 }
 
+const char* const kLegacyRecordingsDir = "rx897";
+
 RadioTable radio_table() {
     RadioTable t;
     const Paths p = paths();
@@ -2728,6 +2801,12 @@ RadioTable radio_table() {
         } else {
             const std::string ct = str(r, "hfChannelType");
             x.receive = ct == "simplex" || ct == "duplex" || ct == "listen";
+        }
+        if (const JsonValue* rd = r.get("recordings_dir"); rd && rd->type != JsonValue::Type::Null) {
+            x.recordings_dir_set = true;
+            if (rd->type == JsonValue::Type::String && recordings_dir_name(rd->s)) x.recordings_dir = rd->s;
+        } else {
+            x.recordings_dir = kLegacyRecordingsDir;
         }
         t.radios.push_back(x);
     }
