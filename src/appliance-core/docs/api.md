@@ -2912,8 +2912,10 @@ gives it, less any call or frequency:
       "next":"ptt_line",
       "held":{"step":"bench","claim":"C-1a2b","service":"S","channel":"<LABEL>","state":"prepared","left_s":95}}
 
-`held` is null when no step is held. `steps` is there only when the controller answered ok. A
-controller that refuses `steps` (a radio head that keys itself and has no gale-key, say) gives
+`held` is null when no step is held. `steps` is there only when the controller answered ok. On a
+station whose radio is a radio head that keys itself and has no gale-key, the controller answers
+`steps` itself: `ok` true, each step's `why` saying why it does not apply there, and `next` null.
+The core passes that reply on unchanged. A controller that refuses `steps` gives
 `{"ok":false,"error":"the station controller: <reason>"}`, so the screen shows why. A station with
 no controller socket set gives `ok` false with the `error` why, and one whose controller does not
 answer gives "the station controller isn't answering" with its why.
