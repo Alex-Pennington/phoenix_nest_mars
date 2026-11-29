@@ -6,8 +6,12 @@
 # port with audio; the upstream helpers draws-send and draws-pull through a
 # fake ssh (copy verified before keying, keying refused without the enable
 # file, only verified recordings deleted); draws-setfreq against a fake
-# rigctld (only F, f, m sent, read-back checked); and (tests/findcat-test.py)
-# the CAT finder. Set TMPDIR first: every scratch file goes under it.
+# rigctld (only F, f, m sent, read-back checked, a frequency off the
+# authorised channel list refused with exit 8); draws-chanload through the
+# fake ssh (the list checked, copied, verified, installed whole); and
+# (tests/findcat-test.py) the CAT finder, (tests/chanlist-test.py) the channel
+# list, (tests/rtp-test.py) the RTP sender and receiver. Set TMPDIR first:
+# every scratch file goes under it.
 # Needs bash, sox, soxi, flock, setsid, awk, sha256sum, python3.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,7 +24,9 @@ sed -e "s|^TX_ENABLE_FILE=.*|TX_ENABLE_FILE=$T/tx-enabled|" \
     -e "s|^RX_FILE_SECONDS=.*|RX_FILE_SECONDS=2|" \
     -e "s|^TX_MAX_SECONDS=.*|TX_MAX_SECONDS=5|" \
     "$HERE/config/station.env" > "$T/station.env"
-export DRAWS_ENV="$T/station.env" DRAWS_DRY_RUN=1 DRAWS_LOCK="$T/tx.lock" TMPDIR="$T"
+# The authorised channel list draws-setfreq reads (made-up dials).
+printf '# test list\n1234560 TEST1 test-svc\n' > "$T/channels"
+export DRAWS_ENV="$T/station.env" DRAWS_DRY_RUN=1 DRAWS_LOCK="$T/tx.lock" TMPDIR="$T" DRAWS_CHANNELS="$T/channels"
 
 fail() { echo "FAIL: $*"; exit 1; }
 pass() { echo "ok   $*"; }
@@ -111,6 +117,10 @@ cat > "$T/fake-ssh" <<'FAKE'
 while [[ "${1:-}" == -* ]]; do case "$1" in -o|-i) shift 2 ;; *) shift ;; esac; done
 echo "$1 :: ${*:2}" >> "$SSH_LOG"; shift
 export DRAWS_DRY_RUN=1
+[[ -n "${FAKEBIN:-}" ]] && export PATH="$FAKEBIN:$PATH"
+if [[ -n "${CORRUPT_TEE:-}" && "$*" == *"tee "* ]]; then
+    head -c 10 | bash -c "$*"; exit
+fi
 if [[ -n "${CORRUPT_COPY:-}" && "$*" == *"cat > "* ]]; then
     head -c 100 | bash -c "$*"; exit
 fi
@@ -131,6 +141,26 @@ PI_RX_SPOOL=$T/rx
 PI_TXWAV=$HERE/bin/draws-txwav
 LOCAL_RX_DIR=$T/up
 UP
+# A fake sudo for the fake Pi: drops -n; chown is logged, not run (no root here).
+# mktemp's file is root's 0600 on the Pi: here it is made unreadable to this user, and only a
+# tee or sha256sum run through this sudo can open it (its mode is put back after), so a
+# redirect by the caller's own shell fails here as it does on the Pi.
+mkdir -p "$T/fakebin" "$T/pi-etc"
+cat > "$T/fakebin/sudo" <<'FAKE'
+#!/bin/bash
+[[ "${1:-}" == -n ]] && shift
+echo "sudo $*" >> "$SSH_LOG"
+case "$1" in
+    chown) exit 0 ;;
+    mktemp) f="$("$@")" || exit; chmod 000 "$f"; echo "$f"; exit 0 ;;
+    tee|sha256sum)
+        f="${*: -1}"; m="$(stat -c %a "$f")"; chmod u+rw "$f"
+        "$@"; rc=$?; chmod "$m" "$f"; exit $rc ;;
+esac
+exec "$@"
+FAKE
+chmod +x "$T/fakebin/sudo"
+echo "PI_CHANNELS=$T/pi-etc/channels" >> "$T/upstream.env"
 export DRAWS_UPSTREAM_ENV="$T/upstream.env" SSH_LOG="$T/ssh.log"
 : > "$SSH_LOG"
 rm -f "$T/tx-enabled"
@@ -252,6 +282,17 @@ LC_ALL=C sort -u "$T/rig.log" | tr '\n' ' ' | grep -qx 'F 1234560 f m ' || fail 
 pass "draws-setfreq: read-back checked (wrong mode exit 5, wrong frequency exit 4), refused during a transmission (exit 6); rigctld only ever got F, f and m"
 pass "draws-setfreq: refused with the PTT line high or unreadable (exit 7), before rigctld; pinctrl only ever ran 'get 23'"
 
+# 11b. The authorised channel list: off the list, or no list, is exit 8 before anything else.
+before="$(wc -l < "$T/rig.log")"; : > "$PINCTRL_LOG"
+rc=0; out="$(DRAWS_DRY_RUN=0 DRAWS_RIGCTLD_PORT=$port_good "$HERE/bin/draws-setfreq" 1234570 2>&1)" || rc=$?
+[[ $rc == 8 && "$out" == *"not on the authorised channel list"* && "$out" != *1234570* ]] || fail "setfreq off the list: rc=$rc $out"
+rc=0; out="$(DRAWS_CHANNELS="$T/no-such-list" DRAWS_DRY_RUN=0 DRAWS_RIGCTLD_PORT=$port_good "$HERE/bin/draws-setfreq" 1234560 2>&1)" || rc=$?
+[[ $rc == 8 && "$out" == *"missing or unreadable"* ]] || fail "setfreq with no list: rc=$rc $out"
+rc=0; out="$(DRAWS_DRY_RUN=1 DRAWS_CHANNELS="$T/no-such-list" "$HERE/bin/draws-setfreq" 1234560 2>&1)" || rc=$?
+[[ $rc == 8 && "$out" != *DRY* ]] || fail "setfreq dry run with no list: rc=$rc $out"
+[[ "$(wc -l < "$T/rig.log")" == "$before" && ! -s "$PINCTRL_LOG" ]] || fail "setfreq talked to rigctld or pinctrl for a frequency off the list"
+pass "draws-setfreq: a frequency off the authorised list, or no list, is exit 8, before pinctrl and rigctld, with no frequency in the message"
+
 # The ALLOWED guard: loaded as a module, its rigctld client refuses any command
 # outside F, f and m before anything is sent.
 before="$(wc -l < "$T/rig.log")"
@@ -273,9 +314,33 @@ PY
 [[ "$(wc -l < "$T/rig.log")" == "$before" ]] || fail "a refused command reached rigctld"
 pass "draws-setfreq's ALLOWED guard refuses T, M, w and set_conf before anything reaches rigctld"
 
+# 11c. draws-chanload: the list is checked here, copied, verified and installed whole.
+: > "$SSH_LOG"
+export FAKEBIN="$T/fakebin"
+printf '1234560 TEST1 test-svc\n1234570 TEST2 test-svc\n' > "$T/list-good"
+out="$("$HERE/bin/draws-chanload" "$T/list-good")"
+[[ "$(grep -c '^DRY: ' <<<"$out")" == 3 && ! -s "$SSH_LOG" && ! -e "$T/pi-etc/channels" ]] || fail "chanload dry run: $out"
+for bad in '1234565 TEST1 s' '1234560 TEST1' 'x TEST1 s' '# only a comment'; do
+    printf '%s\n' "$bad" > "$T/list-bad"
+    rc=0; DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-chanload" "$T/list-bad" >/dev/null 2>&1 || rc=$?
+    [[ $rc == 2 ]] || fail "chanload took a bad list '$bad' (rc=$rc)"
+done
+[[ ! -s "$SSH_LOG" ]] || fail "chanload reached the Pi with a bad list"
+rc=0; out="$(CORRUPT_TEE=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-chanload" "$T/list-good" 2>&1)" || rc=$?
+[[ $rc == 1 && "$out" == *"does not match"* && ! -e "$T/pi-etc/channels" ]] || fail "chanload with a bad copy: rc=$rc $out"
+[[ -z "$(ls -A "$T/pi-etc")" ]] || fail "chanload left its temporary file: $(ls -A "$T/pi-etc")"
+out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-chanload" - < "$T/list-good")"
+cmp -s "$T/list-good" "$T/pi-etc/channels" || fail "chanload: the Pi's list is not the list sent"
+[[ "$out" == "installed 2 channel(s) as fake-pi:$T/pi-etc/channels (root:audio 0640, sha256 "* && "$out" != *1234560* ]] || fail "chanload: $out"
+{ grep -q "sudo chown root:audio" "$SSH_LOG" && grep -q "sudo chmod 0640" "$SSH_LOG"; } || fail "chanload did not set owner and mode"
+[[ "$(stat -c %a "$T/pi-etc/channels")" == 640 ]] || fail "chanload: list mode $(stat -c %a "$T/pi-etc/channels")"
+DRAWS_CHANNELS="$T/pi-etc/channels" "$HERE/bin/draws-setfreq" 1234570 >/dev/null || fail "setfreq does not take the installed list"
+unset FAKEBIN
+pass "draws-chanload: refuses a bad or empty list before ssh, keeps the Pi's list on a bad copy, installs a verified list whole (0640) that draws-setfreq takes, prints no frequency"
+
 # 12. No new helper keys without the enable file, and none keys by itself.
 [[ ! -e "$T/tx-enabled" ]] || fail "enable file left over"
-if grep -n -E 'draws-ptt|pinctrl|aplay' "$HERE/bin/draws-send" "$HERE/bin/draws-pull"; then
+if grep -n -E 'draws-ptt|pinctrl|aplay' "$HERE/bin/draws-send" "$HERE/bin/draws-pull" "$HERE/bin/draws-chanload"; then
     fail "an upstream helper touches PTT or audio itself"
 fi
 # draws-setfreq reads the PTT line and nothing more: one pinctrl call, "get".
@@ -290,8 +355,20 @@ $(DRAWS_DRY_RUN=0 DRAWS_RIGCTLD_PORT=$port_good "$HERE/bin/draws-setfreq" 123456
 [[ "$all" != *"op dh"* ]] || fail "something keyed without the enable file: $all"
 pass "no new helper drives PTT or audio (draws-setfreq only reads the line), and none keys without the enable file"
 
+# The RTP program is receive only: no PTT, no CAT, no playback to the DRAWS.
+if grep -n -E 'draws-ptt|pinctrl|rigctl|4532|draws_left_tx|draws_right_tx|tx-enabled' "$HERE/bin/draws-rtp"; then
+    fail "draws-rtp touches PTT, CAT or the transmit path"
+fi
+pass "draws-rtp names no PTT, CAT or transmit device"
+
 # 13. CAT finder (pseudo-terminals as fake ports).
 if ! python3 -I "$HERE/tests/findcat-test.py" | sed 's/^/     /'; then fail "findcat tests"; fi
 pass "CAT finder tests"
+
+# 14. The authorised channel list, and the RTP sender and receiver.
+if ! python3 -I -B "$HERE/tests/chanlist-test.py" 2>&1 | sed 's/^/     /'; then fail "channel list tests"; fi
+pass "channel list tests"
+if ! python3 -I -B "$HERE/tests/rtp-test.py" 2>&1 | sed 's/^/     /'; then fail "RTP tests"; fi
+pass "RTP tests"
 
 echo "all dry-run checks passed"
