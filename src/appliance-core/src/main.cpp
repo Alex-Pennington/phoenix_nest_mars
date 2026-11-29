@@ -672,9 +672,11 @@ int main(int argc, char** argv) {
     // never the scanner; otherwise ale-scan's own socket (--link-socket).
     if (link_kind == "controller" && g_scan_via == "controller" && !g_gale_key_socket.empty() &&
         g_gale_key_socket != "none") {
-        if (!link_socket.empty() && link_socket != g_gale_key_socket)
-            std::cerr << "link-socket: the scanner is reached through the station controller ("
-                      << g_gale_key_socket << "), not " << link_socket << "\n";
+        // Said at the start only, never in --check: the launcher reads --check's
+        // first line as the settings line, and this is no refusal.
+        if (!check_only && !link_socket.empty() && link_socket != g_gale_key_socket)
+            std::cerr << "link-socket: not read; the scanner is reached through the station controller ("
+                      << g_gale_key_socket << ")\n";
         g_link = std::make_shared<LinkMonitor>(g_gale_key_socket, link_poll_ms < 200 ? 200 : link_poll_ms, true);
         g_link->start();
         g_link_gate = link_gate;
