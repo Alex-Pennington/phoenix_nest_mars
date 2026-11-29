@@ -58,9 +58,14 @@ std::string error_reply(const std::string& why) {
     return w.str();
 }
 
-void write_link(JsonWriter& w, const CoreStatus& s) {
+void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
     const LinkState& l = s.link;
+    // A station with no scanner fitted says so (station_view.h, Fitted).
+    const sv::Fitted sf = sv::scanner_fitted(core);
     w.begin_object("link")
+        .field("fitted", sf.fitted);
+    if (!sf.fitted) w.field("why", sf.why);
+    w
         .field("gate", s.link_gate)
         .field("held", s.held_for_link)
         .field("source", l.socket.empty() ? std::string() : std::string("ale-scan"))
@@ -3013,7 +3018,14 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // The service tables are a test stand's (--services-unlocked), not root's.
         w.field("services_unlocked", core.services() ? core.services()->unlocked() : false);
         // Link state from greybeard-ale (link_monitor.h); "link": null with no source.
-        write_link(w, s);
+        write_link(w, s, core);
+        // Whether the station has a clock source at all (station_health says what set it).
+        {
+            const sv::Fitted cf = sv::clock_fitted(core);
+            w.begin_object("clock").field("fitted", cf.fitted);
+            if (!cf.fitted) w.field("why", cf.why);
+            w.end_object();
+        }
         // gale-key (gale_key.h): answering or not and why, standing modes on.
         write_keying(w, core);
         // The radio's current channel, as tuner_channel last set it (no frequency).

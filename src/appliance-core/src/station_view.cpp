@@ -270,7 +270,10 @@ bool is_mountpoint(const std::string& p) {
 }
 
 void write_store(JsonWriter& w, const Paths& p) {
-    if (p.store_root.empty()) return;
+    if (p.store_root.empty()) {
+        w.field("store_why", "no store-root is set: the core does not check that a data store is mounted");
+        return;
+    }
     std::error_code ec;
     bool there = fs::is_directory(p.store_root, ec);
     bool mounted = there && is_mountpoint(p.store_root);
@@ -1019,8 +1022,15 @@ std::string station_health(Core& core) {
         gfresh = gage <= kGpsStaleS;
     }
     bool gps_time = have_gps && gfresh && !str(gps, "utc").empty();
+    // Not fitted (the station as built): no scanner hears WWV and no clock
+    // file; no GPS status file ever written. Each says so in its why.
+    std::error_code fec;
+    const bool wwv_fitted = scanner_fitted(core).fitted || have_clock;
+    const bool gps_fitted = have_gps || fs::exists(p.gps, fec);
+    if (!wwv_fitted) cwhy = "no WWV receiver is fitted: no scanner hears WWV";
+    if (!gps_fitted) gwhy = "no GPS is read: no GPS status file";
     w.begin_object("clock").field("set_by", wwv_ok ? "wwv" : gps_time ? "gps" : "none");
-    w.begin_object("wwv").field("fix", wwv_ok);
+    w.begin_object("wwv").field("fix", wwv_ok).field("fitted", wwv_fitted);
     if (wwv_ok) {
         double age = now - num(clock, "t_unix")->n;
         w.field("fixed_at", rounded(num(clock, "t_unix")->n))
@@ -1082,7 +1092,7 @@ std::string station_health(Core& core) {
         }
     }
     w.end_object();  // wwv
-    w.begin_object("gps").field("available", have_gps);
+    w.begin_object("gps").field("available", have_gps).field("fitted", gps_fitted);
     if (!have_gps) {
         w.field("why", gwhy);
     } else {
@@ -1105,7 +1115,14 @@ std::string station_health(Core& core) {
         if (dev && dev->is_object() && is_false(*dev, "connected")) w.field("device_connected", false);
         else if (dev && dev->is_object() && is_true(*dev, "connected")) w.field("device_connected", true);
     }
-    w.end_object().end_object();  // gps, clock
+    w.end_object();  // gps
+    // No clock source fitted (no scanner, neither file): set_by none is no fault.
+    {
+        const Fitted cf = clock_fitted(core);
+        w.field("fitted", cf.fitted);
+        if (!cf.fitted) w.field("why", cf.why);
+    }
+    w.end_object();  // clock
     // Health check (ale_health.py).
     {
         JsonValue h;
@@ -1556,6 +1573,97 @@ RecRadios rec_radios(Core& core, const std::vector<RecFolder>& folders) {
     return out;
 }
 
+// ---- Stream heads: the receive event log's word for each radio -------------
+//
+// A decoder heads its streams with its own word (rx-events.md: HEAD:LABEL),
+// which need not be its radio's name (Har's 857Draws recorder heads them
+// ft897). The radio of a head is read from the recordings: the stream of a
+// radio recordings folder's newest listings, for the radio rec_radios names
+// for that folder. Nothing here names a radio or a head.
+
+// The head of a stream (up to its first ':'), when it is a plain word
+// (letters, digits, _ . -, at most 64, no frequency); "" otherwise.
+std::string stream_head(const std::string& s) {
+    const std::string h = s.substr(0, s.find(':'));
+    if (h.empty() || h.size() > 64 || rx_freq(h)) return "";
+    for (unsigned char c : h)
+        if (!std::isalnum(c) && c != '_' && c != '.' && c != '-') return "";
+    return h;
+}
+
+struct StreamHeads {
+    std::map<std::string, std::string> radio_of;            // head -> radio
+    std::map<std::string, std::vector<std::string>> heads;  // radio -> its heads, newest listing first
+    std::string radio(const std::string& stream) const {
+        auto it = radio_of.find(stream_head(stream));
+        return it == radio_of.end() ? "" : it->second;
+    }
+    // The stream headed by its radio's name; "" when no radio has its head.
+    std::string radio_stream(const std::string& stream) const {
+        const std::string r = radio(stream);
+        if (r.empty()) return "";
+        const size_t c = stream.find(':');
+        return c == std::string::npos ? r : r + stream.substr(c);
+    }
+};
+
+constexpr int kHeadListings = 8;  // newest listings read per radio recordings folder
+
+// `names`: every radio the station has (the controller's status, the radio
+// table). A head carried by two radios' recordings is no one's; a radio's own
+// name, as a head, is that radio's unless recordings give it to another.
+StreamHeads stream_heads(Core& core, const Paths& p, const std::vector<std::string>& names) {
+    StreamHeads out;
+    const std::vector<RecFolder> folders = rec_folders(core, p);
+    const RecRadios radios = rec_radios(core, folders);
+    std::map<std::string, std::set<std::string>> claims;  // head -> radios
+    for (auto& f : folders) {
+        if (!f.radio || !f.there || radios.recorder.empty()) continue;
+        std::vector<std::string> ls;
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(fs::path(f.dir) / "captures", ec)) {
+            const std::string n = e.path().filename().string();
+            if (!n.empty() && n[0] != '.' && has_suffix(n, ".modems.json")) ls.push_back(e.path().string());
+        }
+        std::sort(ls.rbegin(), ls.rend());  // names start with the UTC start: newest first
+        int read = 0;
+        for (auto& l : ls) {
+            if (read++ >= kHeadListings) break;
+            JsonValue v;
+            double mt = 0;
+            std::string why;
+            if (!read_json_file(l, &v, &mt, &why)) continue;
+            const std::string h = stream_head(str(v, "stream"));
+            if (h.empty()) continue;
+            claims[h].insert(radios.recorder);
+            auto& hs = out.heads[radios.recorder];
+            if (std::find(hs.begin(), hs.end(), h) == hs.end()) hs.push_back(h);
+        }
+    }
+    for (auto& [h, rs] : claims) {
+        if (rs.size() == 1) continue;
+        for (auto& r : rs) {
+            auto& hs = out.heads[r];
+            hs.erase(std::remove(hs.begin(), hs.end(), h), hs.end());
+        }
+    }
+    for (auto& [h, rs] : claims)
+        if (rs.size() == 1) out.radio_of[h] = *rs.begin();
+    for (auto& n : names)
+        if (!n.empty() && !claims.count(n)) out.radio_of.emplace(n, n);
+    return out;
+}
+
+// Every radio's name: the controller's status rows, then the radio table's.
+std::vector<std::string> radio_names(Core& core, const RadioTable& table) {
+    std::vector<std::string> out;
+    if (GaleKey* gk = core.gale_key())
+        for (auto& r : gk->controller_status().radios) out.push_back(printable(r.radio));
+    for (auto& r : table.radios)
+        if (std::find(out.begin(), out.end(), r.radio) == out.end()) out.push_back(r.radio);
+    return out;
+}
+
 // An ISO UTC time (2026-11-29T00:34:13.837Z) as Unix seconds, or -1.
 long long iso_unix(const std::string& s) {
     struct tm tm {};
@@ -1797,6 +1905,13 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         if (r.flac) {
             const std::string stream = listed ? no_dial_text(str(lst, "stream")) : "";
             text_or_null(w, "stream", stream);
+            // The same stream headed by the radio that made it (the decoder's
+            // own head need not be its radio's name).
+            const size_t c = stream.find(':');
+            text_or_null(w, "radio_stream",
+                         stream.empty() || source.empty() || stream_head(stream).empty()
+                             ? ""
+                             : source + (c == std::string::npos ? "" : stream.substr(c)));
         }
         if (side && !(r.flac && is_false(d, "closed"))) {
             w.field("open", false);
@@ -1913,12 +2028,30 @@ struct RxMark {
     uint64_t at = 0;
 };
 
-// The cursor: "m=DAY.AT;f=DAY.AT" (m the store's folder, f the fallback).
-std::string rx_cursor(const RxMark& m, const RxMark& f) {
+// The event log's folders (rx_log), each once: modem-rx ("m"), then
+// modem-rx beside each radio recordings folder (each
+// "x" and 8 hex digits of its path's sha256, so a cursor keeps naming the same
+// folder), then modem-rx-fallback ("f").
+struct RxFolder {
+    std::string dir, key;
+    bool there = false;
+};
+
+// The cursor: "m=DAY.AT;f=DAY.AT", then ";KEY=DAY.AT" for each other folder.
+std::string rx_cursor(const std::vector<RxFolder>& fs_, const std::map<std::string, RxMark>& marks) {
     auto one = [](const RxMark& x) { return (x.day.empty() ? std::string("0") : x.day) + "." + std::to_string(x.at); };
-    return "m=" + one(m) + ";f=" + one(f);
+    auto at = [&](const std::string& k) {
+        auto it = marks.find(k);
+        return it == marks.end() ? RxMark{} : it->second;
+    };
+    std::string s = "m=" + one(at("m")) + ";f=" + one(at("f"));
+    for (auto& f : fs_)
+        if (f.key != "m" && f.key != "f") s += ";" + f.key + "=" + one(at(f.key));
+    return s;
 }
-bool rx_parse_cursor(const std::string& c, RxMark* m, RxMark* f) {
+// An older reply's cursor ("m=...;f=...") parses as before; a folder it does
+// not name is read whole.
+bool rx_parse_cursor(const std::string& c, std::map<std::string, RxMark>* marks) {
     auto one = [](const std::string& s, RxMark* x) {
         size_t dot = s.find('.');
         if (dot == std::string::npos) return false;
@@ -1929,9 +2062,22 @@ bool rx_parse_cursor(const std::string& c, RxMark* m, RxMark* f) {
         x->at = std::stoull(at);
         return true;
     };
-    size_t semi = c.find(';');
-    if (c.rfind("m=", 0) != 0 || semi == std::string::npos || c.compare(semi + 1, 2, "f=") != 0) return false;
-    return one(c.substr(2, semi - 2), m) && one(c.substr(semi + 3), f);
+    if (c.size() > 1024) return false;
+    std::istringstream in(c);
+    std::string part;
+    int n = 0;
+    while (std::getline(in, part, ';')) {
+        const size_t eq = part.find('=');
+        if (eq == std::string::npos) return false;
+        const std::string k = part.substr(0, eq);
+        const bool other = k.size() == 9 && k[0] == 'x' && k.find_first_not_of("0123456789abcdef", 1) == std::string::npos;
+        if ((n == 0 && k != "m") || (n == 1 && k != "f") || (n > 1 && !other) || marks->count(k)) return false;
+        RxMark m;
+        if (!one(part.substr(eq + 1), &m)) return false;
+        (*marks)[k] = m;
+        ++n;
+    }
+    return n >= 2;
 }
 
 // Reads one folder's lines, newest day first, each day from `from` (the
@@ -2007,9 +2153,22 @@ bool rx_stream_matches(const std::string& stream, const std::string& want) {
                                               stream[want.size()] == ':');
 }
 
-std::string rx_lines_json(const std::vector<const RxLine*>& lines) {
+// The lines, each as written and then the radio its head is, by its name in
+// the controller's radio table (radio, radio_stream; null when none is).
+std::string rx_lines_json(const std::vector<const RxLine*>& lines, const StreamHeads& sh) {
     std::string s = "[";
-    for (size_t i = 0; i < lines.size(); ++i) s += (i ? "," : "") + lines[i]->json;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const RxLine& l = *lines[i];
+        JsonWriter w;
+        w.begin_object();
+        text_or_null(w, "radio", sh.radio(l.stream));
+        text_or_null(w, "radio_stream", sh.radio_stream(l.stream));
+        w.end_object();
+        const std::string add = w.str();  // {"radio":...,"radio_stream":...}
+        std::string one = l.json;
+        one.pop_back();  // its '}'
+        s += (i ? "," : "") + one + (one.size() > 1 ? "," : "") + add.substr(1);
+    }
     return s + "]";
 }
 
@@ -2100,22 +2259,60 @@ void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::str
     w.end_object();
 }
 
+// The event log's folders, each once (RxFolder). Every decoder writes the
+// log in the station's folder on the store, beside the radios' recordings
+// folders (rx-events.md, "Where it goes"), so modem-rx is looked for there
+// too: a station that sets only radio-recordings is read where its decoders
+// write. *radio_there: a radio recordings folder is there.
+std::vector<RxFolder> rx_folders(Core& core, const Paths& p, bool* radio_there) {
+    std::vector<RxFolder> out;
+    std::set<std::string> seen;
+    std::error_code ec;
+    auto add = [&](const std::string& dir, const std::string& key) {
+        if (dir.empty() || !seen.insert(norm_dir(dir)).second) return;
+        out.push_back({dir, key.empty() ? "x" + sha256_hex(norm_dir(dir)).substr(0, 8) : key, fs::is_directory(dir, ec)});
+    };
+    add(p.modem_rx, "m");
+    const std::string fb = p.modem_rx_fallback;
+    const bool fb_own = !fb.empty() && seen.insert(norm_dir(fb)).second;  // its own place, last
+    *radio_there = false;
+    for (auto& f : rec_folders(core, p)) {
+        if (!f.radio) continue;
+        *radio_there = *radio_there || f.there;
+        const fs::path parent = fs::path(norm_dir(f.dir)).parent_path();
+        if (!parent.empty()) add((parent / "modem-rx").string(), "");
+    }
+    if (fb_own) {
+        seen.erase(norm_dir(fb));
+        add(fb, "f");
+    }
+    return out;
+}
+
 std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
-    std::error_code ec;
-    const bool main_there = fs::is_directory(p.modem_rx, ec);
-    const bool fb_set = !p.modem_rx_fallback.empty() && p.modem_rx_fallback != p.modem_rx;
-    const bool fb_there = fb_set && fs::is_directory(p.modem_rx_fallback, ec);
+    bool radio_there = false;
+    const std::vector<RxFolder> folders = rx_folders(core, p, &radio_there);
+    bool any_there = false, fb_set = false, main_there = false, fb_there = false;
+    for (auto& f : folders) {
+        any_there = any_there || f.there;
+        if (f.key == "m") main_there = f.there;
+        if (f.key == "f") fb_set = true, fb_there = f.there;
+    }
     const bool by_ref = req.count("ref") && !req["ref"].empty();
     JsonWriter w;
-    if (!main_there && !fb_there) {
-        w.begin_object().field("ok", true).field("available", false).field("why", "no modem-rx folder at " + p.modem_rx);
+    if (!any_there && !(radio_there && !by_ref)) {
+        std::string where;
+        for (auto& f : folders) where += (where.empty() ? "" : ", ") + f.dir;
+        w.begin_object().field("ok", true).field("available", false).field("why", "no modem-rx folder at " + where);
         if (by_ref) w.field("ref", printable(req["ref"]));
         w.begin_array("lines").end_array();
         write_store(w, p);
         w.end_object();
         return w.str();
     }
+    const RadioTable table = radio_table();
+    const StreamHeads sh = stream_heads(core, p, radio_names(core, table));
     if (by_ref) {
         const std::string ref = req["ref"];
         if (ref.size() > 100) return error_reply("ref: no burst with that ref in the log");
@@ -2123,13 +2320,16 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
         if (ref.size() >= 8 && ref.substr(0, 8).find_first_not_of("0123456789") == std::string::npos)
             from.day = ref.substr(0, 8);
         uint64_t budget = kRxRefBytes, seq = 0;
-        std::vector<RxLine> all, fb;
-        RxMark m1, m2;
+        std::vector<RxLine> all;
         bool cut = false;
         int dropped = 0;
-        if (main_there) rx_read_folder(p.modem_rx, from, &budget, &all, &seq, &m1, &cut, &dropped);
-        if (fb_there) rx_read_folder(p.modem_rx_fallback, from, &budget, &fb, &seq, &m2, &cut, &dropped);
-        all.insert(all.end(), fb.begin(), fb.end());
+        for (auto& f : folders) {
+            if (!f.there) continue;
+            std::vector<RxLine> here;
+            RxMark m;
+            rx_read_folder(f.dir, from, &budget, &here, &seq, &m, &cut, &dropped);
+            all.insert(all.end(), here.begin(), here.end());
+        }
         std::vector<const RxLine*> hit;
         for (auto& l : all)
             if (l.ref == ref) hit.push_back(&l);
@@ -2138,8 +2338,8 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
             return a->t != b->t ? a->t < b->t : a->seq < b->seq;
         });
         std::string source = hit.front()->stream.substr(0, hit.front()->stream.find(':'));
-        w.begin_object().field("ok", true).field("available", true).field("ref", printable(ref)).raw("lines",
-                                                                                                    rx_lines_json(hit));
+        w.begin_object().field("ok", true).field("available", true).field("ref", printable(ref)).raw(
+            "lines", rx_lines_json(hit, sh));
         write_ref_capture(w, core, p, ref, source);
         write_store(w, p);
         w.end_object();
@@ -2147,24 +2347,32 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
     }
     int limit = int_arg(req, "limit", 100, 1, kRxMaxLimit);
     const std::string stream = req["stream"], result = req["result"];
-    RxMark from_m, from_f;
+    std::map<std::string, RxMark> from;
     const bool tail = req.count("since") && !req["since"].empty();
-    if (tail && !rx_parse_cursor(req["since"], &from_m, &from_f))
+    if (tail && !rx_parse_cursor(req["since"], &from))
         return error_reply("since: a cursor from an earlier rx_log reply");
     // A tail read starts each folder at its cursor; a folder the cursor never
-    // saw (day 0) is read whole, within the budget.
+    // saw (day 0, or not named) is read whole, within the budget.
     uint64_t budget = kRxReadBytes, seq = 0;
-    std::vector<RxLine> all, fb;
-    RxMark m1 = from_m, m2 = from_f;
+    std::vector<RxLine> all;
+    std::map<std::string, RxMark> marks = from;
     bool cut = false;
     int dropped = 0;
-    if (main_there) rx_read_folder(p.modem_rx, tail ? from_m : RxMark{}, &budget, &all, &seq, &m1, &cut, &dropped);
-    if (fb_there)
-        rx_read_folder(p.modem_rx_fallback, tail ? from_f : RxMark{}, &budget, &fb, &seq, &m2, &cut, &dropped);
-    all.insert(all.end(), fb.begin(), fb.end());
+    for (auto& f : folders) {
+        if (!f.there) continue;
+        std::vector<RxLine> here;
+        RxMark start = tail && from.count(f.key) ? from[f.key] : RxMark{};
+        RxMark m = start;
+        rx_read_folder(f.dir, start, &budget, &here, &seq, &m, &cut, &dropped);
+        marks[f.key] = m;
+        all.insert(all.end(), here.begin(), here.end());
+    }
     std::vector<const RxLine*> hit;
-    for (auto& l : all)
-        if (rx_stream_matches(l.stream, stream) && (result.empty() || l.result == result)) hit.push_back(&l);
+    for (auto& l : all) {
+        if (!result.empty() && l.result != result) continue;
+        const std::string rs = stream.empty() ? "" : sh.radio_stream(l.stream);
+        if (rx_stream_matches(l.stream, stream) || (!rs.empty() && rx_stream_matches(rs, stream))) hit.push_back(&l);
+    }
     std::stable_sort(hit.begin(), hit.end(), [](const RxLine* a, const RxLine* b) {
         return a->t != b->t ? a->t > b->t : a->seq > b->seq;
     });
@@ -2173,9 +2381,11 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
     w.begin_object()
         .field("ok", true)
         .field("available", true)
-        .raw("lines", rx_lines_json(hit))
-        .field("cursor", rx_cursor(m1, m2))
+        .raw("lines", rx_lines_json(hit, sh))
+        .field("cursor", rx_cursor(folders, marks))
         .field("more", more);
+    if (!any_there) w.field("why", "no receive event has been written yet: the decoders make the log's folder with "
+                                  "its first line");
     if (dropped) w.field("dropped", dropped);
     if (fb_set) w.field("store_folder", main_there).field("fallback_folder", fb_there);
     write_store(w, p);
@@ -2185,9 +2395,10 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
 
 // ---- receivers_status: where each receiver is, as its driver reports it ------
 //
-// The core decides nothing here. rsp2 is the scanner's status (link-socket),
-// ft897 the station controller's (controller-socket); both are polled already.
-// The receiver words are the receive event log's stream heads (rx-events.md).
+// The core decides nothing here. The radio the scanner runs is the scanner's
+// status (link-socket); every other radio its row of the station controller's
+// (controller-socket); both are polled already. Rows are the controller's
+// radios, by its names: no radio or stream head is named here.
 
 // The controller's source in the station's words: net, parked, claimed, else as it is.
 std::string radio_state(const std::string& source) {
@@ -2197,19 +2408,47 @@ std::string radio_state(const std::string& source) {
     return st != kStates.end() ? st->second : printable(source);
 }
 
+const TableRadio* table_row(const RadioTable& t, const std::string& radio) {
+    for (auto& r : t.radios)
+        if (r.radio == radio) return &r;
+    return nullptr;
+}
 
-void write_rsp2(JsonWriter& w, Core& core) {
-    w.begin_object().field("receiver", "rsp2");
+// The radio the scanner runs: the receiver the controller's scan_status
+// names, else the one status row its own driver runs (a `services` list),
+// else the one receive-only status row that names a driver, else the radio
+// table's one receive-only row. "" for none, and on a station with no scanner.
+std::string scanner_radio(Core& core, const std::vector<ControllerRadio>& rows, const RadioTable& t) {
+    if (LinkMonitor* lm = core.link_monitor()) {
+        LinkState s = lm->state();
+        if (s.no_scanner) return "";
+        if (!s.radio.empty()) return printable(s.radio);
+    }
+    auto only = [](const std::vector<std::string>& v) { return v.size() == 1 ? v[0] : std::string(); };
+    std::vector<std::string> own, rx_driver, rx_table;
+    for (auto& r : rows) {
+        if (r.no_cat && !r.transmit) own.push_back(printable(r.radio));
+        if (!r.transmit && !r.driver.empty()) rx_driver.push_back(printable(r.radio));
+    }
+    for (auto& r : t.radios)
+        if (!r.transmit && r.receive) rx_table.push_back(r.radio);
+    if (!only(own).empty()) return only(own);
+    if (!only(rx_driver).empty()) return only(rx_driver);
+    return rows.empty() ? only(rx_table) : "";
+}
+
+// The scanner's state, from its status (as scanner_status reads it).
+void write_scanner_state(JsonWriter& w, Core& core) {
     LinkMonitor* lm = core.link_monitor();
     if (!lm) {
-        w.field("available", false).field("why", "no scanner socket is set (link-socket)").end_object();
+        w.field("available", false).field("why", "no scanner socket is set (link-socket)");
         return;
     }
     LinkState s = lm->state();
     if (!s.reachable || s.raw.empty()) {
         std::string why = s.polled_at == 0 ? "the scanner hasn't answered yet" : "the scanner isn't answering";
         if (!s.error.empty()) why += ": " + no_frequency(printable(s.error));
-        w.field("available", false).field("why", why).end_object();
+        w.field("available", false).field("why", why);
         return;
     }
     JsonValue v;
@@ -2236,42 +2475,41 @@ void write_rsp2(JsonWriter& w, Core& core) {
         why = "the scanner says " + state;
     }
     w.field("available", true).field("state", state).field("label", label).field("why", why);
-    w.end_object();
 }
 
-void write_ft897(JsonWriter& w, Core& core) {
-    w.begin_object().field("receiver", "ft897");
+// A radio's state from its own row of the controller's status (row null: the
+// controller has not reported it).
+void write_radio_state(JsonWriter& w, Core& core, const ControllerRadio* r, const ControllerStatus& cs) {
     GaleKey* gk = core.gale_key();
     if (!gk) {
-        w.field("available", false)
-            .field("why", "no station controller is set up for this station (controller-socket)")
-            .end_object();
+        w.field("available", false).field("why", "no station controller is set up for this station (controller-socket)");
         return;
     }
-    RadioReport r = core.radio_channel();
-    if (!r.known) {
+    if (!r || !cs.last_ok) {
         std::string lwhy, last = gk->last_state(&lwhy);
-        std::string why = last.empty() ? "the station controller hasn't reported the radio yet"
-                                       : "the station controller hasn't reported the radio (" + printable(last) +
-                                             (lwhy.empty() ? "" : ": " + no_frequency(printable(lwhy))) + ")";
-        w.field("available", false).field("why", why).end_object();
+        std::string why = last.empty() || !cs.answered
+                              ? "the station controller hasn't reported the radio yet"
+                              : "the station controller hasn't reported the radio (" + printable(last) +
+                                    (lwhy.empty() ? "" : ": " + no_frequency(printable(lwhy))) + ")";
+        w.field("available", false).field("why", why);
         return;
     }
-    std::string state = radio_state(r.source);
-    std::string label = printable(r.label);
-    w.field("available", true);
-    if (!r.radio.empty()) w.field("radio", printable(r.radio));
-    w.field("state", state).field("label", label);
-    if (!r.service.empty()) w.field("service", printable(r.service));
+    if (r->channel.empty()) {
+        w.field("available", false)
+            .field("why", "the station controller reports no channel for this radio yet" +
+                              (r->why.empty() ? std::string() : ": " + no_frequency(printable(r->why))));
+        return;
+    }
+    std::string label = printable(r->channel);
+    w.field("available", true).field("state", radio_state(r->source)).field("label", label);
+    if (!r->service.empty()) w.field("service", printable(r->service));
     std::string why;
-    if (label.empty()) why = "the station controller reports no channel yet";
-    else if (r.source == "schedule") why = "on the scheduled net channel";
-    else if (r.source == "park") why = "holding its park channel";
-    else if (r.source == "claim") why = "on the channel a claim asked for";
+    if (r->source == "schedule") why = "on the scheduled net channel";
+    else if (r->source == "park") why = "holding its park channel";
+    else if (r->source == "claim") why = "on the channel a claim asked for";
     else why = "where the station controller put it";
     w.field("why", why);
-    if (!r.since.empty()) w.field("since", printable(r.since));
-    w.end_object();
+    if (!r->since.empty()) w.field("since", printable(r->since));
 }
 
 // Why a row has no mode, as far as the row lets the core tell
@@ -2293,10 +2531,33 @@ void write_radios(JsonWriter& w, Core& core) {
     ControllerStatus cs;
     if (gk) cs = gk->controller_status();
     w.begin_array("radios");
+    const RadioTable table = radio_table();
+    const std::string scanner = scanner_radio(core, cs.radios, table);
     for (auto& r : cs.radios) {
-        w.begin_object().field("radio", printable(r.radio)).field("role", r.transmit ? "transmit" : "receive");
+        const std::string name = printable(r.radio);
+        // role (one release) says only whether it transmits; roles what it
+        // does, by the radio table's transmit and receive columns.
+        w.begin_object().field("radio", name).field("role", r.transmit ? "transmit" : "receive");
+        const TableRadio* tr = table_row(table, name);
+        w.begin_array("roles");
+        if (tr) {
+            if (tr->transmit) w.field("", "transmit");
+            if (tr->receive) w.field("", "receive");
+        } else {
+            w.field("", r.transmit ? "transmit" : "receive");
+        }
+        w.end_array().field("roles_from", tr ? "radio table" : "status");
+        if (!tr)
+            w.field("roles_why",
+                    (table.read ? "the radio table has no row " + name : table.why) +
+                        ": the station controller's status says only whether the radio transmits");
         w.field("transmit", r.transmit);
-        text_or_null(w, "driver", r.driver);
+        // The radio table's columns where it has the row; the status's driver otherwise.
+        if (tr) w.field("receive", tr->receive);
+        else w.field_null("receive");
+        text_or_null(w, "ptt", tr ? tr->ptt : "");
+        w.field("scans", !scanner.empty() && name == scanner);
+        text_or_null(w, "driver", tr && !tr->driver.empty() ? tr->driver : r.driver);
         text_or_null(w, "channel", r.channel);
         text_or_null(w, "service", r.service);
         text_or_null(w, "state", r.source.empty() ? "" : radio_state(r.source));
@@ -2345,10 +2606,51 @@ std::string receivers_status(Core& core) {
     JsonWriter w;
     w.begin_object().field("ok", true);
     write_radios(w, core);
+    // One row per radio that receives, keyed by the radio's name; receiver
+    // (one release) is the stream head its recordings carry, else its name.
+    GaleKey* gk = core.gale_key();
+    ControllerStatus cs;
+    if (gk) cs = gk->controller_status();
+    const RadioTable table = radio_table();
+    const StreamHeads sh = stream_heads(core, p, radio_names(core, table));
+    const std::string scanner = scanner_radio(core, cs.radios, table);
+    auto row = [&](const std::string& name, const ControllerRadio* r) {
+        auto it = sh.heads.find(name);
+        const std::vector<std::string> none;
+        const std::vector<std::string>& heads = it == sh.heads.end() ? none : it->second;
+        w.begin_object().field("radio", name).field("receiver", heads.empty() ? name : heads[0]);
+        w.begin_array("streams");
+        for (auto& h : heads) w.field("", h);
+        w.end_array();
+        if (!scanner.empty() && name == scanner) write_scanner_state(w, core);
+        else write_radio_state(w, core, r, cs);
+        w.end_object();
+    };
     w.begin_array("receivers");
-    write_rsp2(w, core);
-    write_ft897(w, core);
+    bool any = false;
+    if (!cs.radios.empty()) {
+        for (auto& r : cs.radios) {
+            const std::string name = printable(r.radio);
+            const TableRadio* tr = table_row(table, name);
+            if (tr && !tr->receive) continue;
+            row(name, &r);
+            any = true;
+        }
+    } else {
+        for (auto& r : table.radios) {
+            if (!r.receive) continue;
+            row(r.radio, nullptr);
+            any = true;
+        }
+    }
     w.end_array();
+    if (!any) {
+        std::string why = !gk ? "no station controller is set up for this station (controller-socket)"
+                          : !cs.answered ? "the station controller hasn't reported its radios yet"
+                                         : "the station controller reports no radio that receives";
+        if (cs.radios.empty() && !table.read) why += "; " + table.why;
+        w.field("receivers_why", why);
+    }
     write_store(w, p);
     w.end_object();
     return w.str();
@@ -2390,6 +2692,83 @@ void set_paths(const Paths& p) {
 Paths paths() {
     std::lock_guard<std::mutex> g(g_mu);
     return g_paths.resolved();
+}
+
+RadioTable radio_table() {
+    RadioTable t;
+    const Paths p = paths();
+    if (p.radio_table.empty()) {
+        t.why = "no radio table is set (radio-table)";
+        return t;
+    }
+    JsonValue v;
+    double mt = 0;
+    std::string why;
+    const JsonValue* rows = nullptr;
+    if (!read_json_file(p.radio_table, &v, &mt, &why)) {
+        t.why = "the radio table at " + p.radio_table + ": " + why;
+        return t;
+    }
+    if (!(rows = v.get("radios")) || !rows->is_array()) {
+        t.why = "the radio table at " + p.radio_table + " has no radios list";
+        return t;
+    }
+    for (auto& r : rows->arr) {
+        if (!r.is_object() || str(r, "radio").empty()) continue;
+        TableRadio x;
+        x.radio = printable(str(r, "radio"));
+        x.driver = printable(str(r, "driver"));
+        x.ptt = printable(str(r, "ptt"));
+        x.transmit = is_true(r, "transmit");
+        // `receive` as the row says it; a row that leaves it out receives
+        // unless its hfChannelType says it can't (simplex, duplex and listen
+        // all receive).
+        if (const JsonValue* rv = r.get("receive"); rv && rv->type == JsonValue::Type::Bool) {
+            x.receive = rv->b;
+        } else {
+            const std::string ct = str(r, "hfChannelType");
+            x.receive = ct == "simplex" || ct == "duplex" || ct == "listen";
+        }
+        t.radios.push_back(x);
+    }
+    t.read = true;
+    return t;
+}
+
+Fitted scanner_fitted(Core& core) {
+    Fitted f;
+    if (LinkMonitor* lm = core.link_monitor(); lm && lm->state().no_scanner) {
+        f.fitted = false;
+        f.why = kNoScannerFitted;
+    }
+    return f;
+}
+
+Fitted clock_fitted(Core& core) {
+    Fitted f;
+    if (scanner_fitted(core).fitted) return f;
+    const Paths p = paths();
+    std::error_code ec;
+    if (fs::exists(join(p.wwv_dir, "clock.json"), ec) || fs::exists(p.gps, ec)) return f;
+    f.fitted = false;
+    f.why = "no clock source is fitted: no scanner hears WWV and no GPS is read";
+    return f;
+}
+
+Fitted gale_key_fitted(Core& core) {
+    Fitted f;
+    if (!core.gale_key()) {
+        f.fitted = false;
+        f.why = "no gale-key: no station controller is set up for this station";
+        return f;
+    }
+    const RadioTable t = radio_table();
+    if (!t.read) return f;  // not known: as before
+    for (auto& r : t.radios)
+        if (r.ptt == "gale-key") return f;
+    f.fitted = false;
+    f.why = "no gale-key: the station controller keys this station's radios";
+    return f;
 }
 
 bool parse_word(const std::string& line, Word* w) {

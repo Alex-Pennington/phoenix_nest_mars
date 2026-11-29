@@ -274,11 +274,25 @@ With the station book on, `status` also has `on_duty`, `net` (the open net) and
   words ("set by WWV 17 min ago", or "not set by WWV yet: times come from this
   computer's clock"). The log says when the clock source changes. The core never
   shows ale-scan's channel list.
+- `fitted`: false when no scanner is fitted to the station: the station
+  controller's `scan_status` answers with no receiver that scans (as
+  `station_health`'s `scanner` says). `why` then says "no scanner is fitted:
+  the station controller's radio table has no receiver that scans", and
+  `reachable` stays false: that is the station as built, not a fault. `fitted`
+  is true otherwise, also before the controller has answered.
 - `stations`: per-station links from ale-scan's `links` field
   (`[{"station","state","since"}]`, state linked, calling or down), agreed with
   greybeard-ale. ale-scan leaves the field out until its link controller exists;
   then `links_reported` is false, the list is empty, and `links_note` says "no
   link data from greybeard-ale yet". `tools/stub_ale_scan.py` sends the field.
+
+`clock` is whether the station has a clock source: `{fitted, why?}`.
+`fitted` is false, with `why` "no clock source is fitted: no scanner hears
+WWV and no GPS is read", when no scanner is fitted (as `link.fitted`) and
+neither the WWV clock file (`wwv-dir`'s `clock.json`) nor the GPS status file
+(`gps-status`) is there. Then the times are this computer's own clock, which is
+the station as built, not a fault. What set the clock is `station_health`'s
+`clock`.
 
 `tuner` is the LDG tuner daemon's status block, passed through unchanged
 (`--tuner-socket`; see Tuner below and greybeard-ale docs/ldg-tuner.md 5.4):
@@ -294,11 +308,24 @@ its state; `gale_key` carries the same value for one release:
       "why":"the station controller isn't running (no socket at /run/gale-rx/control.sock): nothing is keyed, bursts stay written",
       "standing":[],"held":0,"answers_written":0}
 
-- `gale_key`: `answering` (the last request had its reply), `busy` (gale-key
-  took the last request and hadn't answered within the timeout, as while it
-  keys; with `why`), `not answering` (with `why`), `not asked yet`, or `none`
-  (no gale-key set up for this station: the loopback, STANAG 5066 and
+- `controller`: `answering` (the last request had its reply), `busy` (the
+  controller took the last request and hadn't answered within the timeout;
+  with `why`), `not answering` (with `why`), `not asked yet`, or `none` (no
+  station controller set up for this station: the loopback, STANAG 5066 and
   Appendix A links, and training).
+- `gale_key`: kept for one release, the same as `controller` (the core never
+  reaches gale-key: the controller orders it), except where no gale-key is
+  fitted. `gale_key_fitted` is false when the radio table (`radio-table`) is
+  read and no row's `ptt` is gale-key: the station controller keys every radio
+  itself (Har's radio head, keyed by its own `draws-send`). `gale_key` is then
+  `none` and `gale_key_why` says "no gale-key: the station controller keys this
+  station's radios". With no station controller, `gale_key_fitted` is false and
+  `gale_key` is `none`. Otherwise `gale_key_fitted` is true, also when the radio
+  table can't be read. Read `controller` for the keying path's state;
+  `gale_key_fitted` for whether a gale-key is there at all.
+- `fitted`: the same as `gale_key_fitted` (whether a gale-key is fitted, not
+  whether the station keys: `controller` says that), with `why` the
+  controller's words as above and `gale_key_why` the reason none is fitted.
 - `standing`: the standing modes on (`machine`, `routing`, `auto_qsl`).
 - `held`: y dialogs holding a token now.
 - `answers_written`: ACK and orderwire bursts in the outbox with no result
@@ -1020,8 +1047,10 @@ refusal `code` and `error` as the daemon gave them (`refused-antenna`,
 `busy`, `timeout`, ...). `tuner` is the daemon's whole status block,
 unchanged: `contract_rev`, `channel {ant_rx, ant_tx, recalled_on}`,
 `relays.antenna` and the rest. With no socket set, `tuner_status` answers ok
-with `tuner` null, `tuner_channel` records the channel (below), and the others
-answer `no-tuner`.
+with `tuner` null, `fitted` false and `why` "no tuner is set up on this box
+(tuner-socket)" (no tuner fitted: the station as built, not a fault; `note`
+keeps the same words for one release), `tuner_channel` records the channel
+(below), and the others answer `no-tuner`.
 
 A channel is named by its designator. A frequency never comes in or goes out
 on this port: the core looks it up and sends it only to the local socket. A
@@ -1122,13 +1151,21 @@ Services), `modem-rx` (`modem-rx`, the
 receive event log's folder); recordings come from `captures` (else
 `GALE-DIR/captures`). `modem-rx-fallback` (no default: not read) is where the
 event log's writer goes while the store fails. On Gangleri they point under
-`/srv/greybeard-store/greybeard-ale/gangleri/`.
+`/srv/greybeard-store/greybeard-ale/gangleri/`. `radio-table` is the station
+controller's radio table (default `/etc/greybeard-ale/radios.json`, the
+controller's own; greybeard-ale `docs/station-controller.md`, "The radio
+table"), read only, for what the controller's `status` does not carry: whether
+a radio receives (`receive`) and which program keys it (`ptt`). An empty
+`radio-table` reads none.
 
 **A store that isn't there.** A missing file or folder never fails a call: the
 part that needed it says `"available": false` with `why`. With `store-root`
 set, every reply below carries `"store": {"root", "mounted", "why"?}`;
 `mounted` false means the drive isn't mounted on it, so what the reply shows
-is not the store.
+is not the store. With no `store-root` set, the replies carry no `store`
+block and carry `store_why` instead: "no store-root is set: the core does not
+check that a data store is mounted". A `store` block always means a store is
+set.
 
 ### scanner_status
 
@@ -1497,7 +1534,16 @@ doesn't edit it.
   offset_ms, sigma_ms?, tcxo_ppm?, why?, sync_running, sync_min?, last_fix
   {t, block?, count_err_ms?, count_hours?}|null}, gps {available, fresh (10 s),
   age_s, fix, sats, source, host_minus_utc_ms?, uncertainty_ms?, pps_age_s?,
-  device_connected?}}`. The WWV band is not passed on.
+  device_connected?}, fitted, why?}`. The WWV band is not passed on.
+  `wwv` and `gps` each carry `fitted` too, with `why` when false: `wwv` is not
+  fitted when no scanner is fitted (as `scanner.fitted`) and there is no WWV
+  clock file ("no WWV receiver is fitted: no scanner hears WWV"); `gps` is not
+  fitted when its status file has never been written ("no GPS is read: no GPS
+  status file"). A GPS whose file is there and old is `fresh` false, a fault,
+  not unfitted.
+  `fitted` and `why` as `status`'s `clock`: false, "no clock source is fitted:
+  no scanner hears WWV and no GPS is read", on a station with no scanner and
+  neither clock file; `set_by` is then `none` and is no fault.
 - `health {available, state, age_s, stale (15 min), problems[]}`.
 - `engine {available, age_s, stale (60 s), connected, last_frame_age_s?,
   overloads_total?, gap_visits?, local_visits?}`.
@@ -1567,8 +1613,8 @@ Where they are read, each folder once (two names for one folder are one):
 
 A recording in two folders (the store and its fallback) is listed once, from
 the first. Each row: `{id, name, source, service, world, stream?, size, open,
-fallback?, start?, seconds?, trigger?, channel?, window?, clock?, lost_s?,
-modems, payloads}`.
+radio_stream?, fallback?, start?, seconds?, trigger?, channel?, window?,
+clock?, lost_s?, modems, payloads}`.
 
 - `id`: the recording's opaque id for `capture_audio`, `c` and 16 hex digits
   taken from the sha256 of its name (a radio's recording: of its name and
@@ -1590,7 +1636,12 @@ modems, payloads}`.
 - `service` (and `world`, the same, one release): the sidecar's `service`,
   else the listing's, else the service whose folder it is in, else null.
 - `stream`: a radio recording's stream as its listing names it (the receive
-  event log's stream, `HEAD:LABEL[:INDEX]`), null with no listing.
+  event log's stream, `HEAD:LABEL[:INDEX]`), null with no listing. It is the
+  decoder's own word and is passed on as written: on Har the 857Draws unit's
+  recorder still heads its streams `ft897`.
+- `radio_stream`: the same stream headed by `source`, the radio's name in the
+  controller's radio table (`draws857:park` for `ft897:park`); null when the
+  row has no `stream` or no `source`. Show this one.
 - `open`: no sidecar yet, or a radio recording's sidecar not `closed`
   (being written, or cut off). `start`: the sidecar's start (`utc_start_unix`,
   or a radio recording's `start_utc`); `seconds`; `trigger`: the scanner's
@@ -1649,10 +1700,17 @@ station (greybeard-ale docs/rx-events.md, whose schema is frozen). The
 decoders write it; the core reads it and passes the lines on. It writes
 nothing to it and judges nothing in it.
 
-Where: `modem-rx` (default `GALE-DIR/modem-rx`; on Gangleri the store's
-`greybeard-ale/gangleri/modem-rx`) and, when set, `modem-rx-fallback` (the
-writer's fallback, `~/greybeard-ale/local/modem-rx` on the hosts). In each,
-the day files `rx-YYYYMMDD.jsonl`. Lines from both are merged.
+Where, each folder once (two names for one folder are one): `modem-rx`
+(default `GALE-DIR/modem-rx`; on Gangleri the store's
+`greybeard-ale/gangleri/modem-rx`); when set, `modem-rx-fallback` (the
+writer's fallback, `~/greybeard-ale/local/modem-rx` on the hosts); and
+`modem-rx` beside every radio's recordings folder that `captures_list` reads.
+Every decoder writes the log in the station's folder on
+the store, `STORE/greybeard-ale/TERMINAL/modem-rx`, beside the radios'
+recordings folders (greybeard-ale `docs/rx-events.md`, "Where it goes"), so a
+station that sets only `radio-recordings` (Har) is read where its decoders
+write. No radio or recordings folder is named. In each, the day files
+`rx-YYYYMMDD.jsonl`. Lines from all are merged.
 
 `{"cmd":"rx_log","limit":100,"stream":"rsp2","result":"real"}` returns
 `{ok:true, available, lines, cursor, more, dropped?, why?}`:
@@ -1660,21 +1718,35 @@ the day files `rx-YYYYMMDD.jsonl`. Lines from both are merged.
 - `lines`: newest first (by `t`, then the newer write first). Each is the
   line as written, with the schema's fields only: `t`, `stream`, `src`,
   `event`, and when present `waveform`, `mode`, `quality_db`, `eom`, `bytes`,
-  `sha256`, `result`, `why`, `ref`, `decoder`. A line that isn't a JSON
+  `sha256`, `result`, `why`, `ref`, `decoder`; and the core adds `radio` and
+  `radio_stream`. `radio`: the radio whose stream head the line carries, by
+  its name in the controller's radio table: the radio whose recordings'
+  listings carry that head, else the radio of that name; null when neither
+  settles it (as for a head two radios' listings carry). `radio_stream`: the
+  stream headed by `radio` (`draws857:park` for `ft897:park`), null with no
+  `radio`. `stream` stays as the decoder wrote it. A line that isn't a JSON
   object with `t`, `stream` and `event` strings, or with any value that looks
   like a frequency (a number then `Hz`, `kHz` or `MHz`), is not sent;
   `dropped` counts those.
 - `limit`: 1 to 500 (default 100). `more`: lines that match were left out
   (older than the last one sent, or beyond what was read).
 - `stream`: one stream (`rsp2:scan:3`), or a stream's head for all of it
-  (`rsp2`, `ft897`, `rsp2:scan`). `result`: one result word.
+  (`rsp2`, `ft897`, `rsp2:scan`). A radio's name takes the lines whose
+  `radio` it is, compared as `radio_stream` (`draws857`, `draws857:park`).
+  `result`: one result word.
 - `cursor`: give it back as `since` and only lines written after it come
   back (newest first, at most `limit`, `more` when there were more). It is
-  opaque text: where each folder's newest day file had got to.
+  opaque text: where each folder's newest day file had got to. A cursor
+  from an older reply still works; a folder it does not name is read whole,
+  within the bound below.
 - Reading is bounded: the newest day files first, at most 4 MiB in all per
   read. Lines older than that are not seen, and `more` says so.
-- Neither folder there: `available: false` with `why`, `lines` empty, never
-  an error. `store` as on the calls above.
+- No event log folder there: when a radio's recordings folder is there, the
+  log has had no line yet (its decoder writes the folder with its first line,
+  and a recording with no burst writes none): `available: true`, `lines`
+  empty, and `why` "no receive event has been written yet". With no radio
+  recordings folder either: `available: false` with `why`. Never an error.
+  `store` as on the calls above.
 
 `{"cmd":"rx_log","ref":"20261123T010100Z#110A.1"}` gives one burst: `{ok:true,
 available, ref, lines, capture, why?}`, `lines` oldest first, every line with
@@ -1712,10 +1784,30 @@ radio: a radio is a row in the controller's radio table.
 `radios`: one row per row of the controller's `status.radios`, in its order:
 
 - `radio`: the controller's name for it in its radio table.
-- `role`: `transmit` when the row's `transmit` is true, else `receive`;
-  `transmit` as the controller gives it.
-- `driver`: the program that drives it, when the controller names one (a
-  radio the controller drives by CAT has none); null otherwise.
+- `roles`: what the radio does, `transmit` and `receive` in that order, each
+  when the radio table's (`radio-table`) row for it says so in its `transmit`
+  and `receive` columns: `["transmit","receive"]` for the FT-897D and the
+  857Draws unit, `["receive"]` for the RSP2. Where the radio table can't be
+  read or has no row of that name, from the controller's status alone, which
+  says only `transmit`: `["transmit"]` or `["receive"]`, and `roles_why` says
+  so. `roles_from`: `radio table` or `status`.
+- `receive`, `ptt`: the radio table's `receive` (a row that leaves it out:
+  true unless its `hfChannelType` says otherwise) and `ptt` (the program that
+  keys it: `gale-key`, the 857Draws unit's `draws-send`), null where the radio
+  table can't be read, has no such row, or the row names no `ptt`. A transmit
+  row whose `ptt` is not `gale-key` keys some other way than gale-key.
+- `scans`: true for the radio the scanner runs (the receiver the controller's
+  `scan_status` names, else the receive-only radio its own driver runs), false
+  for every other row. Read it, not "a driver that does not transmit": a
+  receive-only radio the controller drives by CAT names a driver and does not
+  scan.
+- `role`: kept for one release while the kiosk moves to `roles`. It says only
+  whether the radio transmits: `transmit` when the row's `transmit` is true,
+  else `receive`. A radio with `role` `transmit` may receive as well; read
+  `roles`. `transmit` as the controller gives it.
+- `driver`: the program that drives it: the radio table's `driver` (`gale-rx`,
+  `draws-unit`, `ale-scan`), else the one the controller's status names (its
+  own CAT radio's row names none); null when neither does.
 - `channel`: the channel label it reports (`radioChannel`), null for none; a
   label that names a frequency is never passed on.
 - `service`: that channel's service, null for none.
@@ -1745,20 +1837,33 @@ not answer: the rows are then the last answered status's, as `age_s` shows.
 With no `controller-socket`, or no answer yet: `radios` is empty and
 `radios_why` says why.
 
-`receivers` is the older form, kept for one release while the kiosk's RADIO
-screen moves to `radios`: `[{receiver, radio?, available, state?, label?,
-service?, why, since?}]`, its two rows as before. `receiver` is the head the
-receive event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md).
+`receivers`: one row per radio that receives (`roles` has `receive`; with
+`roles_from` `status`, which does not say, every radio), in the order of
+`radios`, named by the radio, never by a fixed word:
+`[{radio, receiver, streams, available, state?, label?, service?, why,
+since?}]`. With no `radios` row (no controller, or none answered yet), the
+radio table's rows that receive, each `available: false` with why; with
+neither, `receivers` is empty and `receivers_why` says why.
 
-- `rsp2`: the scanner, the RSP2's driver, from its status on `link-socket`
-  (as `scanner_status`). `state`: `scanning`, `held`, `recording`, `wwv`,
+- `radio`: the radio's name in the controller's radio table. Key rows by it.
+- `streams`: the stream heads its recordings carry (the receive event log's
+  word for it, from its recordings' listings: `ft897` for the FT-897D, and for
+  Har's 857Draws unit too, whose recorder heads its streams so); empty when
+  none is read. `rx_log` lines with one of these heads carry this `radio`.
+- `receiver`: kept for one release while the kiosk keys on it (RX LOG's
+  receivers, MAIN's strip, RADIO's plan window): the first of `streams`, else
+  the radio's name. On Gangleri the rows are `rsp2` and `ft897` as before; on
+  Har the one row is `ft897`, radio `draws857`.
+- The radio the scanner runs (the receiver the controller's `scan_status`
+  names, else the receive-only radio its own driver runs): from the scanner's
+  status, as before. `state`: `scanning`, `held`, `recording`, `wwv`,
   `starting` or `stopping`, the scanner's state in those words; `label`: its
-  plan and window, `PLAN:WINDOW`; `why` in words. With no `link-socket`, or the
-  scanner not answering: `available: false` with `why`.
-- `ft897`: the station controller's row with `transmit` true. `radio`,
-  `label` (its `channel`), `service`, `since` and `state` as in `radios`. With
-  no `controller-socket`, or the controller not answering yet: `available:
-  false` with `why`.
+  plan and window, `PLAN:WINDOW`; `why` in words. The scanner not answering:
+  `available: false` with `why`.
+- Every other radio: from its own row of the controller's status. `label`
+  (its `channel`), `service`, `since` and `state` as in `radios`. The
+  controller not answering yet, or no channel reported: `available: false`
+  with `why`.
 
 ## Keys, cards and signatures
 

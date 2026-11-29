@@ -1,6 +1,7 @@
-// receivers_status (docs/api.md): each receiver as the layer that drives it
-// reports it. rsp2 from the scanner's status, ft897 from the station
-// controller's. The core decides nothing; no frequency comes out.
+// receivers_status (docs/api.md): each radio that receives as the layer that
+// drives it reports it: the scanner's radio from the scanner's status, every
+// other from its row of the station controller's. Rows are the controller's
+// radios, by name. The core decides nothing; no frequency comes out.
 #include "../src/gale_key.h"
 #include "../src/link_monitor.h"
 #include "radio_calls_fixture.h"
@@ -41,10 +42,11 @@ static bool is_null(const pna::JsonValue& v, const std::string& k) {
     return x && x->type == pna::JsonValue::Type::Null;
 }
 
-static const pna::JsonValue& row(const pna::JsonValue& v, const std::string& rc) {
+// A receivers row, by its radio.
+static const pna::JsonValue& row(const pna::JsonValue& v, const std::string& radio_name) {
     static pna::JsonValue none;
     for (auto& r : sub(v, "receivers").arr)
-        if (str(r, "receiver") == rc) return r;
+        if (str(r, "radio") == radio_name) return r;
     return none;
 }
 
@@ -57,13 +59,11 @@ int main() {
     Scratch s("pna_receivers_status");
     auto core = make_core(s.dir);
 
-    // Neither source set: both rows say why, the call still answers.
+    // Neither source set: no radio is known, so no row; the call still answers and says why.
     std::string r = api(*core, R"({"cmd":"receivers_status"})");
     pna::JsonValue v = parsed(r);
-    CHECK(okv(v) && sub(v, "receivers").arr.size() == 2);
-    CHECK(has(row(v, "rsp2"), "available") && !bl(row(v, "rsp2"), "available"));
-    CHECK(contains(str(row(v, "rsp2"), "why"), "link-socket"));
-    CHECK(!bl(row(v, "ft897"), "available") && contains(str(row(v, "ft897"), "why"), "controller-socket"));
+    CHECK(okv(v) && sub(v, "receivers").is_array() && sub(v, "receivers").arr.empty());
+    CHECK(contains(str(v, "receivers_why"), "controller-socket"));
     CHECK(sub(v, "radios").is_array() && sub(v, "radios").arr.empty());
     CHECK(contains(str(v, "radios_why"), "controller-socket") && is_null(v, "status_age_s") && !bl(v, "status_ok"));
 
@@ -91,8 +91,9 @@ int main() {
     const pna::JsonValue& a = row(v, "rsp2");
     CHECK(bl(a, "available") && str(a, "state") == "scanning" && str(a, "label") == "day:2");
     CHECK(contains(str(a, "why"), "plan day") && contains(str(a, "why"), "window 2"));
-    const pna::JsonValue& b = row(v, "ft897");
-    CHECK(bl(b, "available") && str(b, "radio") == "ft897d" && str(b, "state") == "net");
+    CHECK(str(a, "receiver") == "rsp2");  // no recordings read: the radio's name
+    const pna::JsonValue& b = row(v, "ft897d");
+    CHECK(bl(b, "available") && str(b, "receiver") == "ft897d" && str(b, "state") == "net");
     CHECK(str(b, "label") == "NETB" && str(b, "service") == "mars" && str(b, "since") == "2099-12-31T01:00:00Z");
     CHECK(!str(b, "why").empty());
 
@@ -150,9 +151,9 @@ int main() {
               !contains(str(radio(v, "kenwood"), "mode_why"), "DESYNC"));
         CHECK(contains(str(radio(v, "rsp2"), "mode_why"), "no CAT on this radio"));
     }
-    // The transmitting radio not reported: the older ft897 row says so; the
+    // The transmitting radio reports no channel: its receivers row says so; the
     // radios rows still stand.
-    CHECK(str(row(v, "ft897"), "label").empty());
+    CHECK(str(row(v, "ft897d"), "label").empty());
 
     // Two radios with a mode again, for the older form below.
     ctl->status =
@@ -160,8 +161,8 @@ int main() {
     gk->refresh_radio();
     v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
     CHECK(str(radio(v, "ft897d"), "mode") == "DIG");
-    // The older form still has its two rows for the kiosk.
-    CHECK(str(row(v, "ft897"), "label") == "P2" && str(row(v, "ft897"), "state") == "claimed");
+    // Both radios have their receivers rows.
+    CHECK(str(row(v, "ft897d"), "label") == "P2" && str(row(v, "ft897d"), "state") == "claimed");
     CHECK(bl(row(v, "rsp2"), "available"));
     // A mode or label that names a dial is never passed on.
     ctl->status =
@@ -174,24 +175,24 @@ int main() {
     scan_status = R"({"ok":true,"state":"held","plan":"day","window":3,"hold":{"window":3,"left_s":42.4,"record_khz":14109.0}})";
     lm->poll_once();
     ctl->status =
-        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"PARK1","service":"mars","since":"2099-12-31T02:00:00Z","source":"park"}]})";
+        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"PARK1","service":"mars","since":"2099-12-31T02:00:00Z","source":"park"},{"radio":"rsp2","transmit":false,"driver":"ale-scan"}]})";
     gk->refresh_radio();
     r = api(*core, R"({"cmd":"receivers_status"})");
     v = parsed(r);
     CHECK(no_dial(r));
     CHECK(str(row(v, "rsp2"), "state") == "held" && contains(str(row(v, "rsp2"), "why"), "window 3, 42 s left"));
-    CHECK(str(row(v, "ft897"), "state") == "parked" && str(row(v, "ft897"), "label") == "PARK1");
+    CHECK(str(row(v, "ft897d"), "state") == "parked" && str(row(v, "ft897d"), "label") == "PARK1");
 
     // A claim, and a source word the core doesn't know: passed on as it is.
     ctl->status = R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"P2","service":"amateur","source":"claim"}]})";
     gk->refresh_radio();
-    CHECK(str(row(parsed(api(*core, R"({"cmd":"receivers_status"})")), "ft897"), "state") == "claimed");
+    CHECK(str(row(parsed(api(*core, R"({"cmd":"receivers_status"})")), "ft897d"), "state") == "claimed");
     ctl->status = R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"P2","service":"amateur","source":"follow"}]})";
     gk->refresh_radio();
     v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
-    CHECK(str(row(v, "ft897"), "state") == "follow" && str(row(v, "ft897"), "service") == "amateur");
+    CHECK(str(row(v, "ft897d"), "state") == "follow" && str(row(v, "ft897d"), "service") == "amateur");
     // A label that names a dial is never passed on.
-    ctl->status = R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"14109 kHz","source":"claim"}]})";
+    ctl->status = R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"14109 kHz","source":"claim"},{"radio":"rsp2","transmit":false,"driver":"ale-scan"}]})";
     gk->refresh_radio();
     CHECK(no_dial(api(*core, R"({"cmd":"receivers_status"})")));
 
@@ -199,10 +200,10 @@ int main() {
     ctl->answer = false;
     gk->refresh_radio();
     v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
-    CHECK(has(row(v, "ft897"), "available") && !bl(row(v, "ft897"), "available"));
-    CHECK(contains(str(row(v, "ft897"), "why"), "hasn't reported"));
+    CHECK(has(row(v, "ft897d"), "available") && !bl(row(v, "ft897d"), "available"));
+    CHECK(contains(str(row(v, "ft897d"), "why"), "hasn't reported"));
     // The rows stay the last answered status's, and say so.
-    CHECK(sub(v, "radios").arr.size() == 1 && !bl(v, "status_ok") && contains(str(v, "radios_why"), "gave nothing"));
+    CHECK(sub(v, "radios").arr.size() == 2 && !bl(v, "status_ok") && contains(str(v, "radios_why"), "gave nothing"));
     for (auto& l : ctl->got) CHECK(l == R"({"cmd":"status"})");  // status only: nothing asked of the radio
 
     {

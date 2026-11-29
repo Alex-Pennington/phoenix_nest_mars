@@ -631,7 +631,9 @@ std::optional<std::string> handle_tuner(TunerKeying* tk, const std::string& cmd,
     if (!tk || !tk->configured()) {
         if (cmd == "tuner_status") {
             JsonWriter w;
+            // No tuner fitted: the station as built (fitted false, why; note one release).
             w.begin_object().field("ok", true).field("cmd", cmd).raw("result", "{}").field_null("tuner")
+                .field("fitted", false).field("why", "no tuner is set up on this box (tuner-socket)")
                 .field("note", "no tuner is set up on this box (tuner-socket)").end_object();
             return w.str();
         }

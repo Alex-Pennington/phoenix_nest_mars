@@ -26,4 +26,8 @@ refused: a tune is a transmit. EMCON refuses it too.
 Keying is by CAT or the radio's PTT line only. VOX is never used.
 
 With no tuner connected, the box sends as it would without one.
+
+A station with no tuner fitted has no TUNER screen on the rail. Opened
+with l, it says "no tuner is fitted" and offers no keys. That is how the
+station is built, not a fault.
 END
