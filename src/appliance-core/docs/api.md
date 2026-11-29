@@ -368,19 +368,24 @@ greybeard-ale's `tools/services.py` refuses it.
   (ALL) is a Network-layer address (D.5.2.8), so it needs a network named with it: a broadcast
   with no `service` is refused. `send` and `compose_send` carry `service`. When it differs from the destination's,
   the send is refused as a crossing. A collective's members must all have the message's service.
-- **Received traffic** takes the service of the channel it was heard on: the channel plan's
-  channel on the dial its capture's name carries. A link that names no channel (loopback,
+- **Received traffic** takes the service of the channel it was heard on, by label, never by
+  dial: the capture's sidecar (`CAPTURE.json`) `service`, else the channel plan's channel whose
+  `label` or `name` is the sidecar's `label`, else none. A link that names no channel (loopback,
   STANAG 5066, Appendix A) gives its traffic the service `--rx-service S` names, or none.
   `--rx-service` applies to those links only; on `link = burst` or `controller` it is ignored,
   and the start says so.
 - **Where the tables are.** `--services-dir DIR` (default `/etc/greybeard-ale/services`) is read
   once at start. A file not root's is refused; `--services-unlocked` lifts that on a test stand
   only. A refused file is said at start and the other services still load.
-- **Channels belong to the link controller.** The channel table, with each channel's label,
-  frequency, mode and service, is the link controller's. The core keeps channel labels only,
-  for the screens and for nets, and it does not reason about frequency or mode. Stage 1 leaves
-  the channel plan file where it is, so `channels_get_full` and `channel_put` work as they do
-  now. Stage 2 moves the file's ownership to the controller.
+- **Channels belong to the link controller; the core keeps labels only** (Network; #18
+  section 2, "What follows from the layers"). The channel table of record, with each channel's
+  frequency and mode, is the station controller's (greybeard-ale
+  `docs/station-controller.md`). The core's channel plan holds, per channel, only what needs no
+  radio: `name` (the designator), `label`, `service`, `use`, `ant_rx`, `ant_tx` and `source`.
+  The core never takes, stores, serves, logs or reasons about a frequency or a mode. A plan
+  file written before keeps its frequency and mode columns as they are, unread: the core
+  carries them over unchanged when it writes the file, never parses them and never serves them.
+  Before it first writes such a file it keeps a copy beside it, `NAME.channels.pre-labels`.
 - **A send's channel.** Channel selection is the link controller's (D.4.2.8.2). The core passes
   the operator's pick down as a requirement and never sets the radio. `compose_send` and `send`
   take `channel`, a label of the message's service. Left out, the send uses the channel the
@@ -825,44 +830,39 @@ available to copy.
   each with `sheet`, `kind`, `header_row`, `rows`, `imported`, `names`,
   `left_out`, `problems` and, for schedules, `frequencies_withheld`. What each
   file should look like is in docs/formats.md. Personal details are never
-  imported, and frequencies go only to the channel plan's file. `service`
+  imported. A frequency card gives each channel's designator and use only:
+  its frequencies and modes are never read or stored (they are the station
+  controller's), and each sheet counts them in `frequencies_withheld`. A
+  schedule's frequency column is withheld the same way, and the schedule's
+  channel is left empty. `service`
   is required: what the files hold takes it (`service: name the service
   these files are of`).
 - `channels_list`: the channel plan as `channels`, each with `name` (the
-  designator), `service` (the channel's service, as the plan holds it; see
-  Services), `world` (the same value, for one release), `label` (its HFLink
-  label, or ""), `mode`, `use`, `source`, `ant_rx` and `ant_tx`. Never a
-  frequency.
-- `channels_get_full {}`: the same, with each channel's `frequency_hz` (a
-  whole number of Hz) after `label`. **It is the one reply that carries a
-  frequency** (Alex's ruling 4 of 2026-11-26, asks 27 and 29: CHANNELS is the
-  one screen that shows one). It is for gale-web's CHANNELS screen only, and
-  each read is logged (`channels_get_full: the channel plan read with its
-  frequencies (N channels)`), never with a frequency. Every other reply, log
-  line and event stays frequency-free.
-- `channel_put {name, frequency?, unit?, mode?, use?, ant_rx?, ant_tx?,
-  service?, label?}`: enters or changes one channel by hand. `frequency` reads
-  as kHz (5000), unless `unit` is `khz`, `mhz` or `hz`. **Left out, a channel
-  already in the plan keeps its frequency**, so a change to its ports, mode,
-  use, service or label needs no retyping; a new channel needs one, and
-  `frequency` sent empty is refused. A mode, use or antenna left out keeps
-  the old one; a mode left out or blank is `USB` on a new channel. The
-  CHANNEL form leaves out a mode left blank, so it never resets a held
-  sideband. `service` is a service with a table (`world` is read for one
-  release); left out, it keeps the channel's, and a new channel needs one.
-  `label` is the channel's HFLink label: 1
-  to 16 letters, digits or `- / . _`, with a letter, never a frequency, kept
-  in capitals; left out it is kept, sent empty it is cleared. `ant_rx` and `ant_tx` are the tuner
-  ports the channel receives and transmits on: `1` or `2`, blank meaning 1;
-  anything else is refused. Left out, each keeps the channel's port (the
-  CHANNEL form leaves out a port left blank). A new channel, and every channel in a plan
-  written before these fields, is 1 and 1. A frequency card imported again
-  keeps the ports set by hand, and the service and label. Returns `name`,
-  `result` (`added`, `replaced` or `same`), `frequency_changed`, `mode`,
-  `use`, `ant_rx`, `ant_tx`, `service`, `world` (the same value, for one
-  release) and `label`. The frequency is stored like
-  an imported one and never comes back in a reply or the log; only
-  `channels_get_full` reads it back.
+  designator), `label` (its everyday label, such as an HFLink label, or
+  ""), `service` (see Services), `world` (the same value, for one release),
+  `use`, `source`, `ant_rx` and `ant_tx`. No frequency and no mode: those are
+  the station controller's.
+- `channels_get_full {}`: retires. For one release it answers as
+  `channels_list` does, with `note`: "frequencies and modes are the station
+  controller's channel table". It carries no frequency.
+- `channel_put {name, label?, service?, use?, ant_rx?, ant_tx?}`: enters or
+  changes one channel's label entry by hand. `service` is a service with a
+  table (`world` is read for one release); left out, it keeps the
+  channel's, and a new channel needs one. `label` is the channel's everyday
+  label: 1 to 16 letters, digits or `- / . _`, with a letter, never a
+  frequency, kept in capitals; left out it is kept, sent empty it is
+  cleared. `use` is what it is for, never a frequency. `ant_rx` and `ant_tx`
+  are the tuner ports the channel receives and transmits on: `1` or `2`,
+  blank meaning 1; anything else is refused; left out, each keeps the
+  channel's port, and a new channel is 1 and 1. Returns `name`, `result`
+  (`added`, `replaced` or `same`), `label`, `service`, `world` (for one
+  release), `use`, `ant_rx` and `ant_tx`.
+  - **For one release** a `frequency`, `unit` or `mode` sent by an older
+    client is ignored: nothing of it is read or stored, the call goes on
+    with the other fields, and the reply adds `ignored` (the names of the
+    fields left out) and `note`: "frequency and mode are the station
+    controller's: not stored". After that release they are refused.
+  - The CHANNEL form has no frequency, unit or mode field.
 - `channel_remove {name}`: takes a channel out of the plan.
 - `sched_put` also takes `channel`, a designator, and `sched_list` returns it.
   A frequency there is refused. `sched_list` gives each schedule's
@@ -887,16 +887,13 @@ on this port: the core looks it up and sends it only to the local socket. A
 request holding `freq_hz` is refused.
 
 - `tuner_status`: the status block.
-- `tuner_channel {channel}`: a channel change. Sends the daemon
-  `tuner_channel {freq_hz, ant_rx, ant_tx}` from the channel plan; it
-  switches to `ant_rx` with RF off and recalls the memory for `ant_tx`.
-  Returns `channel`, `steps`, `result` and `tuner`. A channel outside 1.8 to
-  54 MHz is refused (`refused-range`) without asking the daemon. The core
-  records the channel whether or not a daemon is set up: it is the channel
-  gale-key keys each burst on (see "Keying: the core asks gale-key"). On a
-  station without the LDG daemon, gale-rx's `tuner_channel` call sets it. With
-  no daemon set up or answering, ok: there is nothing to tell it.
-- `tuner_recall {channel}`: recalls that channel's memory.
+- `tuner_channel {channel}`: records the channel by its designator. The core
+  holds no frequency, so it no longer tells the daemon: the station controller
+  tells the tuner the channel as part of its own sequence (#18 section 2, "The
+  tuner daemon"). Returns `channel`, `steps` (`told by the station
+  controller`), and `tuner` when a daemon is set up.
+- `tuner_recall {channel}`: retires, refused (`refused-args`): "the station
+  controller tells the tuner the channel".
 - `tuner_bypass`, `tuner_store`, `tuner_pre_tx`, `tuner_post_tx`: as the
   daemon's calls.
 - `tuner_antenna {port}`: `1` or `2`.
@@ -959,9 +956,10 @@ greybeard-ale's scanner, decoder and clock write files and answer on the
 scanner's control socket; the core reads them and passes them on, so gale-web
 needs only port 4100 (issue 3). The core does no ALE or modem work here.
 
-**Channels go by name, never by frequency.** A frequency read from a file or
-the scanner becomes a name before it leaves the core: the channel's
-designator in the channel plan, else its label in the scan plan
+**Channels go by name, never by frequency.** The core's own plan holds no
+frequency (see Services), so a dial read from a scanner's file is named from
+what that file or the scanner gives with it: its `label` when it carries one,
+else its label in the scan plan
 (`record`/`voice HZ:LABEL`), else its place in the scan plan, `W<window>C<channel>`
 (1-based), else, in a scanner's reply, its place in the running window the
 reply names, else `unlisted`. No reply carries a key with `khz`, `hz` or `freq`
@@ -1565,9 +1563,14 @@ keymasters). These are the calls a panel needs to put that choice to them.
 ### Startup bundles
 
 The station book, channel designators, net schedules and link formats, signed
-by the station that made them (docs/crypto.md, Startup bundles). A member's
-own copy carries the frequencies sealed to that member's card; no frequency
-is ever in the clear, in a reply or in the log. A bundle never changes a
+by the station that made them (docs/crypto.md, Startup bundles). The core
+holds no frequency, so a bundle it makes carries none (`frequencies` is
+`none_held`), and one it loads that carries sealed frequencies or channel
+modes has them left unread (`frequencies` is `not_opened`, with `note`: they
+are the station controller's). A channel a bundle names that this box does
+not hold is added with the bundle's service, its designator and use;
+`need_frequency` is always empty. No frequency is ever in the clear, in a
+reply or in the log. A bundle never changes a
 card, key or keymaster.
 
 A bundle is one service's. `bundle_make`, `bundle_send` and `bundle_load` need
