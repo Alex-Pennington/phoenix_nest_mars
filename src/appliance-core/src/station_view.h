@@ -137,6 +137,7 @@ struct Word {
     double unix = 0, khz = 0, sinad = 0;
     std::string type, chars, engine;
     std::string service;  // the word's own service ("world" for one release); "" when the log doesn't say
+    std::string label;    // the channel-table label of the channel the radio was on; "" when the row has none
     bool gap = false;
     int window = 0;  // 0: not given
 };
@@ -155,6 +156,7 @@ struct Transmission {
     std::string kind;              // sounding, call, call-partial, call-end, unknown
     std::vector<std::string> amd;  // AMD texts
     std::string service;           // its words' service, else its channel's, else its log's, else ""
+    std::string label;             // its words' first label; "" when none carries one
 
 };
 std::vector<Transmission> group_words(const std::vector<Word>& words);

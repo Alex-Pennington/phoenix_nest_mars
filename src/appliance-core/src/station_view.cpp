@@ -346,11 +346,17 @@ void svc_fields(JsonWriter& w, const std::string& svc) {
     else w.field("service", svc).field("world", svc);
 }
 
+// A word's or transmission's channel name: the row's own label when it
+// carries one, else the scan plan's name for its dial.
+std::string dial_name(const ChannelNames& names, double khz, const std::string& label) {
+    return !label.empty() ? label : names.name(khz);
+}
+
 void write_tx(JsonWriter& w, const Transmission& t, const ChannelNames& names, double now) {
     w.begin_object()
         .field("start", rounded(t.start))
         .field("end", rounded(t.end))
-        .field("channel", names.name(t.khz));
+        .field("channel", dial_name(names, t.khz, t.label));
     svc_fields(w, t.service);
     w.field("caller", t.caller)
         .begin_array("called");
@@ -520,7 +526,7 @@ std::string scanner_status(Core& core) {
         txs = merge_duplicates(txs);
         if (auto inc = find_incoming(txs, own, now_d(), 60)) {
             view = "incoming";
-            w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
+            w.begin_object("incoming").field("caller", inc->caller).field("channel", dial_name(names, inc->khz, inc->label));
             svc_fields(w, inc->service);
             w.field("end", rounded(inc->end)).end_object();
         }
@@ -728,7 +734,7 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     w.end_array();
     auto inc = find_incoming(txs, own, now, within);
     if (inc) {
-        w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
+        w.begin_object("incoming").field("caller", inc->caller).field("channel", dial_name(names, inc->khz, inc->label));
         svc_fields(w, inc->service);
         w.field("end", rounded(inc->end));
         w.begin_array("called");
@@ -740,7 +746,7 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     if (!lw) {
         w.field_null("last_word");
     } else {
-        w.begin_object("last_word").field("unix", rounded(lw->unix)).field("channel", names.name(lw->khz));
+        w.begin_object("last_word").field("unix", rounded(lw->unix)).field("channel", dial_name(names, lw->khz, lw->label));
         svc_fields(w, !lw->service.empty() ? lw->service : !names.service(lw->khz).empty() ? names.service(lw->khz) : lw_log);
         w.field("window", lw->window)
             .raw("sinad", one_decimal(lw->sinad))
@@ -2873,6 +2879,9 @@ bool parse_word(const std::string& line, Word* w) {
     w->service = str(v, "service");
     if (w->service.empty()) w->service = str(v, "world");
     if (!valid_service_name(w->service)) w->service.clear();
+    // The channel-table label of the channel the radio was on (gale-rx); a row
+    // without one is named by its dial through the scan plan.
+    w->label = str(v, "label");
     w->gap = is_true(v, "gap");
     const JsonValue* win = num(v, "window");
     w->window = win ? static_cast<int>(win->n) : 0;
@@ -2984,6 +2993,7 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
             t.sinad_sum += w.sinad;
             t.gaps += w.gap;
             if (t.service.empty()) t.service = w.service;
+            if (t.label.empty()) t.label = w.label;
         }
         analyse(t, ws);
         out.push_back(std::move(t));
@@ -3024,6 +3034,7 @@ std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs)
             if (std::find(k.called.begin(), k.called.end(), c) == k.called.end()) k.called.push_back(c);
         if (k.kind == "call-partial" && t.kind == "call") k.kind = t.kind;
         if (k.service.empty()) k.service = t.service;
+        if (k.label.empty()) k.label = t.label;
         if (t.words > k.words) {  // the fuller report's counts
             k.words = t.words;
             k.sinad_sum = t.sinad_sum;

@@ -1480,7 +1480,9 @@ layer: the networking controller's read-only view of what the scanner heard.
   row carries its own service. The reply says `service` (null for the merge) and `world`, the
   same value, for one release.
 - `transmissions[]`: `{start, end, channel, service, world, caller, called[], kind, words,
-  sinad, gaps, open, amd[]}`. `service` is the words' own (the scanner's `service`, or its
+  sinad, gaps, open, amd[]}`. `channel`, here and in `incoming` and `last_word`, is the
+  word row's own `label` (the station controller's channel-table label) when the row carries
+  a non-empty one, else the scan plan's name for its dial. `service` is the words' own (the scanner's `service`, or its
   `world` for one release), else the service of the channel plan's channel on that dial, else
   the log's service, else null; never a default. `world` is the same value, for one release.
   `kind` is `sounding`, `call`, `call-partial`, `call-end` or `unknown`; `gaps` counts words

@@ -236,6 +236,13 @@ static void units() {
     CHECK(!sv::parse_word(R"({"unix":1,"khz":1,"type":"TO","chars":"X","word":"zz","sinad":1})", &w));
     CHECK(!sv::parse_word(R"({"unix":"1","khz":1,"type":"TO","chars":"X","word":"aa","sinad":1})", &w));
     CHECK(!sv::parse_word("not json", &w));
+    // A row may carry its channel's label (gale-rx); an old row has none.
+    CHECK(sv::parse_word(word(1.8e9, 10000.0, "TIS", "AB1"), &w) && w.label.empty());
+    {
+        std::string l = word(1.8e9, 10000.0, "TIS", "AB1");
+        l.insert(1, R"("label":"CH-A",)");
+        CHECK(sv::parse_word(l, &w) && w.label == "CH-A" && w.khz == 10000.0);
+    }
 
     // Words into transmissions: a sounding, then a call with an AMD text, on
     // another channel interleaved, and a gap that splits the first channel.
@@ -387,6 +394,45 @@ int main() {
         v = parsed(api(*core, R"({"cmd":"word_feed"})"));
         CHECK(sub(v, "incoming").type == JsonValue::Type::Null);
         write(gale / "own_address.txt", "CD2ZZ\n");
+    }
+
+    // ---- word feed: a row's own label names its channel ---------------------
+    {
+        // gale-rx's rows carry the channel-table label of the channel the radio
+        // was on. It names the word even where the plan names the dial
+        // otherwise (W2C1, NETB); an empty label, or none, falls back to the plan.
+        auto labelled = [](std::string l, const char* label) {
+            l.insert(1, std::string(R"("label":")") + label + "\",");
+            return l;
+        };
+        std::string lw;
+        for (auto& l : {labelled(word(now - 30, 13579.246, "TIS", "AB1"), ""),
+                        word(now - 29.6, 13579.246, "DATA", "XY@"),
+                        labelled(word(now - 20, 17531.864, "TO", "CD2"), "CH-A"),
+                        labelled(word(now - 19.6, 17531.864, "DATA", "ZZ@"), "CH-A"),
+                        labelled(word(now - 19.5, 17531.864, "TIS", "AB1"), "CH-A"),
+                        labelled(word(now - 19.2, 17531.864, "DATA", "XY@"), "CH-A"),
+                        labelled(word(now - 2, 17532.975, "TIS", "AB1", 20.0, 2), "CH-B"),
+                        labelled(word(now - 1.8, 17532.975, "DATA", "XY@", 20.0, 2), "CH-B")})
+            lw += l + "\n";
+        write(gale / "words-20991231.jsonl", lw);
+        std::string r = api(*core, R"({"cmd":"word_feed"})");
+        JsonValue v = parsed(r);
+        CHECK(okv(v) && no_freq(r));
+        JsonValue tx = sub(v, "transmissions");
+        CHECK(tx.is_array() && tx.arr.size() == 3);
+        if (tx.arr.size() == 3) {
+            CHECK(str(tx.arr[0], "channel") == "CH-B");
+            CHECK(str(tx.arr[1], "channel") == "CH-A" && str(tx.arr[1], "caller") == "AB1XY");
+            CHECK(str(tx.arr[2], "channel") == "P1");
+        }
+        CHECK(str(sub(v, "incoming"), "caller") == "AB1XY" && str(sub(v, "incoming"), "channel") == "CH-A");
+        CHECK(str(sub(v, "last_word"), "channel") == "CH-B");
+        // The newest word without a label: named by its dial through the plan.
+        write(gale / "words-20991231.jsonl", lw + word(now - 1, 17532.975, "DATA", "ZZ@", 20.0, 2) + "\n");
+        v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+        CHECK(str(sub(v, "last_word"), "channel") == "NETB");
+        write(gale / "words-20991231.jsonl", words);
     }
 
     // ---- worlds (ask 38): channel labels, chan lines, amateur words -----------
