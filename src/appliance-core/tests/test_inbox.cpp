@@ -254,7 +254,7 @@ int main() {
         return false;
     }));
     JsonValue q3 = call(a, {{"cmd", "qsl"}, {"service", "mars"}, {"id", s31}, {"send", "Y"}});
-    CHECK(ok(q3) && !flag(q3, "sent") && !str(q3, "not_sent").empty());
+    CHECK(ok(q3) && !flag(q3, "sent") && !str(q3, "not_sent").empty() && q3.get("marked") && !flag(q3, "marked"));
 
     // ---- tag ----
     CHECK(ok(call(a, {{"cmd", "tag"}, {"id", s31}, {"text", "CHECK WITH NCS"}})));

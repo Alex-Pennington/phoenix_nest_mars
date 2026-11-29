@@ -860,6 +860,27 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     auto r = incoming(db, req["id"], &why);
     if (!r) return err_reply(why);
     const bool send = truthy(req["send"]);
+    // send=Y on a message that takes no receipt changes nothing: no mark, no y, so no n.
+    received::Message rm;
+    std::string not_sent;
+    if (send) {
+        if (!received::parse(r->m.body, rm, nullptr))
+            not_sent = "only ACP 127 traffic takes a QSL receipt";
+        else if (r->m.id.compare(0, 6, "PLAIN-") != 0)
+            not_sent = "it was acknowledged on the air when it came in, so no receipt is needed";
+    }
+    if (!not_sent.empty()) {
+        JsonWriter w;
+        w.begin_object()
+            .field("ok", true)
+            .field("id", r->m.id)
+            .field("marked", false)
+            .field("sent", false)
+            .field("out_id", "")
+            .field("not_sent", not_sent)
+            .end_object();
+        return w.str();
+    }
     ensure_row(db, r->m.id);
     // The qsl_at this call sets (0 when it was marked already): a receipt's y answered n clears it.
     int64_t marked_at = 0;
@@ -879,14 +900,9 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
         }
         return err_reply(why);
     };
-    std::string out_id, not_sent;
+    std::string out_id;
     if (send) {
-        received::Message rm;
-        if (!received::parse(r->m.body, rm, nullptr)) {
-            not_sent = "only ACP 127 traffic takes a QSL receipt";
-        } else if (r->m.id.compare(0, 6, "PLAIN-") != 0) {
-            not_sent = "it was acknowledged on the air when it came in, so no receipt is needed";
-        } else {
+        {
             const std::string me = core.station();
             std::string to = first_word(rm.originator.empty() ? r->m.src : rm.originator);
             if (to.size() > 3 && to.compare(to.size() - 3, 3, "-CM") == 0) to.resize(to.size() - 3);
@@ -919,8 +935,12 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     core.note_on(r->m.id, out_id.empty() ? "QSL by the operator"
                                          : "QSL by the operator; receipt queued as " + out_id);
     JsonWriter w;
-    w.begin_object().field("ok", true).field("id", r->m.id).field("sent", !out_id.empty()).field("out_id", out_id);
-    if (!not_sent.empty()) w.field("not_sent", not_sent);
+    w.begin_object()
+        .field("ok", true)
+        .field("id", r->m.id)
+        .field("marked", true)
+        .field("sent", !out_id.empty())
+        .field("out_id", out_id);
     if (!out_id.empty() && core.emcon()) w.field("emcon", "EMCON is on: the receipt waits in the outbox");
     w.end_object();
     return w.str();

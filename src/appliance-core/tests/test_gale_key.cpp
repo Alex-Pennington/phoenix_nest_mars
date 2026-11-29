@@ -1378,11 +1378,12 @@ int main() {
         s.set_channel(f, "P1");
         const fs::path db = s.dir / "YYY.db";
         // A plain ACP 127 message received from a made-up station.
-        auto received = [&](const std::string& id, const std::string& serial) {
+        // text: the body, when not that ACP 127 message.
+        auto received = [&](const std::string& id, const std::string& serial, const std::string& text = "") {
             sqlite3* h = nullptr;
             sqlite3_open(db.c_str(), &h);
             sqlite3_busy_timeout(h, 5000);
-            const std::string body = "VZCZC\r\nRR YYY DE FARSTN #" + serial + " 3331200\r\nR 291200Z NOV 2099\r\n"
+            const std::string body = !text.empty() ? text : "VZCZC\r\nRR YYY DE FARSTN #" + serial + " 3331200\r\nR 291200Z NOV 2099\r\n"
                                      "FM FARSTN\r\nTO YYY\r\nBT\r\nUNCLAS\r\nA LINE FOR A RECEIPT\r\nBT\r\nNNNN\r\n";
             sqlite3_stmt* st = nullptr;
             sqlite3_prepare_v2(h,
@@ -1418,7 +1419,7 @@ int main() {
         auto receipt = [&](const std::string& id) {
             JsonValue q = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", id}, {"send", "Y"}}));
             const std::string out = str(q, "out_id");
-            CHECK(flag(q, "ok") && flag(q, "sent") && !out.empty());
+            CHECK(flag(q, "ok") && flag(q, "marked") && flag(q, "sent") && !out.empty());
             if (out.empty()) std::cerr << "  qsl: " << str(q, "error") << str(q, "not_sent") << "\n";
             CHECK(wait_for([&] { return s.state(out) == "written"; }, 10000));
             return out;
@@ -1464,7 +1465,7 @@ int main() {
 
         // A message marked QSL before: n cancels the receipt, the earlier mark stays.
         received("PLAIN-YQ2", "0002");
-        CHECK(ok(call(*s.core, {{"cmd", "qsl"}, {"id", "PLAIN-YQ2"}})));
+        CHECK(flag(parsed(call(*s.core, {{"cmd", "qsl"}, {"id", "PLAIN-YQ2"}})), "marked"));  // send=N marks
         const long long marked = qsl_at("PLAIN-YQ2");
         CHECK(marked > 0);
         const std::string r2 = receipt("PLAIN-YQ2");
@@ -1479,6 +1480,24 @@ int main() {
         CHECK(wait_for([&] { return s.state(r3) == "cancelled"; }, 5000));
         CHECK(qsl_at("PLAIN-YQ3") == 0);
         CHECK(has(s.events_text(), "QSL receipt cancelled: the y expired unanswered"));
+
+        // send=Y on a message that takes no receipt changes nothing: no mark, no
+        // in-box row, no receipt; the answer says why.
+        auto no_receipt = [&](const std::string& id, const std::string& why) {
+            const int queued = static_cast<int>(s.core->list(1000).size());
+            JsonValue q = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", id}, {"send", "Y"}}));
+            CHECK(flag(q, "ok") && q.get("marked") && !flag(q, "marked") && !flag(q, "sent") &&
+                  str(q, "out_id").empty() && has(str(q, "not_sent"), why));
+            CHECK(qsl_at(id) == -1 && inbox_state(id) != "QSL");
+            CHECK(static_cast<int>(s.core->list(1000).size()) == queued);
+        };
+        received("PLAIN-YQ6", "0006", "FARSTN DE YYY // NOT ACP 127 AT ALL // 1200Z K");
+        no_receipt("PLAIN-YQ6", "only ACP 127 traffic takes a QSL receipt");
+        received("FARSTN-0007", "0007");  // PNA1: acked on the air
+        no_receipt("FARSTN-0007", "acknowledged on the air");
+        // send=N on it still marks it.
+        CHECK(flag(parsed(call(*s.core, {{"cmd", "qsl"}, {"id", "FARSTN-0007"}})), "marked"));
+        CHECK(qsl_at("FARSTN-0007") > 0 && inbox_state("FARSTN-0007") == "QSL");
 
         // y on a qsl receipt: keyed and sent, the mark stays, as before.
         received("PLAIN-YQ4", "0004");
