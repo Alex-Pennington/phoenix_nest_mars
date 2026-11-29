@@ -145,9 +145,19 @@ const std::vector<std::string>& core_standing_modes();
 // wording is read here and nowhere else.
 bool gale_key_holds_no_grant(const GaleKeyReply& r, const std::string& mode);
 
-// Text for the kiosk with no frequency in it: s itself, or a fixed line when
-// s names a frequency (compose::looks_like_frequency, or six digits or more in
-// a row, a frequency in Hz).
+// s with every ISO 8601 date-time in it ("2026-11-29T16:52:07.123Z": a date,
+// T, hh:mm, optional :ss with an optional fraction, an optional Z or offset,
+// standing on its own; a full stop may end it) replaced by "a time". What is
+// left is still checked whole. For the frequency check on text
+// from another program only; never for a message's own text.
+std::string without_iso_times(const std::string& s);
+
+// Text for the kiosk from another program (gale-key, the controller, the
+// scanner) with no frequency in it: s itself, or a fixed line when s names a
+// frequency (compose::looks_like_frequency, or six digits or more in a row, a
+// frequency in Hz). Its ISO 8601 date-times are set aside first
+// (without_iso_times) and shown as given. Never the check for a message's own
+// text: that is compose's, and a time there is still refused.
 std::string no_frequency(const std::string& s);
 
 // The connection a request comes on. The API and web servers run one thread

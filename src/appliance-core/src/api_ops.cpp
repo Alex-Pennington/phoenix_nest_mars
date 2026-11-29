@@ -262,7 +262,7 @@ std::vector<RecordRow> rows_in(const JsonValue& body) {
         if (r.label.empty() || r.service.empty()) continue;
         r.mode = shown(trimmed(text_in(e, "mode", &r.has_mode)));
         r.use = trimmed(text_in(e, "use", &r.has_use));
-        if (compose::looks_like_frequency(r.use) || no_frequency(r.use) != r.use) r.use.clear();
+        if (no_frequency(r.use) != r.use) r.use.clear();  // the controller's text: no_frequency's rule
         r.ant_rx = port_in(e, "ant_rx");
         r.ant_tx = port_in(e, "ant_tx");
         out.push_back(r);
@@ -309,7 +309,7 @@ ChannelRecord read_record(GaleKey* gk) {
 // (never one shaped like a frequency).
 std::string row_name(const RecordRow& r) {
     if (valid_designator(r.designator())) return r.designator();
-    if (compose::looks_like_frequency(r.label) || no_frequency(r.label) != r.label)
+    if (no_frequency(r.label) != r.label)  // the controller's text: no_frequency's rule
         return "(a label shaped like a frequency; not shown)";
     return printable(r.label);
 }

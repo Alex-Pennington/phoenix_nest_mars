@@ -391,6 +391,21 @@ int main() {
         CHECK(no_frequency("20991231T235959Z-3.wav is keyed") == "20991231T235959Z-3.wav is keyed");
         CHECK(no_frequency("nothing answers on /run/x-1234567/key.sock") == "nothing answers on /run/x-1234567/key.sock");
         CHECK(no_frequency("channel P1") == "channel P1");
+        // An ISO 8601 date-time from another program is not a frequency:
+        // shown as given, with or without a fraction, Z or an offset. A
+        // frequency beside it still hides the text.
+        const std::string at = "2026-11-29T16:52:07.123Z";
+        CHECK(no_frequency("keyed at " + at) == "keyed at " + at);
+        CHECK(no_frequency("keyed at 2026-11-29T16:52:07,5+01:00") == "keyed at 2026-11-29T16:52:07,5+01:00");
+        CHECK(no_frequency("keyed at 2026-11-29T16:52Z") == "keyed at 2026-11-29T16:52Z");
+        CHECK(no_frequency("keyed at " + at + " on 7.0715 MHz") == gone);
+        CHECK(no_frequency(at + " 7071.5 kHz") == gone);
+        CHECK(no_frequency(at + " dial 7071500") == gone);
+        CHECK(no_frequency("at 16:52:07.123") == gone);  // a bare clock time is no ISO date-time
+        CHECK(without_iso_times("keyed at " + at + ".") == "keyed at a time.");
+        CHECK(without_iso_times("x" + at) == "x" + at);  // joined to a name: not set aside
+        CHECK(no_frequency("no status since " + at + ".") == "no status since " + at + ".");
+        CHECK(no_frequency("2026-11-29T16:52:07.123.5") == gone);  // a figure run on past it is still checked
         CHECK(std::string(kControllerSocket) == "/run/gale-rx/control.sock" && kControllerTimeoutMs == 5000);
     }
 
@@ -491,6 +506,13 @@ int main() {
         f.refuse_prepare = "channel P1 is 13.579 MHz, outside the plan";
         rep = call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", c1}});
         CHECK(!ok(rep) && no_frequency_in(rep));
+        // A refusal carrying an ISO time with milliseconds is passed on as given.
+        f.refuse_prepare = "channel P1 is busy until 2026-11-29T16:52:07.123Z";
+        rep = call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", c1}});
+        CHECK(!ok(rep) && has(str(parsed(rep), "error"), "busy until 2026-11-29T16:52:07.123Z"));
+        f.refuse_prepare = "channel P1 is 13.579 MHz until 2026-11-29T16:52:07.123Z";
+        rep = call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", c1}});
+        CHECK(!ok(rep) && no_frequency_in(rep) && has(str(parsed(rep), "error"), "named a frequency"));
         f.refuse_prepare.clear();
 
         // ---- key_status and status: what the controller says, nothing secret, no frequency

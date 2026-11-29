@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <random>
+#include <regex>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -169,7 +170,14 @@ bool gale_key_holds_no_grant(const GaleKeyReply& r, const std::string& mode) {
     return r.answered && !r.ok && r.exit == kRefused && r.reason.rfind("no standing grant for " + mode, 0) == 0;
 }
 
-std::string no_frequency(const std::string& s) {
+std::string without_iso_times(const std::string& s) {
+    static const std::regex iso(
+        R"((^|[^0-9A-Za-z.])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?![0-9A-Za-z]|\.\d))");
+    return std::regex_replace(s, iso, "$1a time");
+}
+
+std::string no_frequency(const std::string& text) {
+    const std::string s = without_iso_times(text);
     // A bare number of six digits or more standing on its own is taken as a
     // frequency in Hz. One joined to a name (a burst's time stamp, a path's
     // number) is not: those are bounded by a letter, -, _, /, . or :.
@@ -188,7 +196,7 @@ std::string no_frequency(const std::string& s) {
         i = j;
     }
     if (hz || compose::looks_like_frequency(s)) return "(gale-key's text named a frequency; not shown)";
-    return s;
+    return text;
 }
 
 // ------------------------------------------------------------------ GaleKey
