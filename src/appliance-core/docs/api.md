@@ -186,6 +186,10 @@ controller, read only, beside the practice station's plan, and `channel_put` and
 the station's channels are not reloaded in practice", and nothing is sent to the
 controller.
 
+The station's steps (Steps) are the real station's radio: every step call is refused in
+training, "training: the station's steps are not taken in practice", and nothing is sent to the
+controller.
+
 ## status
 
 `{"cmd":"status"}` →
@@ -2545,8 +2549,10 @@ The three parts of D.4.2.8:
    controller chooses the channel.
 
 **The core reads the controller's `status`** on its local socket, `--controller-socket` (default
-`/run/gale-rx/control.sock`), for the y question and `key_status`. The only other requests it
-sends there are `grant` and `revoke`, for the standing modes.
+`/run/gale-rx/control.sock`), for the y question and `key_status`. The other requests it
+sends there are `grant` and `revoke`, for the standing modes, `channels` and `channels_reload`
+(the channel table of record), and the steps (`steps`, `step_prepare`, `step`, `step_cancel`;
+see Steps).
 
 A frame is handed down only when all of these hold. Otherwise the call is refused with the
 reason, or, for an automatic send, the reason is logged once:
@@ -2730,3 +2736,115 @@ controller's report of the radio's channel and its service. `waiting` is why
 a send waits or was refused, from the controller's `status`. `station` is
 there only when the controller answered.
 
+
+## Steps: the bench, dummy-load, PTT and first on-air steps (Network management)
+
+The station's four steps are on the kiosk's step screen (greybeard-ale `docs/gale-tx.md`, "The
+steps on the screen"; `docs/station-controller.md`, "Local requests: the steps"). The chain is
+kiosk, core, station controller, gale-key, root approver, and each takes a step only from the one
+before. The core passes each step on and holds only its prepare's token. It never takes a step by
+itself: no schedule, no automatic mode, no standing grant, no retry. A step reaches the
+controller only from an operator's act: `step_prepare`, then `step_confirm` with `confirm` `Y`.
+
+The core asks the controller on its local socket (`--controller-socket`), from its own unit: the
+controller takes `step_prepare`, `step` and `step_cancel` only from the core's unit, by the peer
+check of its SIS sockets. No call and no frequency crosses: any member named for a frequency, a
+dial or a call is left out of every reply, and any text that names a frequency or this station's
+call is replaced. The step's audio tone ("a 1000 Hz tone") is not a radio frequency and is shown.
+Each refusal of the controller's is passed on as it gives it: `error` and `reason` are its
+`reason`, and `exit` is there when it gives one.
+
+| step | keys | `service` | typed answer |
+|---|---|---|---|
+| `dummy_load` | nothing | not sent | `DUMMY LOAD` |
+| `bench` | the dummy load | required | `y` |
+| `ptt_line` | nothing | not sent | `IT KEYED` |
+| `first_on_air` | on air | required | `ON AIR` |
+
+### steps
+
+`{"cmd":"steps"}` (read only) → `{"ok":true,"steps":{...}}`, the controller's `steps` reply as it
+gives it, less any call or frequency:
+
+    "steps":{"ok":true,"ptt":"rts",
+      "dummy_load":{"ok":true,"why":"","written":"...Z","age_s":600,"left_s":3000,"attested":"agent"},
+      "bench":{"ok":true,"why":"","at":"...Z","age_s":480,"ptt":"rts","service":"S","channel":"<LABEL>",
+               "result":"keyed","keyed_s":5.4,"unkey":"sent"},
+      "ptt_line":{"ok":false,"why":"...","written":null,"ptt":null,"attested":null},
+      "first_on_air":{"ok":false,"why":"...","written":null,"attested":null},
+      "next":"ptt_line",
+      "held":{"step":"bench","claim":"C-1a2b","service":"S","channel":"<LABEL>","state":"prepared","left_s":95}}
+
+`held` is null when no step is held. A controller that answers with a refusal (a radio head that
+keys itself and has no gale-key, say) is still an answer: `ok` is true and `steps` carries the
+controller's `ok` false and its `reason`, so the screen shows why. A station with no controller
+socket set, or a controller that does not answer, gives `ok` false with the `error` why.
+
+### step_prepare
+
+`{"cmd":"step_prepare","step":"bench","service":"S"}` (`channel` optional) →
+
+    {"ok":true,"prepare_id":"SP-0123456789abcdef","expires_s":120,
+     "confirm":{"kind":"step","step":"bench","question":"...","phrase":"y",
+                "service":"S","channel":"<LABEL>","ptt":"rts","tone_hz":1000,"tone_s":5}}
+
+The core sends `{"cmd":"step_prepare","step":STEP}`, and for `bench` and `first_on_air` the
+`service` and, when given, the `channel`. With no `channel` the controller takes the service's send
+channel, and `confirm.channel` names it. `service`, `channel`, `ptt`, `tone_hz` and `tone_s` are
+there only when the controller gives them. The core holds gale-key's one-shot token against
+`prepare_id`. The token never leaves the core: not in a reply, not in the log.
+
+The token is held as a y dialog's is (key_prepare, above): it belongs to the connection that
+prepared it, is confirmed only there and is dropped when that connection closes. Its life is the
+controller's `expires_s`, at most gale-key's 120 s, counted from when the core sent the prepare, so
+it never outlives gale-key's token. A new prepare of the same step drops the token held before it.
+
+Refused, with nothing sent: a step not one of the four; `bench` or `first_on_air` with no
+`service`; a step that keys under EMCON; no controller socket set. Refused by the controller, with
+its reason: "a step is under way", "the radio is not free (...)", a table's refusal, and every
+gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
+reply with no token or no typed answer, or a prepare that went unanswered is not held, and the core
+sends `step_cancel` so the controller's claim is released.
+
+### step_confirm
+
+`{"cmd":"step_confirm","prepare_id":"SP-...","answer":"<the typed answer>","confirm":"Y"}` is a
+send, through the gate key_confirm uses. The core sends
+`{"cmd":"step","step":STEP,"token":"...","phrase":ANSWER}` →
+
+    dummy_load, ptt_line: {"ok":true,"step":"dummy_load","marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"...Z"}}
+    bench, first_on_air:  {"ok":true,"step":"bench","exit":0,"reason":"","keyed":true,"keyed_s":5.4,"unkey":"sent"}
+
+A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
+`marker_why`. A step that keys is answered when its key ends: the core waits up to 160 s for it
+(the controller's own wait on gale-key is 150 s, gale-key's 120 s key cap and 30 s), and up to
+45 s for a step that keys nothing. A key that ended badly is passed on with the controller's `ok`
+false and its `exit`, `reason`, `keyed`, `keyed_s` and `unkey`. A step that keys and went
+unanswered says its result is unknown: read `steps` before stepping again.
+
+Refused, and nothing is sent:
+
+- without `confirm` of `Y` (the core never makes up a Y; the dialog stays held);
+- sooner than 0.5 s after the prepare (still held);
+- after `step_cancel`, after the token was used, once it is past its life, or after its
+  connection closed: prepare again;
+- on another connection than the one that prepared it;
+- for a `prepare_id` of key_prepare's or standing_prepare's (and key_confirm refuses a step's);
+- for a step that keys, under EMCON (still held);
+- when `answer` is not the step's typed answer, exactly as the prepare gave it. That spends the
+  token: nothing is keyed or written, the core sends `step_cancel`, and the step is prepared again.
+
+### step_cancel
+
+`{"cmd":"step_cancel","prepare_id":"SP-..."}` → `{"ok":true,"prepare_id":"SP-...","dropped":true,"released":true}`.
+The core drops the token and sends `{"cmd":"step_cancel"}`; `released` is the controller's word
+that it released the step's claim. Send it when the operator answers No or leaves the step. A
+`prepare_id` held by another connection is refused and nothing is sent. One the core no longer
+holds (spent, expired, closed) still sends `step_cancel`, unless a step that keys is held in the
+core under another `prepare_id`. When the controller refuses ("the step's key is under way: it is
+released when the key ends"), `ok` is false with its reason, and the core's token is dropped all
+the same. A dialog dropped when its connection closes, or at its life's end, sends nothing: the
+controller ends a held step with its claim, at most 120 s after the prepare.
+
+In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
+"training: the station's steps are not taken in practice", and nothing is sent.
