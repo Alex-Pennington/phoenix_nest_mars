@@ -91,7 +91,8 @@ Store::Store(const std::string& path) {
         Stmt t(db_, "PRAGMA table_info(messages)");
         while (t.step())
             if (t.text(1) == "world") has = true;
-        if (!has) exec("ALTER TABLE messages ADD COLUMN world TEXT NOT NULL DEFAULT 'mars'");
+        // A message written before services has none: never a default service.
+        if (!has) exec("ALTER TABLE messages ADD COLUMN world TEXT NOT NULL DEFAULT ''");
     }
     {
         bool has = false;

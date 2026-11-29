@@ -52,6 +52,10 @@ struct LinkState {
     // frequencies: station_view.cpp names channels before passing it on).
     // Kept from the last good poll while the scanner isn't answering.
     std::string raw;
+    // Through the station controller (scan_status): its `services` block,
+    // whole ({"S":{"worked","on","scanned","why"}}), and the receiver's name.
+    std::string services_raw;
+    std::string radio;
 };
 
 // Reads one status reply into *s (keeps socket and times). False, with
@@ -67,9 +71,19 @@ std::string clock_note(const LinkState& s, long long now);
 bool unix_request(const std::string& path, const std::string& line, int timeout_ms, std::string* reply,
                   std::string* error);
 
+// Reads the scanner's status, and carries the core's scanner orders. With
+// via_controller the socket is the station controller's (greybeard-ale
+// docs/station-controller.md, "The scanner: the RSP2's driver"): the poll is
+// scan_status, the orders are scan_*, and the services worked go down as
+// services_on. Otherwise it is the scanner's own control socket.
 class LinkMonitor {
 public:
-    explicit LinkMonitor(std::string socket_path, int poll_ms = 2000);
+    explicit LinkMonitor(std::string socket_path, int poll_ms = 2000, bool via_controller = false);
+    bool via_controller() const { return via_controller_; }
+    // The services worked, as the operator set them: sent now as services_on
+    // (via the controller only), and again after a poll shows the controller
+    // holds another list (at most every 30 s). Returns "told", or why not.
+    std::string set_services_on(const std::vector<std::string>& on);
     ~LinkMonitor();
     void start();
     void stop();
@@ -79,8 +93,13 @@ public:
 
 private:
     void loop();
+    std::string send_services_on(const std::vector<std::string>& on);
     const std::string path_;
     const int poll_ms_;
+    const bool via_controller_;
+    bool have_on_ = false;
+    std::vector<std::string> on_;
+    long long on_sent_at_ = 0;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     LinkState st_;

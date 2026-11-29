@@ -412,14 +412,17 @@ GaleKey::Prepared GaleKey::prepare(const KeyItem& it) {
 GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::string& service) {
     Prepared p;
     if (!core_standing_mode(mode)) {
-        p.error = "mode is machine, routing or auto_qsl (the core never asks for amateur_auto)";
+        p.error = "mode is machine, routing or auto_qsl";
         return p;
     }
-    // Automatic modes stay as they are until stage 5 (greybeard-ale #18): MARS
-    // only, by name, until the table's automatic_modes decides them.
-    if (service != "mars") {
-        p.error = "service " + (service.empty() ? std::string("not given") : no_frequency(service)) +
-                  ": until stage 5 the core turns on automatic sends in MARS only";
+    // The table decides (docs/api.md, "Automatic modes come from the table").
+    if (service.empty()) {
+        p.error = "service not given: a standing mode is for one service";
+        return p;
+    }
+    if (std::string why = allow_standing_ ? allow_standing_(mode, service) : std::string("no service tables");
+        !why.empty()) {
+        p.error = "service " + no_frequency(service) + ": " + why;
         return p;
     }
     // Also with link = controller: a grant carries the token of gale-key's

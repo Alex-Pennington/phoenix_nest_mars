@@ -264,7 +264,7 @@ static void channel_form(const fs::path& dir) {
     r = api(*core, R"({"cmd":"form_submit","form":"CHANNEL","name":"P1","frequency":"5000"})");
     CHECK(okv(r));
     CHECK(ops->channels().get("P1") && ops->channels().get("P1")->ant_rx == 1 && ops->channels().get("P1")->ant_tx == 2);
-    r = api(*core, R"({"cmd":"form_submit","form":"CHANNEL","name":"P5","frequency":"7000","world":"MARS"})");
+    r = api(*core, R"({"cmd":"form_submit","form":"CHANNEL","name":"P5","frequency":"7000","service":"mars"})");
     CHECK(okv(r));
     CHECK(ops->channels().get("P5") && ops->channels().get("P5")->ant_rx == 1 && ops->channels().get("P5")->ant_tx == 1);
     // RX on 1, TX on 1, then TX on 2.
@@ -284,7 +284,7 @@ static void channel_form(const fs::path& dir) {
     r = api(*core, R"({"cmd":"form_submit","form":"CHANNEL","name":"P1","frequency":"5000","ant_rx":"","ant_tx":""})");
     CHECK(okv(r) && ops->channels().get("P1")->ant_tx == 2 && ops->channels().get("P1")->ant_rx == 1);
     // Opening the channel again shows its ports, never its frequency.
-    api(*core, R"({"cmd":"channel_put","name":"P2","frequency":"10000","ant_rx":"2","ant_tx":"2"})");
+    api(*core, R"({"cmd":"channel_put","name":"P2","frequency":"10000","ant_rx":"2","ant_tx":"2","service":"mars"})");
     r = api(*core, R"({"cmd":"form_get","form":"CHANNEL","name":"P2"})");
     CHECK(okv(r) && field_of(r, "ant_rx") && str(*field_of(r, "ant_rx"), "value") == "2");
     CHECK(!contains(ApiServer::handle(*core, R"({"cmd":"form_get","form":"CHANNEL","name":"P2"})"), "10000"));

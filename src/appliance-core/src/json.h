@@ -33,6 +33,9 @@ struct JsonValue {
 
 // Parses one JSON value (nesting at most 32 deep). Returns false on anything else.
 bool parse_json(const std::string& text, JsonValue& out);
+// A parsed value written back as JSON text (whole numbers without a fraction;
+// defined in tuner.cpp, which used it first).
+std::string json_text(const JsonValue& v);
 
 class JsonWriter {
 public:

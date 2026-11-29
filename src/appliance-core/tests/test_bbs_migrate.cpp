@@ -150,10 +150,11 @@ static void migrate_under_a_writer(const fs::path& dir) {
     CHECK(has_column(db, "bbs_rule", "world"));
     CHECK(has_column(db, "bbs_routed", "ale_pos"));
 
-    // The rows survive with the defaults, and the BBS opens again unchanged.
+    // The rows survive; a rule written before services has none (never a
+    // default), and the BBS opens again unchanged.
     try {
         bbs::Engine e(core);
-        CHECK(e.rules().size() == 1 && e.rules()[0].world == "mars");
+        CHECK(e.rules().size() == 1 && e.rules()[0].world.empty());
     } catch (const std::exception& x) {
         std::cout << "BBS reopen failed: " << x.what() << "\n";
         CHECK(false);

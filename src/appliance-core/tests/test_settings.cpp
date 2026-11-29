@@ -3,6 +3,7 @@
 #include "../src/json.h"
 #include "../src/settings.h"
 #include "check.h"
+#include "services_fixture.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,12 +58,22 @@ int main() {
     // ---- the table: every config key is a row; host plumbing is locked ------
     for (const char* k : {"db-dir", "api-port", "web-port", "link-socket", "tx-cmd", "gale-dir", "keying-file"})
         CHECK(settings::find(k) && settings::find(k)->cls == "locked");
-    for (const char* k : {"station", "tx-mode", "world", "ptt_line", "cat_ptt", "engineering_readouts",
+    for (const char* k : {"station", "tx-mode", "services", "ptt_line", "cat_ptt", "engineering_readouts",
                           "no-acks", "max-attempts", "handling", "raw-rx-log"})
         CHECK(settings::find(k) && settings::find(k)->cls == "operator");
     CHECK(settings::find("ptt_line")->key == "ptt-line" && !settings::find("frequency"));
     // tx-world retired (greybeard-ale #18 v2.2): a send carries its own service.
     CHECK(!settings::find("tx-world") && !settings::find("tx_world"));
+    // world retired (stage 2): the station has a list of services worked.
+    CHECK(!settings::find("world"));
+
+    // The services worked are checked against the tables (the fixture's two,
+    // both marked worked), and every change is said to the core and controller.
+    std::vector<std::vector<std::string>> told;
+    settings::set_services(test_services(), [&](const std::vector<std::string>& on) {
+        told.push_back(on);
+        return std::string("told");
+    });
 
     // ---- values checked ----------------------------------------------------
     std::string n, e;
@@ -80,12 +91,15 @@ int main() {
     CHECK(m["station"] == "CFG" && m["no-acks"] == "yes" && m["tx-arg"] == "a b" && !m.count("check"));
     {
         std::ofstream f(settings::operator_file(db.string()));
-        f << "# ours\nmax-attempts = \"5\"\nno-acks = no\ndb-dir = /elsewhere\nworld = narnia\nfrequency = 1\nnot a line\n";
+        f << "# ours\nmax-attempts = \"5\"\nno-acks = no\ndb-dir = /elsewhere\nworld = narnia\nfrequency = 1\nnot a line\n"
+             "services = \"mars nosuch\"\n";
     }
     std::vector<std::string> skipped;
     auto op = settings::load_operator(db.string(), &skipped);
     CHECK(op.size() == 2 && op["max-attempts"] == "5" && op["no-acks"] == "no");
-    CHECK(skipped.size() == 4);  // a locked key, a bad value, no such key, no "="
+    // A locked key, a world (read as services) naming no table, no such key,
+    // no "=", and a services list naming no table.
+    CHECK(skipped.size() == 5);
     auto ov = settings::overlay_args(op);
     CHECK((ov == std::vector<std::string>{"--max-attempts", "5", "--acks"}));
 
@@ -100,9 +114,12 @@ int main() {
     CHECK(ok(v) && row(v, "max-attempts") && str(*row(v, "max-attempts"), "source") == "operator");
     CHECK(str(*row(v, "station"), "value") == "CFG" && str(*row(v, "station"), "source") == "config");
     CHECK(!row(v, "api-port"));  // locked rows only with all=Y
-    CHECK(row(v, "amateur-calls") && str(*row(v, "amateur-calls"), "call") == "identity_set");
-    // No net_plans and no world file: an amateur station. No tx-world row.
-    CHECK(str(*row(v, "world"), "value") == "amateur" && !row(v, "tx-world"));
+    CHECK(row(v, "service-calls") && str(*row(v, "service-calls"), "call") == "identity_set");
+    // No services set: every table marked worked. No world or tx-world row.
+    CHECK(row(v, "services") && str(*row(v, "services"), "value") == "amateur mars" &&
+          str(*row(v, "services"), "default") == "amateur mars" && str(*row(v, "services"), "group") == "Services");
+    CHECK(row(v, "services")->get("choices") && row(v, "services")->get("choices")->arr.size() == 2);
+    CHECK(!row(v, "world") && !row(v, "tx-world"));
     CHECK(str(*row(v, "cat-ptt"), "value") == "no" && str(*row(v, "engineering-readouts"), "value") == "no");
     v = call({{"cmd", "settings_list"}, {"all", "Y"}});
     CHECK(row(v, "api-port") && str(*row(v, "api-port"), "class") == "locked");
@@ -131,7 +148,7 @@ int main() {
     CHECK(ok(v) && str(v, "value") == "DTR" && str(v, "applies") == "now");
     JsonValue k;
     CHECK(parse_json(slurp(gale / "keying.json"), k) && str(k, "ptt_line") == "DTR" && !bl(k, "cat_ptt"));
-    CHECK(str(k, "world") == "amateur" && !k.get("tx_world") && str(k, "station") == "CFG");
+    CHECK(!k.get("world") && !k.get("tx_world") && str(k, "station") == "CFG");
 
     // cat-ptt on: the kill-switch warning, and the operator's yes.
     v = call({{"cmd", "settings_set"}, {"key", "cat_ptt"}, {"value", "yes"}});
@@ -142,20 +159,30 @@ int main() {
     CHECK(parse_json(slurp(gale / "keying.json"), k) && bl(k, "cat_ptt"));
     CHECK(ok(call({{"cmd", "settings_set"}, {"key", "cat_ptt"}, {"value", "no"}})));  // off needs no yes
 
-    // world: needs a yes, writes the scanner's world file. No tx-world follows it.
+    // services: applies now, no yes; said to the controller; no world file.
+    v = call({{"cmd", "settings_set"}, {"key", "services"}, {"value", "MARS"}});
+    CHECK(ok(v) && str(v, "value") == "mars" && str(v, "applies") == "now" && str(v, "controller") == "told");
+    CHECK(v.get("turned_off") && v.get("turned_off")->arr.size() == 1 && v.get("turned_off")->arr[0].s == "amateur");
+    CHECK(told.size() == 1 && told[0] == std::vector<std::string>{"mars"});
+    CHECK((settings::services_worked() == std::vector<std::string>{"mars"}) && !fs::exists(gale / "world"));
+    v = call({{"cmd", "settings_set"}, {"key", "services"}, {"value", "mars, amateur"}});
+    CHECK(ok(v) && str(v, "value") == "amateur mars" && v.get("turned_on")->arr.size() == 1);
+    // No table, or empty: refused or none.
+    v = call({{"cmd", "settings_set"}, {"key", "services"}, {"value", "nosuch"}});
+    CHECK(!ok(v) && str(v, "error").find("no table for service `nosuch`") != std::string::npos);
+    CHECK(ok(call({{"cmd", "settings_set"}, {"key", "services"}, {"value", ""}})) && settings::services_worked().empty());
+    // world, for one release: read as services; both is every worked table.
     v = call({{"cmd", "settings_set"}, {"key", "world"}, {"value", "both"}});
-    CHECK(!ok(v) && bl(v, "confirm_needed"));
-    v = call({{"cmd", "settings_set"}, {"key", "world"}, {"value", "both"}, {"confirm", "Y"}});
-    CHECK(ok(v) && slurp(gale / "world") == "both\n");
-    v = call({{"cmd", "settings_set"}, {"key", "world"}, {"value", "amateur"}, {"confirm", "Y"}});
-    CHECK(ok(v) && !v.get("also_set"));
+    CHECK(ok(v) && str(v, "key") == "services" && str(v, "value") == "amateur mars");
+    v = call({{"cmd", "settings_set"}, {"key", "world"}, {"value", "amateur"}});
+    CHECK(ok(v) && str(v, "value") == "amateur" && !v.get("also_set"));
     v = call({{"cmd", "settings_set"}, {"key", "tx-world"}, {"value", "mars"}, {"confirm", "Y"}});
     CHECK(!ok(v));  // retired: no such setting
     CHECK(parse_json(slurp(gale / "keying.json"), k) && !k.get("tx_world"));
 
     // The keying call: the same object as the file.
     v = call({{"cmd", "keying_settings"}});
-    CHECK(ok(v) && v.get("keying") && str(*v.get("keying"), "ptt_line") == "DTR" && str(*v.get("keying"), "world") == "amateur");
+    CHECK(ok(v) && v.get("keying") && str(*v.get("keying"), "ptt_line") == "DTR" && !v.get("keying")->get("world"));
 
     // The station call: a yes, new keys, applies at the next start.
     v = call({{"cmd", "settings_set"}, {"key", "station"}, {"value", "new-1"}});
@@ -167,7 +194,7 @@ int main() {
     // The whole file read back at the next start.
     skipped.clear();
     op = settings::load_operator(db.string(), &skipped);
-    CHECK(skipped.empty() && op["station"] == "NEW-1" && op["world"] == "amateur" && op["ptt-line"] == "DTR");
+    CHECK(skipped.empty() && op["station"] == "NEW-1" && op["services"] == "amateur" && op["ptt-line"] == "DTR");
     ov = settings::overlay_args(op);
     bool has_station = false;
     for (size_t i = 0; i + 1 < ov.size(); ++i) has_station = has_station || (ov[i] == "--station" && ov[i + 1] == "NEW-1");

@@ -572,7 +572,7 @@ int main() {
         // amateur_auto is never asked for; nor a mode in another service until stage 5.
         CHECK(!ok(call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "amateur_auto"}})));
         rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "amateur"}});
-        CHECK(!ok(rep) && has(str(parsed(rep), "error"), "stage 5"));
+        CHECK(!ok(rep) && has(str(parsed(rep), "error"), "its table allows no automatic mode"));
         const int prepares2 = f.count("prepare");
 
         rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "mars"}});
@@ -1042,7 +1042,7 @@ int main() {
             CHECK(wait_for([&] { return s.core->get("TEST-HAM5-1").has_value(); }, 10000));
             CHECK(s.core->get("TEST-HAM5-1")->world.empty());
             // Refused before it is even written: an ACK is MARS only until stage 5.
-            CHECK(wait_for([&] { return has(s.events_text(), "not sent to TEST-HAM5: it answers a message with no service"); },
+            CHECK(wait_for([&] { return has(s.events_text(), "not sent to TEST-HAM5: it has no service"); },
                            10000));
             std::this_thread::sleep_for(std::chrono::milliseconds(600));
             CHECK(f.count("key") == 2 && !has(s.events_text(), "ack to TEST-HAM5 written"));
@@ -1075,7 +1075,7 @@ int main() {
         CHECK(grant("machine"));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(f.count("key") == 2);
-        CHECK(has(s.events_text(), "TEST-HAM4 is an amateur station"));
+        CHECK(has(s.events_text(), "TEST-HAM4 is a station of the amateur service"));
         // A burst that will never be keyed is not held: answers_written goes back.
         CHECK(wait_for([&] { return s.core->answer_bursts() == before; }, 3000));
     }

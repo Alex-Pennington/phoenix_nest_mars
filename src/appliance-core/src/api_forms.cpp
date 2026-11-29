@@ -71,7 +71,11 @@ std::vector<forms::Choice> choices(Core& core, const forms::Library& lib, const 
     auto add = [&](const std::string& value, const std::string& label) {
         if (!value.empty() && seen.insert(value).second) out.push_back({value, label});
     };
-    if (src == "@channels") {
+    if (src == "@services") {
+        // The services with a table (docs/api.md, Services): the only choices.
+        for (auto& e : arr(held(core, flat({{"cmd", "services_list"}})), "services"))
+            add(s_of(e, "service"), s_of(e, "display_name"));
+    } else if (src == "@channels") {
         for (auto& c : arr(held(core, flat({{"cmd", "channels_list"}})), "channels")) {
             std::string use = s_of(c, "use");
             add(s_of(c, "name"), s_of(c, "name") + (use.empty() ? "" : " " + use));
@@ -184,7 +188,7 @@ std::map<std::string, std::string> prefill(Core& core, const forms::Library& lib
                     v[f] = a && a->type == JsonValue::Type::Number && a->n == 2 ? "2" : "1";
                 }
                 v["frequency?"] = "held";  // held here; never shown
-                v["world"] = s_of(c, "world") == "amateur" ? "AMATEUR" : "MARS";
+                v["service"] = s_of(c, "service");
                 v["label"] = s_of(c, "label");
             }
     } else if (kind == "schedule") {

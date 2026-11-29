@@ -732,8 +732,9 @@ int main() {
     // ---- automatic modes stay MARS only until stage 5 -----------------------
     CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"}, {"auto_per_hour", "120"},
                       {"commands_ct_only", "false"}})));
-    // A MARS net is open: an amateur station heard is never checked in (audit C).
-    const std::string net = ops->net_open("MARS NET", {}, false, "", "", &e);
+    // A net with no channel has no service, so it takes a station of any
+    // service heard while it is the one net open (audit C; docs/api.md, Nets).
+    const std::string net = ops->net_open("OPEN NET", {}, false, "", "", &e);
     CHECK(!net.empty());
     CHECK(!h.submit("STA-A", 'R', chat("STA-A-CM", "TEST-HAM1", "VER"), &e, SendOpts::in("amateur")).empty());
     CHECK(wait_for([&] {
@@ -743,18 +744,21 @@ int main() {
     }));
     CHECK(wait_for([&] {
         bbs::engine(a).pump();
-        return logged(a, "not sent to TEST-HAM1") && logged(a, "not answered or routed: it came from TEST-HAM1");
+        return logged(a, "not sent to TEST-HAM1") && logged(a, "not answered or routed: it is an item of the amateur service");
     }));
     for (auto& m : a.list(100))
         CHECK(!(m.direction == "out" && m.dst == "TEST-HAM1" && m.world == "mars"));
     {
-        auto n = ops->net_get(net);
-        CHECK(n && n->checkins.empty());
-        CHECK(!b.submit("STA-A", 'R', "STA-B CHECKING IN", &e, SendOpts::in("mars")).empty());  // a MARS station still is
         CHECK(wait_for([&] {
             auto m = ops->net_get(net);
-            return m && m->checkins.size() == 1 && m->checkins[0].station == "STA-B";
+            return m && m->checkins.size() == 1 && m->checkins[0].station == "TEST-HAM1";
         }));
+        CHECK(!b.submit("STA-A", 'R', "STA-B CHECKING IN", &e, SendOpts::in("mars")).empty());
+        CHECK(wait_for([&] {
+            auto m = ops->net_get(net);
+            return m && m->checkins.size() == 2;
+        }));
+        CHECK(ops->net_close(net, &e));
     }
 
     // ---- the direct-modem ACK: only for MARS traffic until stage 5 ------------

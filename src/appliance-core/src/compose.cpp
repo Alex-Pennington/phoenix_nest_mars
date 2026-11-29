@@ -1043,7 +1043,7 @@ const std::vector<TemplateDef>& template_table() {
                 return b;
             });
         add("PLAIN", "Plain text",
-            "Your text alone, with no set format, for a service that sends plain text (amateur).", "PLAIN", 'R',
+            "Your text alone, with no set format, for a service whose table offers plain text.", "PLAIN", 'R',
             {"PLAIN"},
             {F("text", "Text", "lines", true, "", "What you want to send, as it should arrive.", "QRU?")},
             [](const Values& m, const RenderCtx&) {

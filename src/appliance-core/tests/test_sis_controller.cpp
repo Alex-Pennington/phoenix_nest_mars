@@ -636,7 +636,7 @@ int main() {
 
         // ---- automatic sends: SAP 14, MARS only
         rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "amateur"}});
-        CHECK(!ok(rep) && has(str(parsed(rep), "error"), "MARS only"));
+        CHECK(!ok(rep) && has(str(parsed(rep), "error"), "its table allows no automatic mode"));
         CHECK(!ok(call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}})));  // needs service
         JsonValue sp = parsed(call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "mars"}}));
         CHECK(flag(sp, "ok") && f.count_json("prepare") == 1);
@@ -662,7 +662,7 @@ int main() {
         CHECK(wait_for([&] { return s.state(aa) == "written"; }, 5000));
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         CHECK(f.count_reqs() == b2 + 1 && s.state(aa) == "written");
-        CHECK(has(s.events_text(), "MARS only"));
+        CHECK(has(s.events_text(), "the amateur service's table allows no automatic mode routing"));
 
         // ---- the controller holds no grant for the service: the mode goes off in the core too
         {

@@ -8,6 +8,7 @@
 #include "channels.h"
 #include "compose.h"
 #include "mars_import.h"
+#include "services.h"
 #include "table.h"
 
 #include <algorithm>
@@ -61,6 +62,14 @@ void write_entry(JsonWriter& w, const BookEntry& e) {
     w.field("note", e.note).field("source", e.source).field("service", e.world).field("world", e.world).end_object();
 }
 
+// A net's or schedule's service: its channel's, null with none (docs/api.md, Nets).
+thread_local Ops* g_svc_ops = nullptr;  // the ops of the call being answered
+void svc_of_channel(JsonWriter& w, const std::string& channel) {
+    auto c = g_svc_ops && !channel.empty() ? g_svc_ops->channels().get(channel) : std::nullopt;
+    if (c && !c->world.empty()) w.field("service", c->world).field("world", c->world);
+    else w.field_null("service").field_null("world");
+}
+
 void write_net(JsonWriter& w, const Net& n, bool with_checkins) {
     w.begin_object()
         .field("id", n.id)
@@ -73,6 +82,7 @@ void write_net(JsonWriter& w, const Net& n, bool with_checkins) {
         .field("checked_in", static_cast<int>(n.checkins.size()))
         .field("channel", n.channel)
         .field("sitting_end", static_cast<long long>(n.sitting_end));
+    svc_of_channel(w, n.channel);
     strings(w, "roster", n.roster);
     strings(w, "missing", n.missing());
     if (with_checkins) {
@@ -117,6 +127,7 @@ void write_sched(JsonWriter& w, const NetSchedule& s, const std::optional<NetSit
     strings(w, "roster", s.roster);
     w.field("exercise", s.exercise).field("ncs", s.ncs).field("note", s.note).field("auto_open", s.auto_open);
     w.field("channel", s.channel).field("plan", s.plan);
+    svc_of_channel(w, s.channel);
     if (s.rx_index >= 0) w.field("index", s.rx_index);
     else w.field_null("index");
     w.field("mode", s.rx_mode);
@@ -163,6 +174,7 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         if (cmd == c) ours = true;
     if (!ours) return std::nullopt;
     Ops* ops = core.ops();
+    g_svc_ops = ops;
     if (!ops) return err_reply("this station has no book");
     std::string err;
 
@@ -219,7 +231,7 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         if (!req["data"].empty() && !base64_decode(req["data"], bytes)) return err_reply("data isn't base64");
         if (bytes.empty()) return err_reply("give the file as data (base64) or text");
         if (bytes.size() > (16u << 20)) return err_reply("the file is over 16 MB");
-        auto res = marsio::import_file(*ops, bytes, req["kind"], req["source"], &err);
+        auto res = marsio::import_file(*ops, bytes, req["kind"], req["source"], &err, req["service"]);
         if (res.empty()) return err_reply(err.empty() ? "nothing in the file to read" : err);
         int total = 0;
         JsonWriter w;
@@ -302,13 +314,13 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
             c.hz = parse_frequency(req["frequency"], unit);
             if (c.hz <= 0) return err_reply("the frequency can't be read: give it in kHz (7345.5), MHz or Hz");
         }
-        // Station design v1.9: the channel's world and HFLink label. Left
-        // out, each keeps what the channel had (mars and none for a new one);
-        // an empty label clears it.
+        // The channel's service and HFLink label. Left out, each keeps what
+        // the channel had (a new channel must name its service); an empty
+        // label clears it.
         if (req.count("world") || req.count("service")) {
             c.world = req["service"].empty() ? req["world"] : req["service"];
             for (auto& ch : c.world) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            if (c.world != "mars" && c.world != "amateur") return err_reply("world: mars or amateur");
+            if (!core.services() || !core.services()->valid(c.world)) return err_reply("service: " + no_table(c.world));
         }
         if (req.count("label")) {
             c.label = req["label"];
@@ -391,8 +403,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         const std::string ch = book_key(req["channel"]);
         auto plan_ch = ch.empty() ? std::nullopt : ops->channels().get(ch);
         if (!ch.empty() && !plan_ch) return err_reply("no channel " + ch + " in the channel plan");
-        if (plan_ch && plan_ch->world == "amateur")
-            return err_reply("channel: " + ch + " is an amateur channel; a MARS net meets on a MARS channel (ask 40)");
         std::string id = ops->net_open(req["name"], list_of(req["roster"], ','), truthy(req["exercise"]), req["ncs"],
                                        req["note"], &err, ch);
         if (id.empty()) return err_reply(err);
@@ -614,8 +624,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         m.station = core.station();
         m.prec = prec[0];
         m.channel = book_key(req["channel"]);
-        if (auto pc = m.channel.empty() ? std::nullopt : ops->channels().get(m.channel); pc && pc->world == "amateur")
-            return err_reply("channel: " + m.channel + " is an amateur channel; a MARS call-up goes on a MARS channel (ask 40)");
         m.unclas_line = truthy(req["unclas"]);
         // Call the stations by name when they fit on the call line, else the NET.
         std::string line;
@@ -633,6 +641,9 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         std::string svc = req["service"];
         if (svc.empty() && !m.channel.empty())
             if (auto pc = ops->channels().get(m.channel)) svc = pc->world;
+        // A call-up on a plan channel of another service is a crossing (the route function).
+        if (!m.channel.empty() && ops->channels().get(m.channel))
+            if (Route rt = core.route_for(svc, kBroadcast, m.channel); !rt.ok) return err_reply(rt.refusal);
         const std::string format =
             m.procedure == acp126::Message::Procedure::Plaindress ? "ACP126_PLAINDRESS" : "ACP126_SIMPLE";
         std::string msg = core.submit(kBroadcast, m.prec, text, &err, SendOpts::in(svc, "", format));

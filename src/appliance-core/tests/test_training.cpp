@@ -94,7 +94,8 @@ static void toggle_with_others_open(Station& s) {
     // Ask 39: identity_set in training checks the addresses and writes
     // nothing: the amateur address file is the whole box's.
     {
-        const fs::path own = fs::path(sv::paths().amateur_own);
+        // The one service whose table names an identity file (the fixture's amateur).
+        const fs::path own = fs::path(sv::paths().gale_dir) / "amateur/own_address.txt";
         fs::create_directories(own.parent_path());
         { std::ofstream f(own); f << "K0TEST\n"; }
         JsonValue r = call(core, {{"cmd", "identity_set"}, {"addresses", "n0call, N0CALL@"}});

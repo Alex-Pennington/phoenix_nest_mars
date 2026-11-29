@@ -1,5 +1,7 @@
 #include "ops.h"
 
+#include "services.h"
+
 #include "channels.h"
 #include "compose.h"
 
@@ -210,7 +212,8 @@ Ops::Ops(std::string station, const std::string& db_path) : station_(book_key(st
         bool has = false;
         Stmt q(db_, "PRAGMA table_info(book)");
         while (q.step()) has = has || q.text(1) == "world";
-        if (!has) exec("ALTER TABLE book ADD COLUMN world TEXT DEFAULT 'mars'");
+        // An entry written before services has none: never a default service.
+        if (!has) exec("ALTER TABLE book ADD COLUMN world TEXT DEFAULT ''");
     }
     exec(
         "CREATE TABLE IF NOT EXISTS nets (id TEXT PRIMARY KEY, name TEXT, ncs TEXT, exercise INTEGER,"
@@ -313,8 +316,8 @@ bool Ops::book_put(BookEntry e, std::string* error) {
     for (auto& m : e.members) m = book_key(m);
     if (e.source.empty()) e.source = "local";
     for (auto& c : e.world) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (e.world.empty()) return fail("service: give the entry's service (mars or amateur); none is never read as MARS");
-    if (e.world != "mars" && e.world != "amateur") return fail("world: mars or amateur");
+    if (e.world.empty()) return fail("service: give the entry's service; none is never read as any service");
+    if (!service_known(e.world)) return fail("service: " + no_table(e.world));
     if (e.name.empty() || e.name.size() > 64 || !chars_ok(e.name, " -/."))
         return fail("name: use letters, digits, spaces, - / or ., up to 64");
     if (e.note.size() > 80) return fail("note: keep it to 80 characters");
@@ -672,9 +675,14 @@ std::string Ops::current_net() {
     return ids.size() == 1 ? ids[0] : "";
 }
 
-void Ops::heard(const std::string& station) { heard(station, ""); }
+void Ops::heard(const std::string& station) { heard(station, "", ""); }
 
-std::vector<std::string> Ops::heard(const std::string& station, const std::string& channel) {
+bool Ops::service_known(const std::string& name) const {
+    return service_ok_ ? service_ok_(name) : valid_service_name(name);
+}
+
+std::vector<std::string> Ops::heard(const std::string& station, const std::string& channel,
+                                    const std::string& service) {
     std::lock_guard<std::recursive_mutex> g(mu_);
     std::vector<std::string> in;
     std::string st = canonical(station);
@@ -695,6 +703,9 @@ std::vector<std::string> Ops::heard(const std::string& station, const std::strin
         if (!n.channel.empty() && n.channel != ch) continue;           // another channel, or not known
         if (n.channel.empty() && open.size() > 1) continue;            // can't tell which net it called
         if (n.sitting_end > 0 && t > n.sitting_end) continue;          // after its sitting
+        // A net has its channel's service; a station of another is never checked in.
+        if (!n.channel.empty() && !service.empty())
+            if (auto c = channels_->get(n.channel); c && !c->world.empty() && c->world != service) continue;
         Stmt s(db_, "SELECT 1 FROM checkins WHERE net = ? AND station = ?");
         s.bind(1, n.id).bind(2, st);
         if (s.step()) continue;  // already in, or checked out: radio doesn't undo a check-out
@@ -863,8 +874,6 @@ bool Ops::sched_put(NetSchedule s, std::string* error) {
     s.channel = book_key(s.channel);
     if (!s.channel.empty() && !valid_designator(s.channel))
         return fail("channel: the channel's designator (CH01, P1), never a frequency");
-    if (auto c = channels_->get(s.channel); c && c->world == "amateur")
-        return fail("channel: " + s.channel + " is an amateur channel; a MARS net meets on a MARS channel (ask 40)");
     for (auto& r : s.roster) r = book_key(r);
     // gale-rx's plan (ask 28): a file name in its net_plans folder, so its
     // case is kept.

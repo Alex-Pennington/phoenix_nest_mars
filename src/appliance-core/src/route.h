@@ -13,10 +13,11 @@
 // is a message whose service differs from its destination's, its route's or its
 // channel's; the refusal names both services, and the item is never rerouted.
 //
-// Until stage 5 the automatic modes (routing, machine answers, auto-QSL, the
-// BBS's ACKs) keep the MARS-only refusals they had (Core::world_refusal).
+// A service turned off on this station is refused too, before the y: its
+// queued traffic waits. The automatic modes are the tables' (Core::auto_refusal).
 #pragma once
 
+#include <set>
 #include <string>
 
 namespace pna {
@@ -29,13 +30,14 @@ struct RouteAsk {
     std::string to;             // the destination: a call, an RI, or ALL
     std::string channel;        // the send's channel label ("" none given)
     std::string route_service;  // the service of the routing rule it goes on ("" none)
+    const std::set<std::string>* on = nullptr;  // the services worked now (nullptr: every table's)
 };
 
 struct Route {
     bool ok = false;
     std::string service;  // the message's service, once resolved
     std::string refusal;  // why not, naming both services for a crossing
-    bool no_table = false;  // refused because the service has no table (yet): traffic waits, never fails
+    bool no_table = false;  // refused because the service has no table (yet), or is off: traffic waits, never fails
 };
 
 // services: the tables (nullptr: none, so every service is refused).

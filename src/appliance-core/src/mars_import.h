@@ -39,8 +39,9 @@ struct SheetResult {
 
 // kind: "auto" (the default) or one of the four, applied to every sheet.
 // source: what the book and plan record as where entries came from.
+// service: the service the files are of (required): what they hold takes it.
 std::vector<SheetResult> import_file(Ops& ops, const std::string& bytes, const std::string& kind,
-                                     const std::string& source, std::string* error);
+                                     const std::string& source, std::string* error, const std::string& service);
 
 // A day string as schedules write it, to ops.h's form: "Mon-Fri" -> WEEKDAYS,
 // "Tue/Thu" -> TUE,THU, "1st & 3rd Sat" -> 1SAT,3SAT, "Last Sunday" -> LSUN.

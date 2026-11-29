@@ -393,7 +393,7 @@ const std::vector<std::string>& sources() {
     static const std::vector<std::string> s = {
         "@channels", "@cards",       "@cards_unchecked", "@stations",   "@nets",        "@schedules",
         "@book",     "@keymasters_undecided", "@forms",  "@msg_cards",  "@msg_bundles", "@msg_tapes",
-        "@parts_waiting", "@parts_requests", "@parts_queue"};
+        "@parts_waiting", "@parts_requests", "@parts_queue", "@services"};
     return s;
 }
 

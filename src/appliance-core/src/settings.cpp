@@ -7,6 +7,7 @@
 #include "first_start.h"
 #include "frame.h"
 #include "json.h"
+#include "services.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -16,6 +17,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -72,8 +74,9 @@ std::vector<Row> make_table() {
     t.push_back(op("tx-mode", "Station", "Modem mode", "text", "",
                    "The gale-tx mode the station sends in, like 600S."));
     {
-        Row r = op("amateur-calls", "Station", "Amateur calls", "action", "",
-                   "The calls this station answers to in the amateur world, kept apart from MARS's.");
+        Row r = op("service-calls", "Station", "Calls in each service", "action", "",
+                   "The calls this station answers to and identifies with in each service whose table names its own "
+                   "call file. Each service keeps its own.");
         r.call = "identity_set";
         t.push_back(r);
     }
@@ -82,16 +85,16 @@ std::vector<Row> make_table() {
         r.call = "cipher_install, cipher_remove";
         t.push_back(r);
     }
-    // ---- Worlds (design 7.4) ----
+    // ---- Services (greybeard-ale #18 stage 2) ----
     {
-        Row r = pick("world", "Worlds", "Worlds this station works", {"mars", "amateur", "both"}, "",
-                     "MARS, amateur, or both. The two never share traffic: nothing is ever forwarded or copied "
-                     "between them.");
-        r.gate = "confirm";
+        // Its choices and default are the services whose table is marked worked.
+        Row r = op("services", "Services", "Services this station works", "list", "",
+                   "The services the station works now. Services never share traffic: nothing is ever forwarded or "
+                   "copied between them. A service turned off keeps its records; its channels leave the scan.");
         r.applies = "now";
-        r.warning = "The scanner restarts on the new plan: about 30 seconds with no scanning.";
         t.push_back(r);
     }
+    // world retired: the station has a list of services worked (`services`).
     // tx-world retired (greybeard-ale #18 v2.2): a send carries its own service.
     // ---- Keying (design section 8) ----
     {
@@ -145,20 +148,20 @@ std::vector<Row> make_table() {
     // ---- Book (ask 30) ----
     {
         Row r = op("book-auto-add-heard", "Book", "Add calls heard to the book", "bool", "no",
-                   "A MARS station the core hears and the book doesn't know is added to it, as a station of the "
-                   "MARS world. Off unless you turn it on.");
+                   "A station the core hears and the book doesn't know is added to it, in the service of the "
+                   "channel it was heard on. Off unless you turn it on.");
         r.applies = "now";
         t.push_back(r);
     }
     // ---- Host plumbing: locked ----
     for (auto k : {"db-dir", "outbox", "captures", "captures-fallback", "gale-dir", "words", "scan-log", "wwv-dir",
                    "gps-status", "health-file", "engine-status", "lqa-db", "favourites", "own-address", "scan-plan",
-                   "radio-file", "store-root", "amateur-own-address", "amateur-words", "modem-rx", "modem-rx-fallback",
+                   "radio-file", "store-root", "terminal-dir", "modem-rx", "modem-rx-fallback",
                    "keying-file", "web-root",
                    "rx-schedule-dir", "services-dir"})
         t.push_back(locked(k, "Paths", k));
     for (auto k : {"api-port", "web-port", "s5066-port", "appa-port"}) t.push_back(locked(k, "Ports", k, "int"));
-    for (auto k : {"link", "link-socket", "link-poll-ms", "tuner-socket", "controller-socket", "controller-timeout-ms",
+    for (auto k : {"link", "link-socket", "scan-via", "link-poll-ms", "tuner-socket", "controller-socket", "controller-timeout-ms",
                    "gale-key-socket", "gale-key-timeout-ms", "rx-service",
                    "s5066-peers", "s5066-sap", "s5066-ttl",
                    "s5066-confirm", "s5066-broadcast", "loopback-pair", "loopback-bps"})
@@ -214,28 +217,40 @@ Start g_start;
 std::map<std::string, std::string> g_started;  // each value in force at start
 
 const std::set<std::string>& keying_keys() {
-    static const std::set<std::string> k = {"world", "ptt-line", "cat-ptt", "engineering-readouts"};
+    static const std::set<std::string> k = {"ptt-line", "cat-ptt", "engineering-readouts"};
     return k;
 }
 
-std::string world_file() { return (fs::path(g_start.gale_dir) / "world").string(); }
+std::shared_ptr<const Services> g_services;
+std::function<std::string(const std::vector<std::string>&)> g_apply;
 
-// The world the scanner would pick with no setting: the first word of
-// GALE-DIR/world, else mars if GALE-DIR/net_plans is there, else amateur
-// (greybeard-ale docs/amateur-world.md).
-std::string world_default(std::string* source) {
-    std::ifstream f(world_file());
-    std::string w;
-    if (f >> w) {
-        w = lower(w);
-        if (w == "mars" || w == "amateur" || w == "both") {
-            if (source) *source = "world file";
-            return w;
+// The services whose table is marked worked: the `services` row's choices and default.
+std::vector<std::string> worked_tables() {
+    std::vector<std::string> out;
+    if (g_services)
+        for (const Service* x : g_services->all())
+            if (x->worked) out.push_back(x->name);
+    return out;
+}
+
+std::string join_names(const std::vector<std::string>& v) {
+    std::string o;
+    for (auto& x : v) o += (o.empty() ? "" : " ") + x;
+    return o;
+}
+
+std::vector<std::string> split_names(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : text + " ") {
+        if (c == ' ' || c == ',' || c == '\t' || c == ';') {
+            if (!cur.empty() && std::find(out.begin(), out.end(), cur) == out.end()) out.push_back(cur);
+            cur.clear();
+        } else {
+            cur += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
     }
-    std::error_code ec;
-    if (source) *source = "default";
-    return fs::exists(fs::path(g_start.gale_dir) / "net_plans", ec) ? "mars" : "amateur";
+    return out;
 }
 
 std::string value_locked(const std::string& key, std::string* source) {
@@ -246,8 +261,8 @@ std::string value_locked(const std::string& key, std::string* source) {
             return it->second;
         }
     }
-    if (key == "world") return world_default(source);
     if (source) *source = "default";
+    if (key == "services") return join_names(worked_tables());
     if (key == "keying-file") return (fs::path(g_start.gale_dir) / "keying.json").string();
     if (const Row* r = find(key)) return r->def;
     return "";
@@ -255,13 +270,12 @@ std::string value_locked(const std::string& key, std::string* source) {
 
 std::string keying_json_locked(int64_t now) {
     // No tx_world: a send carries its own service (greybeard-ale #18 v2.2).
-    std::string ptt = value_locked("ptt-line", nullptr), world = value_locked("world", nullptr);
+    std::string ptt = value_locked("ptt-line", nullptr);
     JsonWriter w;
     w.begin_object().field("version", 1);
     if (ptt.empty()) w.field_null("ptt_line");
     else w.field("ptt_line", ptt);
     w.field("cat_ptt", value_locked("cat-ptt", nullptr) == "yes")
-        .field("world", world)
         .field("engineering_readouts", value_locked("engineering-readouts", nullptr) == "yes")
         .field("station", value_locked("station", nullptr))
         .field("updated_at", static_cast<long long>(now))
@@ -292,9 +306,10 @@ void write_row(JsonWriter& w, const Row& r) {
         .field("class", r.cls)
         .field("gate", r.gate)
         .field("applies", r.applies);
-    if (!r.choices.empty()) {
+    const std::vector<std::string> choices = r.key == "services" ? worked_tables() : r.choices;
+    if (!choices.empty() || r.key == "services") {
         w.begin_array("choices");
-        for (auto& c : r.choices) w.field("", c);
+        for (auto& c : choices) w.field("", c);
         w.end_array();
     }
     if (r.type == "int") w.field("min", r.lo).field("max", r.hi);
@@ -302,8 +317,7 @@ void write_row(JsonWriter& w, const Row& r) {
     if (r.type == "action") {
         w.field("call", r.call);
     } else {
-        w.field("value", v).field("default", r.key == "world" ? "" : r.def).field("source",
-                                                                                                         source);
+        w.field("value", v).field("default", r.key == "services" ? join_names(worked_tables()) : r.def).field("source", source);
         auto it = g_started.find(r.key);
         w.field("pending_restart", r.applies == "restart" && it != g_started.end() && it->second != v);
     }
@@ -330,6 +344,12 @@ std::string settings_list(std::map<std::string, std::string>& req) {
 }
 
 std::string settings_set(std::map<std::string, std::string>& req, int64_t now, bool reset) {
+    // `world` retired: read as `services` for one release. A service's name
+    // works that one alone, and `both` every service the row allows.
+    if (find(req["key"]) == nullptr && lower(trim(req["key"])) == "world") {
+        req["key"] = "services";
+        if (!reset && lower(trim(req["value"])) == "both") req["value"] = join_names(worked_tables());
+    }
     const Row* r = find(req["key"]);
     if (!r) return error_reply("key: no setting " + req["key"] + " (settings_list)");
     if (r->cls == "locked")
@@ -378,11 +398,16 @@ std::string settings_set(std::map<std::string, std::string>& req, int64_t now, b
         g_start = before;
         return error_reply(err);
     }
-    std::string note;
-    if (r->key == "world" && now_v != old) {
-        // The kiosk setting the scanner reads (greybeard-ale docs/amateur-world.md).
-        if (!write_whole(world_file(), now_v + "\n", 0644, &err)) note = "saved, but " + err + ": the scanner keeps its world";
-        else note = "The scanner picks up the new world when it restarts.";
+    std::string note, controller;
+    std::vector<std::string> turned_on, turned_off;
+    if (r->key == "services") {
+        // Said to the core and the station controller now (docs/api.md, Services).
+        const auto was = split_names(old), is = split_names(now_v);
+        for (auto& x : is)
+            if (std::find(was.begin(), was.end(), x) == was.end()) turned_on.push_back(x);
+        for (auto& x : was)
+            if (std::find(is.begin(), is.end(), x) == is.end()) turned_off.push_back(x);
+        controller = g_apply ? g_apply(is) : std::string("no station controller is set");
     }
     if (keying_keys().count(r->key) && !write_keying_locked(now, &err)) note = "saved, but the keying file: " + err;
     JsonWriter w;
@@ -399,6 +424,17 @@ std::string settings_set(std::map<std::string, std::string>& req, int64_t now, b
         w.end_array();
     }
     if (r->key == "station" && !fingerprint.empty()) w.field("keys_made", keys_made).field("fingerprint", fingerprint);
+    if (r->key == "services") {
+        auto names = [&](const char* k, const std::vector<std::string>& v) {
+            w.begin_array(k);
+            for (auto& x : v) w.field("", x);
+            w.end_array();
+        };
+        names("services", split_names(now_v));
+        names("turned_on", turned_on);
+        names("turned_off", turned_off);
+        w.field("controller", controller);
+    }
     if (!note.empty()) w.field("note", note);
     w.end_object();
     return w.str();
@@ -424,6 +460,26 @@ bool check(const Row& r, const std::string& value, std::string* norm, std::strin
     if (v.find_first_of("\"\n\r") != std::string::npos) {
         *err = "no quotes or line breaks";
         return false;
+    }
+    if (r.key == "services") {
+        // Each a service whose table is marked worked; the list in table order.
+        const auto want = split_names(v), worked = worked_tables();
+        for (auto& x : want) {
+            const Service* sv = g_services ? g_services->find(x) : nullptr;
+            if (!sv) {
+                *err = no_table(x);
+                return false;
+            }
+            if (!sv->worked) {
+                *err = "the " + x + " service's table is not worked on this station: it cannot be turned on";
+                return false;
+            }
+        }
+        std::vector<std::string> keep;
+        for (auto& x : worked)
+            if (std::find(want.begin(), want.end(), x) != want.end()) keep.push_back(x);
+        *norm = join_names(keep);
+        return true;
     }
     if (r.type == "int") {
         if (v.empty() || v.size() > 9 || v.find_first_not_of("0123456789") != std::string::npos) {
@@ -555,6 +611,11 @@ std::map<std::string, std::string> load_operator(const std::string& db_dir, std:
             k = trim(t.substr(0, eq));
             v = trim(t.substr(eq + 1));
             if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+            // A `world` saved before services: read as `services` for one release.
+            if (lower(k) == "world" && !find(k)) {
+                k = "services";
+                if (lower(v) == "both") v = join_names(worked_tables());
+            }
             r = find(k);
             if (!r) why = "no setting " + k;
             else if (r->cls != "operator" || r->type == "action") why = k + " isn't an operator setting";
@@ -606,15 +667,21 @@ bool write_keying(int64_t now, std::string* err) {
     return write_keying_locked(now, err);
 }
 
-bool sync_world(std::string* err) {
+void set_services(std::shared_ptr<const Services> tables,
+                  std::function<std::string(const std::vector<std::string>&)> apply) {
     std::lock_guard<std::mutex> g(g_mu);
-    std::string source, w = value_locked("world", &source);
-    if (source == "world file" || source == "default") return true;  // the file's own, or none set
-    std::ifstream f(world_file());
-    std::string have;
-    f >> have;
-    if (lower(have) == w) return true;
-    return write_whole(world_file(), w + "\n", 0644, err);
+    g_services = std::move(tables);
+    g_apply = std::move(apply);
+}
+
+std::vector<std::string> services_worked() {
+    std::lock_guard<std::mutex> g(g_mu);
+    // A saved name whose table is gone, or no longer worked, is left out.
+    std::vector<std::string> out;
+    const auto worked = worked_tables();
+    for (auto& x : split_names(value_locked("services", nullptr)))
+        if (std::find(worked.begin(), worked.end(), x) != worked.end()) out.push_back(x);
+    return out;
 }
 
 std::optional<std::string> handle(const std::string& cmd, std::map<std::string, std::string>& req, int64_t now) {

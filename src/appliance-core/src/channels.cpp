@@ -1,5 +1,7 @@
 #include "channels.h"
 
+#include "services.h"
+
 #include "compose.h"
 
 #include <fcntl.h>
@@ -101,8 +103,10 @@ bool ChannelPlan::load(std::string* error) {
         // Antenna ports came later: a record without them is 1 and 1.
         c.ant_rx = p.size() > 5 && p[5] == "2" ? 2 : 1;
         c.ant_tx = p.size() > 6 && p[6] == "2" ? 2 : 1;
-        // The world and HFLink label came later still: mars and none.
-        c.world = p.size() > 7 && p[7] == "amateur" ? "amateur" : "mars";
+        // The service and HFLink label came later still: a record without a
+        // service has none (never a default), and one that names no service
+        // shape has none either.
+        c.world = p.size() > 7 && valid_service_name(p[7]) ? p[7] : "";
         c.label = p.size() > 8 && valid_channel_label(p[8]) ? p[8] : "";
         if (valid_designator(c.name) && c.hz > 0) ch_.push_back(c);
     }
@@ -120,7 +124,7 @@ bool ChannelPlan::save_locked(std::string* error) {
     for (auto& c : ch_)
         out += c.name + "|" + std::to_string(c.hz) + "|" + c.mode + "|" + c.use + "|" + c.source + "|" +
                std::to_string(c.ant_rx == 2 ? 2 : 1) + "|" + std::to_string(c.ant_tx == 2 ? 2 : 1) + "|" +
-               (c.world == "amateur" ? "amateur" : "mars") + "|" + c.label + "\n";
+               c.world + "|" + c.label + "\n";
     bool ok = ::write(fd, out.data(), out.size()) == static_cast<ssize_t>(out.size()) && ::fsync(fd) == 0;
     ::fchmod(fd, 0600);
     ::close(fd);
@@ -153,8 +157,8 @@ static bool check(Channel& c, std::string* error) {
         return false;
     }
     for (auto& ch : c.world) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (!c.world.empty() && c.world != "mars" && c.world != "amateur") {
-        if (error) *error = "channel " + c.name + ": world is mars or amateur";
+    if (!c.world.empty() && !valid_service_name(c.world)) {
+        if (error) *error = "channel " + c.name + ": " + no_table(c.world);
         return false;
     }
     c.label = clean(c.label);
@@ -183,7 +187,7 @@ bool ChannelPlan::put(const Channel& in, std::string* error) {
     auto it = std::find_if(ch_.begin(), ch_.end(), [&](const Channel& x) { return x.name == c.name; });
     keep_antennas(c, it != ch_.end() ? &*it : nullptr);
     if (c.world.empty()) {
-        if (error) *error = "channel " + c.name + ": give its service (mars or amateur); none is never read as MARS";
+        if (error) *error = "channel " + c.name + ": give its service; none is never read as any service";
         return false;
     }
     if (it != ch_.end()) *it = c;
@@ -202,7 +206,7 @@ bool ChannelPlan::put_all(const std::vector<Channel>& cs, std::vector<std::strin
         auto it = std::find_if(ch_.begin(), ch_.end(), [&](const Channel& x) { return x.name == c.name; });
         keep_antennas(c, it != ch_.end() ? &*it : nullptr);
         if (c.world.empty()) {
-            if (errors) errors->push_back("channel " + c.name + ": give its service (mars or amateur)");
+            if (errors) errors->push_back("channel " + c.name + ": give its service");
             continue;
         }
         if (it != ch_.end()) *it = c;
@@ -242,20 +246,23 @@ std::optional<Channel> ChannelPlan::get(const std::string& name) {
 
 std::string ChannelPlan::designator_for(int64_t hz) {
     std::lock_guard<std::mutex> g(mu_);
+    // A channel with no label is named by its designator; one with a label
+    // (an HFLink channel) is not a designator.
     for (auto& c : ch_)
-        if (c.world != "amateur" && std::llabs(c.hz - hz) <= 50) return c.name;
+        if (c.label.empty() && std::llabs(c.hz - hz) <= 50) return c.name;
     return "";
 }
 
 std::string ChannelPlan::display_name_for(int64_t hz) {
     std::lock_guard<std::mutex> g(mu_);
-    std::string amateur;
+    // A designator first; else a channel's label.
+    std::string labelled;
     for (auto& c : ch_) {
         if (std::llabs(c.hz - hz) > 50) continue;
-        if (c.world != "amateur") return c.name;
-        if (amateur.empty()) amateur = c.label.empty() ? c.name : c.label;
+        if (c.label.empty()) return c.name;
+        if (labelled.empty()) labelled = c.label;
     }
-    return amateur;
+    return labelled;
 }
 
 std::string ChannelPlan::service_for(int64_t hz) {

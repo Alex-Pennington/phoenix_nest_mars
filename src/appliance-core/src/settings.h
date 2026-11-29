@@ -13,9 +13,9 @@
 // At start the operator's values are read last, after appliance.conf and the
 // command line, so the kiosk's word stands; a line that is no longer valid is
 // skipped with a log line, never a reason not to start. Most rows apply at
-// the next start ("applies":"restart"); the world and keying rows apply now.
+// the next start ("applies":"restart"); the services and keying rows apply now.
 //
-// The keying rows (ptt-line, cat-ptt, world,
+// The keying rows (ptt-line, cat-ptt,
 // engineering-readouts) are for gale-key, greybeard-ale's host keying
 // service: the core writes them to the keying file (keying-file, default
 // GALE-DIR/keying.json) whole, at start and on every change, and answers
@@ -23,12 +23,15 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace pna {
+class Services;
 namespace settings {
 
 struct Row {
@@ -80,9 +83,13 @@ std::string value(const std::string& key, std::string* source = nullptr);
 // The keying object gale-key reads, and writing it to the keying file.
 std::string keying_json(int64_t now);
 bool write_keying(int64_t now, std::string* err);
-// At start: a world set in the settings (not read from it) written to
-// GALE-DIR/world, the file the scanner picks its world from, when it differs.
-bool sync_world(std::string* err);
+// The service tables (the `services` row's choices and default: those marked
+// worked), and what to do when the operator changes the list: tell the core
+// and the station controller; it returns "told" or why not.
+void set_services(std::shared_ptr<const Services> tables,
+                  std::function<std::string(const std::vector<std::string>&)> apply);
+// The services worked now: the row's value, each still a table marked worked.
+std::vector<std::string> services_worked();
 
 // The calls: settings_list, settings_set, settings_reset, keying_settings.
 // nullopt for any other cmd.

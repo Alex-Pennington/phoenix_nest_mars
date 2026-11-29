@@ -98,7 +98,7 @@ private:
 };
 
 // The standing modes the core asks for: machine, routing, auto_qsl. Never
-// amateur_auto (ask 40): the core sends nothing automatic into the amateur world.
+// The core asks only for the modes a service's table allows (automatic_modes).
 bool core_standing_mode(const std::string& mode);
 const std::vector<std::string>& core_standing_modes();
 
@@ -276,6 +276,11 @@ public:
     void refresh_radio();
     // Reads status on this object's thread every ms (0: only when asked).
     void set_poll_ms(int ms);
+    // Why a standing mode may not go on in a service ("" when it may): its
+    // table's automatic_modes, and the service worked (set by the core).
+    void set_standing_check(std::function<std::string(const std::string&, const std::string&)> f) {
+        allow_standing_ = std::move(f);
+    }
 
     // How the last request went, for the core's status: "" (nothing asked
     // yet), "answering", "busy" (it took the request and answered after the
@@ -284,6 +289,8 @@ public:
     std::string last_state(std::string* why);
 
 private:
+    std::function<std::string(const std::string&, const std::string&)> allow_standing_;
+
     GaleKeyReply ask(const std::string& request);
     // Through around_. sha256: link = controller, the operator's y; the frame's
     // sha256 the y was given for ("" for an automatic send, which has no y).

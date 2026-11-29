@@ -376,18 +376,19 @@ int main() {
         // chan lines name a channel and give its world.
         write(gale / "plans/scan.plan", std::string(kPlan) + "chan 4864213 07DALE amateur plus auto\n");
         sv::ChannelNames n2(*core);
-        CHECK(n2.name(4864.213) == "07DALE" && n2.world(4864.213) == "amateur" && n2.world(17532.975).empty());
+        CHECK(n2.name(4864.213) == "07DALE" && n2.service(4864.213) == "amateur" && n2.service(17532.975).empty());
 
-        // The amateur world's words: their own log and their own addresses.
-        fs::create_directories(gale / "amateur");
+        // A service's words: their own log (its table's data.word_log folder)
+        // and their own addresses (its identity file).
+        fs::create_directories(gale / "amateur/words");
         std::string aw;
         for (auto& l : {word(now - 8, 4864.213, "TO", "N0C", 9.0, 1), word(now - 7.6, 4864.213, "DATA", "ALL", 9.0, 1),
                         word(now - 7.4, 4864.213, "TIS", "K0T", 9.0, 1), word(now - 7.2, 4864.213, "DATA", "EST", 9.0, 1)})
             aw += l + "\n";
-        write(gale / "amateur/words-20991231.jsonl", aw);
+        write(gale / "amateur/words/words-20991231.jsonl", aw);
         write(gale / "amateur/own_address.txt", "N0CALL\n");
         v = parsed(api(*core, R"({"cmd":"word_feed","world":"amateur"})"));
-        CHECK(okv(v) && str(v, "world") == "amateur" && bl(v, "amateur_own_address_file"));
+        CHECK(okv(v) && str(v, "world") == "amateur" && str(v, "service") == "amateur" && bl(v, "identity_file"));
         CHECK(sub(v, "transmissions").arr.size() == 1);
         if (sub(v, "transmissions").arr.size() == 1) {
             JsonValue t = sub(v, "transmissions").arr[0];
@@ -395,10 +396,11 @@ int main() {
         }
         CHECK(str(sub(v, "incoming"), "caller") == "K0TEST" && str(sub(v, "incoming"), "world") == "amateur");
         CHECK(str(sub(v, "last_word"), "world") == "amateur");
-        // MARS's log stays MARS's: its rows say mars, and the amateur address
-        // isn't ours there.
+        // The station's own log names no service of its own: each row has its
+        // words', else its channel's, else none; never a default.
         v = parsed(api(*core, R"({"cmd":"word_feed"})"));
-        CHECK(str(v, "world") == "mars" && str(sub(v, "transmissions").arr[0], "world") == "mars");
+        CHECK(v.get("service") && v.get("service")->type == JsonValue::Type::Null);
+        CHECK(str(sub(v, "transmissions").arr[0], "service") != "amateur");
         CHECK(!okv(parsed(api(*core, R"({"cmd":"word_feed","world":"hfn"})"))));
         write(gale / "plans/scan.plan", kPlan);
         fs::remove_all(gale / "amateur");
@@ -438,6 +440,22 @@ int main() {
             CHECK(str(s2.arr[0], "last_channel") == "NETB" && nm(s2.arr[0], "best_sinad") == 11.0);
         }
         CHECK(!contains(r, "OLDTEST"));
+        // Untagged rows: by service, the service's own word log is read instead.
+        v = parsed(api(*core, R"({"cmd":"heard_stations","service":"amateur"})"));
+        CHECK(okv(v) && str(v, "service") == "amateur" && str(v, "source") != "lqa");
+        // Tagged rows (lqa_db.py's `world`): one service's only, each with it.
+        CHECK(sqlite3_open((gale / "lqa.sqlite").c_str(), &db) == SQLITE_OK);
+        sql = "ALTER TABLE transmissions ADD COLUMN world TEXT; UPDATE transmissions SET world = 'mars';"
+              "INSERT INTO transmissions (khz,start,end,caller,sinad_mean,world) VALUES "
+              "(13579.246," + std::to_string(now - 30) + "," + std::to_string(now - 29) + ",'HAMTEST',5.0,'amateur');";
+        CHECK(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+        r = api(*core, R"({"cmd":"heard_stations","service":"amateur"})");
+        v = parsed(r);
+        CHECK(str(v, "source") == "lqa" && contains(r, "HAMTEST") && !contains(r, "JK5"));
+        CHECK(!sub(v, "stations").arr.empty() && str(sub(v, "stations").arr[0], "service") == "amateur");
+        r = api(*core, R"({"cmd":"heard_stations"})");
+        CHECK(contains(r, "HAMTEST") && contains(r, "JK5"));
         fs::remove(gale / "lqa.sqlite");
     }
 
@@ -520,6 +538,19 @@ int main() {
             CHECK(str(c.arr[2], "channel") == "W2C1" && nm(c.arr[2], "window") == 2 && bl(c.arr[2], "modems"));
             CHECK(nm(c.arr[2], "payloads") == 2 && nm(c.arr[2], "seconds") == 12.3 && nm(c.arr[2], "size") == 1000);
         }
+        // A name with the engine's dial in it: the dial is named, the id kept.
+        write(cap / "20991231T000000Z_17532.975kHz_scan.wav", std::string(10, 'x'));
+        write(cap / "20991231T000000Z_17532.975kHz_scan.json", R"({"seconds":1,"trigger":"scan"})");
+        r = api(*core, R"({"cmd":"captures_list"})");
+        v = parsed(r);
+        CHECK(no_freq(r) && r.find("17532") == std::string::npos);
+        {
+            bool named = false;
+            for (auto& x : sub(v, "captures").arr) named = named || str(x, "name") == "20991231T000000Z_NETB_scan";
+            CHECK(named);
+        }
+        fs::remove(cap / "20991231T000000Z_17532.975kHz_scan.wav");
+        fs::remove(cap / "20991231T000000Z_17532.975kHz_scan.json");
         v = parsed(api(*core, R"({"cmd":"captures_list","limit":"1"})"));
         CHECK(sub(v, "captures").arr.size() == 1);
         CHECK(!v.get("fallback_folder") && !sub(v, "captures").arr[0].get("fallback"));  // no fallback set
@@ -585,15 +616,14 @@ int main() {
         CHECK(okv(parsed(r)) && no_freq(r));
         CHECK(okv(parsed(api(*core, R"({"cmd":"scanner_record","channel":"W2C1","seconds":"30"})"))));
         CHECK(okv(parsed(api(*core, R"({"cmd":"scanner_record","channel":"NETB","seconds":"900"})"))));
-        CHECK(okv(parsed(api(*core, R"({"cmd":"scanner_plan","name":"night.plan"})"))));
-        v = parsed(api(*core, R"({"cmd":"scanner_plan","name":"nope"})"));
-        CHECK(!okv(v) && contains(str(v, "error"), "no plan nope"));
+        // scanner_plan retires: the scan set comes from the tables.
+        v = parsed(api(*core, R"({"cmd":"scanner_plan","name":"night.plan"})"));
+        CHECK(!okv(v) && str(v, "error") == "the scan plan comes from the service tables");
         auto o = sc.orders();
-        CHECK(o.size() == 8);
-        if (o.size() == 8) {
+        CHECK(o.size() == 6);
+        if (o.size() == 6) {
             CHECK(o[0] == "hold 2 60" && o[1] == "hold 1" && o[2] == "release");
             CHECK(o[3] == "record 13579.246 30" && o[4] == "record 17531.864 30" && o[5] == "record NETB 900");
-            CHECK(o[6] == "plan night.plan" && o[7] == "plan nope");
         }
         // Refused here, never sent.
         for (const char* bad : {R"({"cmd":"scanner_hold","window":"0"})", R"({"cmd":"scanner_hold","window":"x"})",
@@ -605,14 +635,14 @@ int main() {
                                 R"({"cmd":"scanner_plan","name":"../etc/passwd"})", R"({"cmd":"scanner_plan","name":"a b"})",
                                 R"({"cmd":"scanner_plan"})"})
             CHECK(!okv(parsed(api(*core, bad))));
-        CHECK(sc.orders().size() == 8);
+        CHECK(sc.orders().size() == 6);
 
         // identity_set (ask 33): the amateur file, written whole, then reload-identity.
         fs::path idf = gale / "amateur/own_address.txt";
         v = parsed(api(*core, R"({"cmd":"identity_set","addresses":"n0call, N0CALL@ n0call"})"));
         CHECK(okv(v) && bl(v, "scanner_reloaded") && !bl(v, "listen_only"));
         CHECK(sub(v, "addresses").arr.size() == 2 && sub(v, "scanner_own").arr.size() == 2);
-        CHECK(sc.orders().size() == 9 && sc.orders().back() == "reload-identity");
+        CHECK(sc.orders().size() == 7 && sc.orders().back() == "reload-identity");
         {
             std::ifstream f(idf);
             std::stringstream ss;
@@ -630,14 +660,14 @@ int main() {
         for (const char* bad : {R"({"cmd":"identity_set"})", R"({"cmd":"identity_set","addresses":"N0CALL/P"})",
                                 R"({"cmd":"identity_set","addresses":"ABCDEFGHIJKLMNOP"})"})
             CHECK(!okv(parsed(api(*core, bad))));
-        CHECK(sc.orders().size() == 10);
+        CHECK(sc.orders().size() == 8);
         // Never MARS's own-address file.
         {
             sv::Paths pm = p;
-            pm.amateur_own = (gale / "own_address.txt").string();
+            pm.service_own["amateur"] = (gale / "own_address.txt").string();
             sv::set_paths(pm);
             v = parsed(api(*core, R"({"cmd":"identity_set","addresses":"N0CALL"})"));
-            CHECK(!okv(v) && contains(str(v, "error"), "separate"));
+            CHECK(!okv(v) && contains(str(v, "error"), "each service keeps its own"));
             sv::set_paths(p);
         }
         fs::remove_all(gale / "amateur");

@@ -1803,13 +1803,16 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
     Ops* ops = core.ops();
     if (!ops) return error_reply("this station has no station book");
     std::string err;
+    // A bundle is one service's: its book entries and channels only.
+    const std::string bsvc = req["service"];
+    if (bsvc.empty() && cmd != "bundle_list") return error_reply("service: name the service the bundle is of");
     // A bundle from what this box holds. For a member (`member`), the
     // frequencies go sealed to its card, and only to a card checked here by
     // voice: sealing to an unchecked card could hand them to whoever made it.
     // *freqs says what happened: "sealed", "no_card", "card_not_checked",
     // "none_held" (the plan has none), or "not_sealed" (no member named).
     auto make = [&](std::vector<std::string>* changed, const std::string& member, std::string* freqs, int* sealed_n) {
-        bundle::Bundle b = bundle::collect(*ops, core.link_formats(), req["label"], changed);
+        bundle::Bundle b = bundle::collect(*ops, core.link_formats(), req["label"], changed, bsvc);
         b.forms = forms::Library(forms_dir(core)).changed();
         b.made = ops->now();
         std::string state = "not_sealed";
@@ -2019,7 +2022,8 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
     }
     std::string source = "bundle from " + b.by + " " + b.signer_fp + " made " + keys::time_text(b.made) +
                          (trusted ? "" : " (signer not checked: loaded on the member's yes)");
-    bundle::Applied a = bundle::apply(b, *ops, source);
+    if (req["service"].empty()) return error_reply("service: name the service the bundle is of");
+    bundle::Applied a = bundle::apply(b, *ops, source, req["service"]);
     // The frequencies, when this copy was sealed to this station.
     std::string freq_state = "none";
     bundle::FreqApplied fa;
@@ -2031,7 +2035,7 @@ std::string bundle_cmd(Core& core, const station::Identity& me, const std::strin
             std::string ferr;
             if (bundle::open_freqs(b, me, fs, &ferr)) {
                 freq_state = "opened";
-                fa = bundle::apply_freqs(b, fs, ops->channels(), trusted, source);
+                fa = bundle::apply_freqs(b, fs, ops->channels(), trusted, source, req["service"]);
                 for (auto& f : fs) f.second = 0;
             } else {
                 freq_state = "not_opened";
@@ -2759,8 +2763,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
 
     // Services (docs/api.md): `world` is read as `service` for one release;
     // both, differing, is refused. A service with a table is accepted, any
-    // other refused, except on the calls that still read or set the old world
-    // marks (word feeds, settings, the book and channel marks) until stage 2.
+    // other refused, on every call.
     if (req.count("world") || req.count("service")) {
         auto low = [](std::string v) {
             for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -2768,13 +2771,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         };
         std::string svc, why;
         if (!request_service(low(req["service"]), low(req["world"]), svc, &why)) return error_reply(why);
-        static const std::set<std::string> reads = {
-            "word_feed",      "heard_stations", "scanner_status", "settings_list", "settings_set", "settings_reset",
-            "keying_settings", "identity_get",  "identity_set",   "book_put",      "book_get",     "book_list",
-            "station_health", "captures_list",  "status",
-            "channel_put", "channels_list", "channels_get_full",
-            "form_get", "form_check", "form_submit"};
-        if (!svc.empty() && !reads.count(cmd) && !(core.services() && core.services()->valid(svc)))
+        if (!svc.empty() && !(core.services() && core.services()->valid(svc)))
             return error_reply("refused: " + no_table(svc));
         req["service"] = svc;
         if (req.count("world")) req["world"] = svc;
@@ -2851,7 +2848,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (!why.empty()) return mark_training(error_reply(why));
         // Ask 39: the amateur addresses are the whole box's, never the
         // practice station's: checked, never written.
-        if (cmd == "identity_set") return mark_training(sv::identity_check(req));
+        if (cmd == "identity_set") return mark_training(sv::identity_check(core, req));
         return mark_training(handle_call(t->core(), line));
     }
 
@@ -3118,28 +3115,83 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (cmd == "send_chat") return send_chat(core, req);
     if (cmd == "compose_templates") return compose_templates(core);
     if (cmd == "services_list") {
-        // docs/api.md, "Services": the tables' columns that carry no frequency.
-        // The kiosk shows them and never edits them.
-        const std::string local = sv::paths().gale_dir;
+        // docs/api.md, "Services": the tables' columns that carry no frequency,
+        // and what the station makes of them now. The kiosk shows them and never edits them.
+        const sv::Paths paths = sv::paths();
+        const std::string local = paths.gale_dir;
         JsonWriter w;
         w.begin_object().field("ok", true).begin_array("services");
-        if (const Services* all = core.services())
+        auto strs = [&](const char* k, const std::vector<std::string>& v) {
+            w.begin_array(k);
+            for (auto& x : v) w.field("", x);
+            w.end_array();
+        };
+        const Services* all = core.services();
+        if (all)
             for (const Service* x : all->all()) {
+                const bool on = core.service_on(x->name), lo = all->listen_only(*x, local);
                 w.begin_object()
                     .field("service", x->name)
                     .field("display_name", x->display_name)
-                    .field("worked", x->worked)
+                    .field("worked", on)
+                    .field("can_turn_on", x->worked)
                     .field("transmit", x->transmit)
-                    .begin_array("formats");
-                for (auto& f : x->formats) w.field("", f);
-                w.end_array().field("encryption", x->encryption).begin_array("automatic_modes");
-                for (auto& m : x->automatic_modes) w.field("", m);
-                w.end_array()
-                    .field("listen_only", all->listen_only(*x, local))
-                    .field("station_id", x->station_id)
-                    .end_object();
+                    .field("keys", on && x->transmit && !lo)
+                    .field("listen_only", lo)
+                    .field("listen_only_without_call", x->listen_only_without_call);
+                const std::string idf = sv::service_own(paths, *x);
+                w.field("identity", !idf.empty());
+                if (idf.empty()) {
+                    w.field("identity_found", false).begin_array("addresses").end_array().field_null("own_error");
+                } else {
+                    std::ifstream f(idf);
+                    std::error_code ec;
+                    const bool there = std::filesystem::exists(idf, ec);
+                    w.field("identity_found", static_cast<bool>(f)).begin_array("addresses");
+                    std::string line;
+                    while (f && std::getline(f, line)) {
+                        size_t i = line.find_first_not_of(" \t\r");
+                        if (i == std::string::npos || line[i] == '#') continue;
+                        std::string call = line.substr(i);
+                        call = call.substr(0, call.find_first_of(" \t\r"));
+                        bool ok = !call.empty() && call.size() <= 15;
+                        for (char c : call)
+                            if (!std::isupper(static_cast<unsigned char>(c)) && !std::isdigit(static_cast<unsigned char>(c)) &&
+                                c != '@')
+                                ok = false;
+                        if (ok) w.field("", call);
+                    }
+                    w.end_array();
+                    if (there && !f) w.field("own_error", "can't read the identity file");
+                    else w.field_null("own_error");
+                }
+                w.field("station_id", x->station_id);
+                if (x->station_id) {
+                    char b[64];
+                    w.begin_object("id");
+                    std::snprintf(b, sizeof b, "%g", x->id_interval_s);
+                    w.raw("interval_s", b);
+                    std::snprintf(b, sizeof b, "%g", x->id_margin_s);
+                    w.raw("margin_s", b);
+                    w.field("form", x->id_form);
+                    std::snprintf(b, sizeof b, "%g", x->id_wpm);
+                    w.raw("wpm", b).end_object();
+                } else {
+                    w.field_null("id");
+                }
+                strs("formats", x->formats);
+                w.field("encryption", x->encryption).field("acks", x->acks);
+                strs("automatic_modes", x->automatic_modes);
+                strs("waveforms", x->waveforms);
+                if (x->trim.empty()) w.field_null("trim");
+                else w.field("trim", x->trim);
+                if (x->park_channel.empty()) w.field_null("park_channel");
+                else w.field("park_channel", x->park_channel);
+                w.field("reference_old_s", x->reference_old_s).field("names_private", x->names_private).end_object();
             }
-        w.end_array().end_object();
+        w.end_array();
+        strs("worked", core.services_on());
+        w.end_object();
         return w.str();
     }
     if (cmd == "compose_form") return compose_form(core, req);

@@ -212,7 +212,7 @@ static const char* kSchedule =
 
 static void import_documents(Box& b) {
     for (auto* doc : {kRoster, kFreqCard, kSchedule})
-        CHECK(ok(call(*b.core, {{"cmd", "mars_import"}, {"text", doc}, {"source", "leadership documents"}})));
+        CHECK(ok(call(*b.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", doc}, {"source", "leadership documents"}})));
 }
 
 // ---------------------------------------------------------------- the format
@@ -236,7 +236,7 @@ static void format_checks(const fs::path& dir) {
     f.world = "mars";
     CHECK(A.ops->book_put(f, nullptr));
     std::string raw;
-    JsonValue r = call(*A.core, {{"cmd", "bundle_make"}, {"label", "Practice Region"}, {"out", (dir / "fmt.pnb").string()}}, &raw);
+    JsonValue r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"label", "Practice Region"}, {"out", (dir / "fmt.pnb").string()}}, &raw);
     CHECK(ok(r) && num(r, "channels") == 3 && num(r, "schedules") == 3 && num(r, "parts") == 1);
     std::string text = str(r, "text");
     CHECK(read_file(dir / "fmt.pnb") == text);
@@ -290,7 +290,7 @@ static void format_checks(const fs::path& dir) {
         s.note = "PRACTICE MEMBER NUMBER " + std::to_string(i) + " WITH A LONGER NOTE";
         CHECK(A.ops->book_put(s, nullptr));
     }
-    r = call(*A.core, {{"cmd", "bundle_make"}});
+    r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}});
     std::string big = str(r, "text");
     CHECK(ok(r) && num(r, "parts") >= 2);
     auto parts = bundle::split(big, 6000);
@@ -322,7 +322,7 @@ static void three_empty_boxes(const fs::path& dir) {
     // A builds the startup data from leadership's documents, and a bundle from it.
     import_documents(A);
     CHECK(ok(call(*A.core, {{"cmd", "link_format"}, {"station", "STA-D"}, {"format", "plain"}})));
-    JsonValue r = call(*A.core, {{"cmd", "bundle_make"}, {"label", "Practice Region"}, {"out", (dir / "stick.pnb").string()}});
+    JsonValue r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"label", "Practice Region"}, {"out", (dir / "stick.pnb").string()}});
     CHECK(ok(r) && num(r, "book") >= 4 && num(r, "schedules") == 3 && num(r, "links") == 1);
     const std::string tag = str(r, "tag");
 
@@ -339,7 +339,7 @@ static void three_empty_boxes(const fs::path& dir) {
     CHECK(ok(r) && str(r, "signature") == "unknown" && str(r, "digest") == "pass");
 
     // B holds no card for A: the bundle waits for B's yes, and nothing changes.
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && !yes(r, "loaded") && yes(r, "needs_yes") && str(r, "signer") == "unknown" && str(r, "tag") == air_tag);
     CHECK(str(r, "question").find("NCS-A " + A.fp + " signed this startup bundle") == 0);
     CHECK(B.ops->book_list().empty() && B.ops->sched_list().empty() && B.core->cards().empty());
@@ -350,7 +350,7 @@ static void three_empty_boxes(const fs::path& dir) {
     CHECK(wait_for([&] { return B.core->get(cid).has_value(); }));
     CHECK(ok(call(*B.core, {{"cmd", "card_import"}, {"id", cid}})));
     CHECK(ok(call(*B.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && yes(r, "signer_checked") && str(r, "signer") == "checked");
     CHECK(num(r, "book_added") >= 4 && num(r, "schedules_added") == 3 && num(r, "links_set") == 1);
     CHECK(count(r, "need_frequency") == 3 && str(r, "next").find("frequency card") != std::string::npos);
@@ -364,16 +364,16 @@ static void three_empty_boxes(const fs::path& dir) {
     // Loading it named nobody a keymaster and took no key.
     CHECK(!B.core->card_keymaster("NCS-A") && B.keys->for_sending().empty() && B.core->cards().size() == 1);
     // B loads its own frequency card (from the paper in its can): the plan fills in.
-    CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"text", kFreqCard}})));
+    CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", kFreqCard}})));
     CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && count(r, "need_frequency") == 0 && num(r, "book_same") >= 4 &&
           num(r, "schedules_same") == 3 && num(r, "schedules_replaced") == 0);
 
     // C, on a stick, from a signer it has never met: loads only on C's yes.
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"file", (dir / "stick.pnb").string()}});
+    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"file", (dir / "stick.pnb").string()}});
     CHECK(ok(r) && yes(r, "needs_yes") && str(r, "tag") == tag && C.ops->book_list().empty());
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"file", (dir / "stick.pnb").string()}, {"accept", "Y"}});
+    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"file", (dir / "stick.pnb").string()}, {"accept", "Y"}});
     CHECK(ok(r) && yes(r, "loaded") && !yes(r, "signer_checked") && num(r, "schedules_added") == 3);
     auto cb = C.ops->book_get("NCS-A");
     CHECK(cb && cb->source.find("signer not checked") != std::string::npos);
@@ -382,7 +382,7 @@ static void three_empty_boxes(const fs::path& dir) {
     // A bundle changed on the way is refused, even with a yes.
     std::string bent = read_file(dir / "stick.pnb");
     bent.replace(bent.find("SCHEDULE LATE NET"), 17, "SCHEDULE LAKE NET");
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"text", bent}, {"accept", "Y"}});
+    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", bent}, {"accept", "Y"}});
     CHECK(!ok(r) && str(r, "error").find("signature") != std::string::npos);
 
     // Now trust and keys, on each member's own choice. B's card to A by air.
@@ -503,7 +503,7 @@ static void sealed_frequencies(const fs::path& dir) {
     for (auto* never : {"5000", "10000", "2500", "KHZ", "MHZ"}) CHECK(!leaks(air, never));
 
     // B loads it: the plan fills in, with no frequency card on B's box.
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}}, &raw);
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}}, &raw);
     CHECK(ok(r) && yes(r, "loaded") && str(r, "frequencies") == "opened" && num(r, "frequencies_added") == 3);
     CHECK(count(r, "need_frequency") == 0 && str(r, "next").empty());
     for (auto* never : {"5000", "10000", "2500"}) CHECK(!leaks(raw, never));
@@ -511,27 +511,27 @@ static void sealed_frequencies(const fs::path& dir) {
     CHECK(p1 && p1->hz == 5000000 && p1->mode == "USB" && p1->use == "PRIMARY");
     CHECK(B.ops->channels().get("S1") && B.ops->channels().get("S1")->hz == 2500000);
     // Loading it again changes nothing.
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && num(r, "frequencies_same") == 3 && num(r, "frequencies_added") == 0);
     // Still no keymaster and no key from it.
     CHECK(!B.core->card_keymaster("NCS-A") && B.keys->for_sending().empty());
 
     // C's own copy (its card isn't checked at A) carries none and says what to do.
-    r = call(*A.core, {{"cmd", "bundle_make"}, {"for", "STA-C"}});
+    r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-C"}});
     CHECK(ok(r) && str(r, "frequencies") == "card_not_checked" && str(r, "next").find("check it") != std::string::npos);
     std::string c_copy = str(r, "text");
     CHECK(c_copy.find("PNA SEALED PLAN") == std::string::npos && c_copy.find("STEP 4 NO FREQUENCIES") != std::string::npos);
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"text", c_copy}, {"accept", "Y"}});
+    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", c_copy}, {"accept", "Y"}});
     CHECK(ok(r) && str(r, "frequencies") == "none_for_you" && count(r, "need_frequency") == 3);
     // B's copy reaching C opens nothing on C.
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"text", air}, {"accept", "Y"}});
+    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", air}, {"accept", "Y"}});
     CHECK(ok(r) && yes(r, "loaded") && str(r, "frequencies") == "sealed_to_other" && !C.ops->channels().get("P1"));
     // A sealed line changed on the way: the whole bundle is refused.
     std::string bent = air;
     size_t g = bent.find("\nGR ");
     g = bent.find('\n', g + 1) + 1;
     bent[g] = bent[g] == 'A' ? 'B' : 'A';
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"text", bent}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", bent}});
     CHECK(!ok(r) && str(r, "error").find("signature") != std::string::npos);
 
     // E already has P1 on another frequency, and hasn't checked A's card.
@@ -541,18 +541,18 @@ static void sealed_frequencies(const fs::path& dir) {
     mine.mode = "USB";
     mine.world = "mars";
     CHECK(E.ops->channels().put(mine, nullptr));
-    r = call(*A.core, {{"cmd", "bundle_make"}, {"for", "STA-E"}});
+    r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-E"}});
     CHECK(ok(r) && str(r, "frequencies") == "sealed" && num(r, "frequencies_sealed") == 3);
     std::string e_copy = str(r, "text");
     // On E's yes, the missing channels are added, but E's own P1 is kept.
-    r = call(*E.core, {{"cmd", "bundle_load"}, {"text", e_copy}, {"accept", "Y"}});
+    r = call(*E.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", e_copy}, {"accept", "Y"}});
     CHECK(ok(r) && num(r, "frequencies_added") == 2 && num(r, "frequencies_kept") == 1 &&
           str(r, "next").find("kept") != std::string::npos);
     CHECK(E.ops->channels().get("P1")->hz == 3330000);
     // Once E checks A's card by voice, the bundle's P1 is taken.
     CHECK(ok(call(*E.core, {{"cmd", "card_import"}, {"text", card_of(A)}})));
     CHECK(ok(call(*E.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
-    r = call(*E.core, {{"cmd", "bundle_load"}, {"text", e_copy}});
+    r = call(*E.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", e_copy}});
     CHECK(ok(r) && num(r, "frequencies_changed") == 1 && num(r, "frequencies_same") == 2);
     CHECK(E.ops->channels().get("P1")->hz == 5000000);
     // A sealed frequency block is not a key tape.
@@ -591,11 +591,11 @@ static void stale_box(const fs::path& dir) {
         CHECK(ok(r) && yes(r, "waiting_on_member"));
         r = call(*B.core, {{"cmd", "keymaster_accept"}, {"station", "OLD-K"}, {"fingerprint", K.fp}, {"how", "in person"}});
         CHECK(ok(r) && num(item(r, "handouts", 0), "added") == 31);
-        r = call(*K.core, {{"cmd", "bundle_make"}, {"label", "Practice Region"}});
+        r = call(*K.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"label", "Practice Region"}});
         old_bundle = str(r, "text");
-        r = call(*B.core, {{"cmd", "bundle_load"}, {"text", old_bundle}});
+        r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", old_bundle}});
         CHECK(ok(r) && yes(r, "loaded") && str(r, "signer") == "checked");
-        CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"text", kFreqCard}})));
+        CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", kFreqCard}})));
         CHECK(!B.keys->for_sending().empty());
         K.core->stop();
         B.core->stop();
@@ -616,7 +616,7 @@ static void stale_box(const fs::path& dir) {
     JsonValue r = call(*B.core, {{"cmd", "rally_status"}});
     CHECK(ok(r) && str(r, "next").find("No key for now") == 0 && count(r, "keys_now") == 0);
     // The old handout and bundle still load: cards and data stay good, the tape doesn't.
-    r = call(*B.core, {{"cmd", "bundle_load"}, {"text", old_bundle}});
+    r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", old_bundle}});
     CHECK(ok(r) && yes(r, "loaded") && num(r, "book_same") >= 4);
 
     // A new keymaster: a fresh box nobody has met on this net.
@@ -695,14 +695,14 @@ static void stale_box(const fs::path& dir) {
     CHECK(ok(r) && str(r, "by") == "STA-B");
     auto sent = ids(r, "NEW-K");
     CHECK(wait_for([&] { return !sent.empty() && N.core->get(sent.back()).has_value(); }));
-    r = call(*N.core, {{"cmd", "bundle_load"}, {"id", sent.at(0)}});
+    r = call(*N.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && str(r, "signer") == "checked" && num(r, "schedules_added") == 3);
     CHECK(N.ops->sched_get("REGION NET").has_value() && N.ops->book_get("STA-C").has_value());
     // NEW-K's trust didn't change by loading it: B is still only a checked member.
     CHECK(!N.core->card_keymaster("STA-B"));
     // The old keymaster's bundle, relayed as it was: signed by OLD-K, whom
     // NEW-K never met. It waits for NEW-K's own yes.
-    r = call(*N.core, {{"cmd", "bundle_load"}, {"text", old_bundle}});
+    r = call(*N.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", old_bundle}});
     CHECK(ok(r) && yes(r, "needs_yes") && str(r, "by") == "OLD-K");
     for (Box* b : {&B, &N, &X}) b->core->stop();
 }

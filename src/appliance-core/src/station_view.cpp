@@ -7,6 +7,7 @@
 #include "json.h"
 #include "link_monitor.h"
 #include "ops.h"
+#include "services.h"
 #include "sha256.h"
 
 #include <sqlite3.h>
@@ -328,13 +329,19 @@ WordLog read_word_log(const Paths& p) {
     return L;
 }
 
+// `service` and, for one release, `world`: the same value, null for none.
+void svc_fields(JsonWriter& w, const std::string& svc) {
+    if (svc.empty()) w.field_null("service").field_null("world");
+    else w.field("service", svc).field("world", svc);
+}
+
 void write_tx(JsonWriter& w, const Transmission& t, const ChannelNames& names, double now) {
     w.begin_object()
         .field("start", rounded(t.start))
         .field("end", rounded(t.end))
-        .field("channel", names.name(t.khz))
-        .field("world", t.world.empty() ? "mars" : t.world)
-        .field("caller", t.caller)
+        .field("channel", names.name(t.khz));
+    svc_fields(w, t.service);
+    w.field("caller", t.caller)
         .begin_array("called");
     for (auto& c : t.called) w.field("", c);
     w.end_array()
@@ -348,26 +355,50 @@ void write_tx(JsonWriter& w, const Transmission& t, const ChannelNames& names, d
     w.end_array().end_object();
 }
 
-// Each transmission's world: its words', else its channel's in the plan, else mars.
-void set_worlds(std::vector<Transmission>& txs, const ChannelNames& names) {
+// Each transmission's service: its words', else its channel's, else its log's,
+// else none. Never a default.
+void set_services(std::vector<Transmission>& txs, const ChannelNames& names, const std::string& log_service = "") {
     for (auto& t : txs)
-        if (t.world.empty()) {
-            t.world = names.world(t.khz);
-            if (t.world.empty()) t.world = "mars";
+        if (t.service.empty()) {
+            t.service = names.service(t.khz);
+            if (t.service.empty()) t.service = log_service;
         }
 }
 
-// A call to one of our own addresses in that world: MARS's own_address.txt for
-// a MARS call, the amateur file for an amateur one (the worlds never mix).
-std::optional<Transmission> find_incoming(const std::vector<Transmission>& txs,
-                                          const std::map<std::string, std::string>& own, double now,
-                                          double within,
-                                          const std::map<std::string, std::string>& amateur_own = {}) {
+// Our own calls in each service: the service's identity file, else (a service
+// whose table names none, or a transmission of no service) the station's own
+// address. The services never mix.
+struct OwnCalls {
+    std::map<std::string, std::string> station;
+    std::map<std::string, std::map<std::string, std::string>> by_service;  // services with an identity file
+    const std::map<std::string, std::string>& of(const std::string& svc) const {
+        auto it = by_service.find(svc);
+        return it == by_service.end() ? station : it->second;
+    }
+};
+
+OwnCalls own_calls(Core& core, const Paths& p, bool* station_found) {
+    OwnCalls o;
+    bool f = false;
+    o.station = load_addresses(p.own, &f);
+    if (station_found) *station_found = f;
+    if (const Services* all = core.services())
+        for (const Service* x : all->all()) {
+            const std::string file = service_own(p, *x);
+            if (file.empty()) continue;
+            bool sf = false;
+            o.by_service[x->name] = load_addresses(file, &sf);
+        }
+    return o;
+}
+
+// A call to one of our own addresses in its service.
+std::optional<Transmission> find_incoming(const std::vector<Transmission>& txs, const OwnCalls& own, double now,
+                                          double within) {
     std::optional<Transmission> inc;
-    if (own.empty() && amateur_own.empty()) return inc;
     for (auto& x : txs) {
         if (now - x.end > within || (x.kind != "call" && x.kind != "call-partial")) continue;
-        const auto& mine = x.world == "amateur" ? amateur_own : own;
+        const auto& mine = own.of(x.service);
         bool to_us = false;
         for (auto& c : x.called)
             if (mine.count(c)) to_us = true;
@@ -413,40 +444,45 @@ std::string scanner_status(Core& core) {
     // word log (gale_term.py's Incoming).
     std::string view;
     {
-        bool f = false;
-        auto own = load_addresses(p.own, &f);
-        bool af = false;
-        auto aown = load_addresses(p.amateur_own, &af);
-        // Both worlds' logs: a call to us in either is incoming.
-        Paths pa = p;
-        pa.words = p.amateur_words;
-        WordLog L = read_word_log(p), LA = read_word_log(pa);
+        OwnCalls own = own_calls(core, p, nullptr);
+        // The station's log and every service's own: a call to us in any is incoming.
         std::vector<Transmission> txs;
-        if (L.available) txs = group_words(L.words);
-        if (LA.available)
-            for (auto& t : group_words(LA.words)) {
-                if (t.world.empty()) t.world = "amateur";
-                txs.push_back(t);
-            }
-        if (!txs.empty()) {
-            set_worlds(txs, names);
-            auto inc = find_incoming(txs, own, now_d(), 60, aown);
-            if (inc) {
-                view = "incoming";
-                w.begin_object("incoming")
-                    .field("caller", inc->caller)
-                    .field("channel", names.name(inc->khz))
-                    .field("world", inc->world)
-                    .field("end", rounded(inc->end))
-                    .end_object();
-            }
+        std::set<std::string> read;
+        auto take = [&](const std::string& prefix, const std::string& svc) {
+            Paths q = p;
+            q.words = prefix;
+            WordLog L = read_word_log(q);
+            if (!L.available || !read.insert(L.file).second) return;
+            auto t = group_words(L.words);
+            set_services(t, names, svc);
+            txs.insert(txs.end(), t.begin(), t.end());
+        };
+        take(p.words, "");
+        if (const Services* all = core.services())
+            for (const Service* x : all->all()) take(service_words(p, *x), x->name);
+        if (auto inc = find_incoming(txs, own, now_d(), 60)) {
+            view = "incoming";
+            w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
+            svc_fields(w, inc->service);
+            w.field("end", rounded(inc->end)).end_object();
         }
     }
     if (s.raw.empty()) {
         w.field_null("scanner");
         if (view.empty()) view = "no scanner";
     } else {
-        w.raw("scanner", name_channels(s.raw, names));
+        // The retired world fields: channel_worlds is channel_services for one
+        // release, and the scanner's `world` (mars, amateur or both) is dropped.
+        std::string raw = s.raw;
+        JsonValue rv;
+        if (parse_json(raw, rv) && rv.is_object()) {
+            if (const JsonValue* cw = rv.get("channel_worlds"); cw && !rv.get("channel_services"))
+                rv.obj["channel_services"] = *cw;
+            rv.obj.erase("channel_worlds");
+            rv.obj.erase("world");
+            raw = json_text(rv);
+        }
+        w.raw("scanner", name_channels(raw, names));
         if (!s.reachable) w.field("scanner_stale", true);
         if (view.empty()) {
             if (!s.reachable) view = "no scanner";
@@ -461,6 +497,32 @@ std::string scanner_status(Core& core) {
     return w.str();
 }
 
+// A file name with each dial the engine writes in it ("_14109.0kHz") replaced
+// by its channel's name ("_NETB"), so the name carries no frequency.
+std::string name_dials(const std::string& name, const ChannelNames& names) {
+    std::string out;
+    size_t i = 0;
+    while (i < name.size()) {
+        if (name[i] == '_') {
+            size_t j = i + 1, digits = 0, dots = 0;
+            while (j < name.size() && (std::isdigit(static_cast<unsigned char>(name[j])) || name[j] == '.')) {
+                (name[j] == '.' ? dots : digits)++;
+                ++j;
+            }
+            if (digits && dots <= 1 && j + 3 <= name.size() &&
+                std::tolower(static_cast<unsigned char>(name[j])) == 'k' &&
+                std::tolower(static_cast<unsigned char>(name[j + 1])) == 'h' &&
+                std::tolower(static_cast<unsigned char>(name[j + 2])) == 'z') {
+                out += "_" + names.name(std::atof(name.substr(i + 1, j - i - 1).c_str()));
+                i = j + 3;
+                continue;
+            }
+        }
+        out += name[i++];
+    }
+    return out;
+}
+
 std::string scanner_order(Core& core, const std::string& line) {
     LinkMonitor* lm = core.link_monitor();
     if (!lm) return error_reply("no scanner socket is set (link-socket): orders have nowhere to go");
@@ -468,6 +530,11 @@ std::string scanner_order(Core& core, const std::string& line) {
     if (!unix_request(path, line, 3000, &reply, &err)) return error_reply("the scanner didn't answer: " + err);
     JsonValue v;
     if (!parse_json(reply, v) || !v.is_object()) return error_reply("the scanner's answer isn't JSON");
+    if (lm->via_controller()) {
+        const JsonValue* ok = v.get("ok");
+        if (!ok || ok->type != JsonValue::Type::Bool || !ok->b)
+            return error_reply(printable(str(v, "reason").empty() ? str(v, "error") : str(v, "reason")));
+    }
     ChannelNames names(core);
     lm->poll_once();  // so scanner_status shows the order pending at once
     std::string named = name_channels(reply, names);
@@ -502,14 +569,20 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     double within = int_arg(req, "incoming_s", 60, 1, 3600);
     double since = 0;
     if (req.count("since")) plain_decimal(req["since"], &since);
-    // world: which world's log (mars, the default, or amateur); they never mix.
-    std::string world = req.count("world") && !req["world"].empty() ? req["world"] : "mars";
-    if (world != "mars" && world != "amateur") return error_reply("world: mars or amateur");
-    if (world == "amateur") p.words = p.amateur_words;
+    // service: whose log (any service with a table; they never mix). None:
+    // the station's own `words` log, each row in its own service.
+    const std::string service = req["service"];
+    if (!service.empty()) {
+        const Service* sv = core.services() ? core.services()->find(service) : nullptr;
+        if (!sv) return error_reply("refused: " + no_table(service));
+        p.words = service_words(p, *sv);
+    }
     ChannelNames names(core);
     WordLog L = read_word_log(p);
     JsonWriter w;
-    w.begin_object().field("ok", true).field("world", world).field("available", L.available);
+    w.begin_object().field("ok", true);
+    svc_fields(w, service);
+    w.field("available", L.available);
     if (!L.available) {
         w.field("why", L.why).begin_array("transmissions").end_array().field_null("incoming").field_null("last_word");
         write_store(w, p);
@@ -517,15 +590,17 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
         return w.str();
     }
     auto txs = group_words(L.words);
-    for (auto& t : txs)
-        if (t.world.empty() && world == "amateur") t.world = "amateur";
-    set_worlds(txs, names);
-    bool f = false, af = false;
-    auto own = load_addresses(p.own, &f);
-    auto aown = load_addresses(p.amateur_own, &af);
-    w.field("source", fs::path(L.file).filename().string())
-        .field("own_address_file", f)
-        .field("amateur_own_address_file", af);
+    set_services(txs, names, service);
+    bool f = false;
+    OwnCalls own = own_calls(core, p, &f);
+    w.field("source", fs::path(L.file).filename().string()).field("own_address_file", f);
+    if (const Service* sv = service.empty() || !core.services() ? nullptr : core.services()->find(service);
+        sv && !service_own(p, *sv).empty()) {
+        std::error_code ec;
+        w.field("identity_file", fs::exists(service_own(p, *sv), ec));
+    } else {
+        w.field_null("identity_file");
+    }
     w.begin_array("transmissions");
     int n = 0;
     for (auto it = txs.rbegin(); it != txs.rend() && n < limit; ++it) {
@@ -534,13 +609,11 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
         ++n;
     }
     w.end_array();
-    auto inc = find_incoming(txs, own, now, within, aown);
+    auto inc = find_incoming(txs, own, now, within);
     if (inc) {
-        w.begin_object("incoming")
-            .field("caller", inc->caller)
-            .field("channel", names.name(inc->khz))
-            .field("world", inc->world)
-            .field("end", rounded(inc->end));
+        w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
+        svc_fields(w, inc->service);
+        w.field("end", rounded(inc->end));
         w.begin_array("called");
         for (auto& c : inc->called) w.field("", c);
         w.end_array().end_object();
@@ -551,13 +624,9 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
         w.field_null("last_word");
     } else {
         const Word& lw = L.words.back();
-        w.begin_object("last_word")
-            .field("unix", rounded(lw.unix))
-            .field("channel", names.name(lw.khz))
-            .field("world", !lw.world.empty() ? lw.world
-                            : world == "amateur" ? "amateur"
-                            : !names.world(lw.khz).empty() ? names.world(lw.khz) : "mars")
-            .field("window", lw.window)
+        w.begin_object("last_word").field("unix", rounded(lw.unix)).field("channel", names.name(lw.khz));
+        svc_fields(w, !lw.service.empty() ? lw.service : !names.service(lw.khz).empty() ? names.service(lw.khz) : service);
+        w.field("window", lw.window)
             .raw("sinad", one_decimal(lw.sinad))
             .field("engine", lw.engine)
             .end_object();
@@ -575,11 +644,18 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     Paths p = paths();
     double now = now_d();
     int limit = int_arg(req, "limit", 200, 1, 1000);
+    // service: one service's stations only (its LQA rows, or its word log).
+    const std::string service = req["service"];
+    if (!service.empty()) {
+        const Service* sv = core.services() ? core.services()->find(service) : nullptr;
+        if (!sv) return error_reply("refused: " + no_table(service));
+        p.words = service_words(p, *sv);
+    }
     ChannelNames names(core);
     bool ffound = false;
     auto favs = load_addresses(p.favourites, &ffound);
     struct Row {
-        std::string addr, channel;
+        std::string addr, channel, service;
         double last = 0, sinad = 0;
         long long n24 = 0, n = 0, channels = 0;
         bool has_sinad = false;
@@ -591,15 +667,31 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         sqlite3* db = nullptr;
         if (sqlite3_open_v2(p.lqa_db.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
             sqlite3_busy_timeout(db, 200);
+            // lqa_db.py tags each row with its service in `world`.
+            bool tagged = false;
+            {
+                sqlite3_stmt* q = nullptr;
+                if (sqlite3_prepare_v2(db, "PRAGMA table_info(transmissions)", -1, &q, nullptr) == SQLITE_OK)
+                    while (sqlite3_step(q) == SQLITE_ROW) {
+                        const unsigned char* c = sqlite3_column_text(q, 1);
+                        tagged = tagged || (c && std::string(reinterpret_cast<const char*>(c)) == "world");
+                    }
+                sqlite3_finalize(q);
+            }
             sqlite3_stmt* st = nullptr;
-            const char* sql =
-                "SELECT caller, MAX(end), khz, SUM(start > ?), COUNT(*), COUNT(DISTINCT khz), MAX(sinad_mean) "
-                "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? "
-                "GROUP BY caller ORDER BY MAX(end) DESC LIMIT ?";
-            if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) {
-                sqlite3_bind_double(st, 1, now - 86400);
-                sqlite3_bind_double(st, 2, kMinUnix);
-                sqlite3_bind_int(st, 3, limit);
+            const std::string sql =
+                std::string("SELECT caller, MAX(end), khz, SUM(start > ?), COUNT(*), COUNT(DISTINCT khz), MAX(sinad_mean), ") +
+                (tagged ? "MAX(world) " : "NULL ") +
+                "FROM transmissions WHERE caller IS NOT NULL AND caller != '' AND start >= ? " +
+                (tagged && !service.empty() ? "AND world = ? " : "") + "GROUP BY caller ORDER BY MAX(end) DESC LIMIT ?";
+            if (!service.empty() && !tagged) {
+                why = "the LQA database keeps no service: the service's word log is read";
+            } else if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+                int k = 1;
+                sqlite3_bind_double(st, k++, now - 86400);
+                sqlite3_bind_double(st, k++, kMinUnix);
+                if (tagged && !service.empty()) sqlite3_bind_text(st, k++, service.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int(st, k++, limit);
                 int rc;
                 while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
                     Row r;
@@ -612,6 +704,9 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                     r.channels = sqlite3_column_int64(st, 5);
                     r.has_sinad = sqlite3_column_type(st, 6) != SQLITE_NULL;
                     r.sinad = sqlite3_column_double(st, 6);
+                    const unsigned char* sv = sqlite3_column_text(st, 7);
+                    r.service = sv ? printable(reinterpret_cast<const char*>(sv)) : "";
+                    if (!valid_service_name(r.service)) r.service.clear();
                     rows.push_back(r);
                 }
                 if (rc == SQLITE_DONE) source = "lqa";
@@ -633,10 +728,14 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
             source = "word log";
             std::map<std::string, Row> by;
             std::map<std::string, std::set<long long>> chans;
-            for (auto& t : group_words(L.words)) {
+            auto txs = group_words(L.words);
+            set_services(txs, names, service);
+            for (auto& t : txs) {
                 if (t.caller.empty() || t.start < kMinUnix) continue;
+                if (!service.empty() && t.service != service) continue;
                 Row& r = by[t.caller];
                 r.addr = t.caller;
+                if (!t.service.empty()) r.service = t.service;
                 if (t.end >= r.last) {
                     r.last = t.end;
                     r.channel = names.name(t.khz);
@@ -660,6 +759,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     }
     JsonWriter w;
     w.begin_object().field("ok", true).field("available", !source.empty()).field("source", source);
+    svc_fields(w, service);
     if (!why.empty()) w.field("why", why);
     w.field("favourites_file", ffound).begin_array("stations");
     std::set<std::string> heard;
@@ -674,6 +774,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
             .field("heard_24h", r.n24)
             .field("heard", r.n)
             .field("channels", r.channels);
+        svc_fields(w, r.service);
         if (r.has_sinad) w.raw("best_sinad", one_decimal(r.sinad));
         else w.field_null("best_sinad");
         w.end_object();
@@ -690,6 +791,8 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                 .field("heard", 0)
                 .field("channels", 0)
                 .field_null("best_sinad")
+                .field_null("service")
+                .field_null("world")
                 .end_object();
     w.end_array();
     write_store(w, p);
@@ -1128,7 +1231,8 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
         const std::string& dir = wav_dir[n];
         const std::set<std::string>& here = files[dir];
         std::string base = n.substr(0, n.size() - 4);
-        w.begin_object().field("id", capture_id(base)).field("name", base);
+        // The id is of the file's own name; the name shown has its dial named.
+        w.begin_object().field("id", capture_id(base)).field("name", name_dials(base, names));
         if (fb_set) w.field("fallback", dir == p.captures_fallback);
         auto sz = fs::file_size(fs::path(dir) / n, ec);
         if (ec) w.field_null("size");
@@ -1587,8 +1691,7 @@ Paths Paths::resolved() const {
     def(r.lqa_db, "lqa.sqlite");
     def(r.favourites, "favourites.txt");
     def(r.own, "own_address.txt");
-    def(r.amateur_own, "amateur/own_address.txt");
-    def(r.amateur_words, "amateur/words");
+    if (r.terminal_dir.empty()) r.terminal_dir = g;
     def(r.scan_plan, "plans/scan.plan");
     def(r.radio, "radio.json");
     def(r.captures, "captures");
@@ -1624,8 +1727,11 @@ bool parse_word(const std::string& line, Word* w) {
     w->type = t->s;
     w->chars = c->s;
     w->engine = str(v, "engine");
-    w->world = str(v, "world");
-    if (w->world != "mars" && w->world != "amateur") w->world.clear();
+    // The word's service: `service`, else `world` for one release. A value that
+    // is no service's name is none.
+    w->service = str(v, "service");
+    if (w->service.empty()) w->service = str(v, "world");
+    if (!valid_service_name(w->service)) w->service.clear();
     w->gap = is_true(v, "gap");
     const JsonValue* win = num(v, "window");
     w->window = win ? static_cast<int>(win->n) : 0;
@@ -1736,7 +1842,7 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
         for (auto& w : ws) {
             t.sinad_sum += w.sinad;
             t.gaps += w.gap;
-            if (t.world.empty()) t.world = w.world;
+            if (t.service.empty()) t.service = w.service;
         }
         analyse(t, ws);
         out.push_back(std::move(t));
@@ -1853,14 +1959,14 @@ ChannelNames::ChannelNames(Core& core) : core_(core) {
                 if (hz > 0) labels_[hz] = printable(tok.substr(c + 1));
             }
         } else if (key == "chan") {
-            // chan DIAL_HZ LABEL WORLD [plus] [auto] (greybeard-ale docs/amateur-world.md)
+            // chan DIAL_HZ LABEL SERVICE [plus] [auto] (greybeard-ale docs/station-controller.md)
             double hz = 0;
-            std::string label, world;
-            s >> hz >> label >> world;
+            std::string label, svc;
+            s >> hz >> label >> svc;
             int64_t h = std::llround(hz);
             if (h <= 0) continue;
             if (!label.empty() && label != "-" && !labels_.count(h)) labels_[h] = printable(label);
-            if (world == "mars" || world == "amateur") worlds_[h] = world;
+            if (valid_service_name(svc)) services_[h] = svc;
         } else if (key == "window") {
             double center = 0, d;
             s >> center;
@@ -1887,9 +1993,13 @@ std::string ChannelNames::name_hz(int64_t hz) const {
     return "unlisted";
 }
 
-std::string ChannelNames::world(double khz) const {
+std::string ChannelNames::service(double khz) const {
     int64_t hz = std::llround(khz * 1000);
-    for (auto& [h, w] : worlds_)
+    if (Ops* ops = core_.ops()) {
+        std::string s = ops->channels().service_for(hz);
+        if (!s.empty()) return s;
+    }
+    for (auto& [h, w] : services_)
         if (std::llabs(h - hz) <= 1) return w;
     return "";
 }
@@ -1962,41 +2072,84 @@ std::string name_channels(const std::string& reply_json, const ChannelNames& nam
     return o;
 }
 
-std::map<std::string, std::string> amateur_calls() {
+std::string service_words(const Paths& p, const Service& sv) {
+    if (auto it = p.service_words.find(sv.name); it != p.service_words.end() && !it->second.empty()) return it->second;
+    // data.word_log is a folder: "<terminal>/" is the station's directory on the
+    // store, any other relative path is under GALE-DIR. Its day files are words-*.
+    static const std::string head = "<terminal>/";
+    std::string place = sv.word_log;
+    fs::path base = p.gale_dir;
+    if (place.rfind(head, 0) == 0) {
+        base = p.terminal_dir.empty() ? p.gale_dir : p.terminal_dir;
+        place = place.substr(head.size());
+    }
+    if (place.empty() || place == "<terminal>") return (base / "words").string();
+    fs::path f(place);
+    return ((f.is_absolute() ? f : base / f) / "words").string();
+}
+
+std::string service_own(const Paths& p, const Service& sv) {
+    if (auto it = p.service_own.find(sv.name); it != p.service_own.end() && !it->second.empty()) return it->second;
+    if (sv.identity_file.empty()) return "";
+    fs::path f(sv.identity_file);
+    return (f.is_absolute() ? f : fs::path(p.gale_dir) / f).string();
+}
+
+std::map<std::string, KnownCall> service_calls(const Services* services) {
     static std::mutex mu;
     static std::string key;
-    static std::map<std::string, std::string> cached;
+    static std::map<std::string, KnownCall> cached;
+    if (!services) return {};
     Paths p = paths();
-    Paths pa = p;
-    pa.words = p.amateur_words;
-    std::string log = newest_words_file(pa.words);
     auto stamp = [](const std::string& f) {
         std::error_code ec;
         if (f.empty() || !fs::exists(f, ec)) return std::string("-");
         auto t = fs::last_write_time(f, ec).time_since_epoch().count();
         return std::to_string(t) + "/" + std::to_string(fs::file_size(f, ec));
     };
-    std::string k = p.amateur_own + "=" + stamp(p.amateur_own) + ";" + log + "=" + stamp(log);
+    struct Src {
+        std::string service, own, log;
+    };
+    std::vector<Src> srcs;
+    std::string k;
+    for (const Service* x : services->all()) {
+        Src s{x->name, service_own(p, *x), newest_words_file(service_words(p, *x))};
+        k += s.service + ":" + s.own + "=" + stamp(s.own) + ";" + s.log + "=" + stamp(s.log) + "|";
+        srcs.push_back(s);
+    }
     std::lock_guard<std::mutex> g(mu);
     if (k == key) return cached;
-    std::map<std::string, std::string> out;
     auto plain = [](std::string a) {
         a.erase(std::remove(a.begin(), a.end(), '@'), a.end());
         return a;
     };
-    if (!log.empty()) {
-        WordLog L = read_word_log(pa);
-        for (auto& t : group_words(L.words)) {
-            if (!t.world.empty() && t.world != "amateur") continue;
-            if (!t.caller.empty()) out[plain(t.caller)] = "heard on amateur channels";
-            for (auto& c : t.called)
-                if (!c.empty()) out[plain(c)] = "heard on amateur channels";
+    std::map<std::string, KnownCall> out;
+    std::set<std::string> clash;
+    auto put = [&](const std::string& call, const std::string& svc, const std::string& why) {
+        const std::string c = plain(call);
+        if (c.empty()) return;
+        auto it = out.find(c);
+        if (it != out.end() && it->second.service != svc) clash.insert(c);
+        else if (it == out.end() || why.rfind("this station", 0) == 0) out[c] = {svc, why};
+    };
+    for (auto& s : srcs) {
+        if (!s.log.empty()) {
+            Paths q = p;
+            q.words = s.log;
+            WordLog L = read_word_log(q);
+            for (auto& t : group_words(L.words)) {
+                if (!t.service.empty() && t.service != s.service) continue;
+                const std::string why = "heard in the " + s.service + " service's word log";
+                put(t.caller, s.service, why);
+                for (auto& c : t.called) put(c, s.service, why);
+            }
+        }
+        if (!s.own.empty()) {
+            bool found = false;
+            for (auto& [a, n] : load_addresses(s.own, &found)) put(a, s.service, "this station's own call in the " + s.service + " service");
         }
     }
-    bool found = false;
-    for (auto& [a, n] : load_addresses(p.amateur_own, &found))
-        if (!plain(a).empty()) out[plain(a)] = "this station's own amateur address";
-    out.erase("");
+    for (auto& c : clash) out.erase(c);
     key = k;
     cached = out;
     return out;
@@ -2004,11 +2157,12 @@ std::map<std::string, std::string> amateur_calls() {
 
 namespace {
 
-// ---- the amateur world's identity (ask 33) ----------------------------------
-// greybeard-ale docs/amateur-world.md: one address per line, 1-15 of A-Z 0-9 @,
-// written whole (temp file, rename), file 600 and folder 700; then the
-// scanner's control socket is told "reload-identity". No address: the scanner
-// listens only. It is never MARS's own_address.txt.
+// ---- each service's identity (ask 33) --------------------------------------
+// One address per line, 1-15 of A-Z 0-9 @, written whole (temp file, rename),
+// file 600 and folder 700; then the station controller (or, before the core
+// moves, the scanner's own socket) is told to read it again. No address: a
+// service with listen_only_without_call listens only. Never the station's own
+// address file.
 
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code e1, e2;
@@ -2016,21 +2170,81 @@ bool same_file(const std::string& a, const std::string& b) {
     return !e1 && !e2 && x == y;
 }
 
-std::string identity_get(Core&) {
+// The service identity_get/identity_set work on: the request's, else (one
+// release) the one service whose table names an identity file.
+const Service* identity_service(Core& core, std::map<std::string, std::string>& req, std::string* err) {
+    const Services* all = core.services();
+    const std::string name = req["service"];
     Paths p = paths();
+    if (name.empty()) {
+        const Service* only = nullptr;
+        int n = 0;
+        if (all)
+            for (const Service* x : all->all())
+                if (!service_own(p, *x).empty()) only = x, ++n;
+        if (n == 1) return only;
+        *err = "identity_set: name the service";
+        return nullptr;
+    }
+    const Service* sv = all ? all->find(name) : nullptr;
+    if (!sv) {
+        *err = "refused: " + no_table(name);
+        return nullptr;
+    }
+    if (service_own(p, *sv).empty()) {
+        *err = "the " + name + " service keys without a call of its own: its calls are the station's own address";
+        return nullptr;
+    }
+    return sv;
+}
+
+void write_identity(JsonWriter& w, Core& core, const Service& sv) {
+    Paths p = paths();
+    const std::string file = service_own(p, sv);
     bool found = false;
-    auto own = load_addresses(p.amateur_own, &found);
-    JsonWriter w;
-    w.begin_object().field("ok", true).field("world", "amateur").field("file_found", found).begin_array("addresses");
+    auto own = load_addresses(file, &found);
+    std::error_code ec;
+    const bool there = fs::exists(file, ec);
+    svc_fields(w, sv.name);
+    w.field("file_found", found).begin_array("addresses");
     for (auto& [a, n] : own) w.field("", a);
-    w.end_array().field("listen_only", own.empty()).end_object();
+    w.end_array().field("listen_only", core.services() && core.services()->listen_only(sv, p.gale_dir));
+    if (there && !found) w.field("own_error", "can't read the identity file");
+    else w.field_null("own_error");
+}
+
+std::string identity_get(Core& core, std::map<std::string, std::string>& req) {
+    std::string err;
+    JsonWriter w;
+    w.begin_object().field("ok", true);
+    if (!req["service"].empty()) {
+        const Service* sv = identity_service(core, req, &err);
+        if (!sv) return error_reply(err);
+        write_identity(w, core, *sv);
+        w.end_object();
+        return w.str();
+    }
+    Paths p = paths();
+    std::vector<const Service*> with;
+    if (const Services* all = core.services())
+        for (const Service* x : all->all())
+            if (!service_own(p, *x).empty()) with.push_back(x);
+    w.begin_array("identities");
+    for (const Service* x : with) {
+        w.begin_object();
+        write_identity(w, core, *x);
+        w.end_object();
+    }
+    w.end_array();
+    if (with.size() == 1) write_identity(w, core, *with.front());  // one release: the old top-level fields
+    w.end_object();
     return w.str();
 }
 
 // The addresses given to identity_set, checked: "" with *got, or the error.
 std::string identity_parse(std::map<std::string, std::string>& req, std::vector<std::string>* got_out) {
-    if (!req.count("addresses")) return "addresses: the amateur calls this station answers to, "
-                                        "separated by spaces or commas (empty: listen only)";
+    if (!req.count("addresses")) return "addresses: the calls this station answers to in the service, "
+                                        "separated by spaces or commas (empty: none)";
     std::vector<std::string> got;
     std::set<std::string> seen;
     std::string text = req["addresses"], tok;
@@ -2064,11 +2278,15 @@ std::string identity_parse(std::map<std::string, std::string>& req, std::vector<
 std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
     std::vector<std::string> got;
     if (std::string e = identity_parse(req, &got); !e.empty()) return error_reply(e);
+    std::string why;
+    const Service* sv = identity_service(core, req, &why);
+    if (!sv) return error_reply(why);
     Paths p = paths();
-    if (same_file(p.amateur_own, p.own))
-        return error_reply("the amateur address file is set to MARS's own-address file: the worlds keep separate "
-                           "files (amateur-own-address)");
-    fs::path file(p.amateur_own), dir = file.parent_path();
+    const std::string own_file = service_own(p, *sv);
+    if (same_file(own_file, p.own))
+        return error_reply("the " + sv->name + " service's identity file is the station's own-address file: each "
+                           "service keeps its own (--" + sv->name + "-own-address)");
+    fs::path file(own_file), dir = file.parent_path();
     std::error_code ec;
     if (!dir.empty()) {
         fs::create_directories(dir, ec);
@@ -2079,7 +2297,7 @@ std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
     {
         int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd < 0) return error_reply("can't write " + tmp);
-        std::string body = "# The amateur world's own addresses, one per line (written by the station's settings).\n";
+        std::string body = "# The " + sv->name + " service's own calls, one per line (written by the station's settings).\n";
         for (auto& a : got) body += a + "\n";
         bool ok = ::write(fd, body.data(), body.size()) == static_cast<ssize_t>(body.size());
         ok = ::fsync(fd) == 0 && ok;
@@ -2093,14 +2311,24 @@ std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
     fs::rename(tmp, file, ec);
     if (ec) return error_reply("can't write " + file.string() + ": " + ec.message());
     JsonWriter w;
-    w.begin_object().field("ok", true).field("world", "amateur").begin_array("addresses");
+    w.begin_object().field("ok", true);
+    svc_fields(w, sv->name);
+    w.begin_array("addresses");
     for (auto& a : got) w.field("", a);
-    w.end_array().field("listen_only", got.empty());
-    // The scanner reads it again now, or at its next start.
+    w.end_array().field("listen_only", core.services()->listen_only(*sv, p.gale_dir));
+    // The scanner reads it again now, or at its next start: through the station
+    // controller (scan_identity), else the scanner's own socket (reload-identity).
     LinkMonitor* lm = core.link_monitor();
     std::string reply, err;
     JsonValue v;
-    if (lm && unix_request(lm->state().socket, "reload-identity", 3000, &reply, &err) && parse_json(reply, v) &&
+    const bool via = lm && lm->via_controller();
+    std::string ask = "reload-identity";
+    if (via) {
+        JsonWriter q;
+        q.begin_object().field("cmd", "scan_identity").field("service", sv->name).end_object();
+        ask = q.str();
+    }
+    if (lm && unix_request(lm->state().socket, ask, 3000, &reply, &err) && parse_json(reply, v) &&
         v.is_object()) {
         const JsonValue* ok = v.get("ok");
         bool took = ok && ok->type == JsonValue::Type::Bool && ok->b;
@@ -2116,7 +2344,7 @@ std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
             else w.field_null("scanner_own_error");
         } else {
             w.field("note", "saved; the scanner refused the reload (" +
-                                printable(str(v, "error")) + "), so it reads the file at its next start");
+                                printable(str(v, via ? "reason" : "error")) + "), so it reads the file at its next start");
         }
         lm->poll_once();
     } else {
@@ -2130,17 +2358,22 @@ std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
 
 }  // namespace
 
-std::string identity_check(std::map<std::string, std::string>& req) {
+std::string identity_check(Core& core, std::map<std::string, std::string>& req) {
     std::vector<std::string> got;
     if (std::string e = identity_parse(req, &got); !e.empty()) return error_reply(e);
+    std::string why;
+    const Service* sv = identity_service(core, req, &why);
+    if (!sv) return error_reply(why);
     JsonWriter w;
-    w.begin_object().field("ok", true).field("world", "amateur").begin_array("addresses");
+    w.begin_object().field("ok", true);
+    svc_fields(w, sv->name);
+    w.begin_array("addresses");
     for (auto& a : got) w.field("", a);
     w.end_array()
-        .field("listen_only", got.empty())
+        .field("listen_only", got.empty() && sv->listen_only_without_call)
         .field("written", false)
         .field("scanner_reloaded", false)
-        .field("note", "practice: these addresses are checked only. The amateur address file belongs to the whole "
+        .field("note", "practice: these addresses are checked only. The identity file belongs to the whole "
                        "box, not the practice station, so training never changes it; turn training off to set them")
         .end_object();
     return w.str();
@@ -2148,21 +2381,42 @@ std::string identity_check(std::map<std::string, std::string>& req) {
 
 std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (cmd == "scanner_status") return scanner_status(core);
-    if (cmd == "identity_get") return identity_get(core);
+    if (cmd == "identity_get") return identity_get(core, req);
     if (cmd == "identity_set") return identity_set(core, req);
-    if (cmd == "scanner_release") return scanner_order(core, "release");
+    LinkMonitor* lm = core.link_monitor();
+    const bool via = lm && lm->via_controller();
+    // Through the station controller: scan_* orders, one JSON object each.
+    auto order = [&](JsonWriter& q) {
+        q.end_object();
+        return scanner_order(core, q.str());
+    };
+    if (cmd == "scanner_release") {
+        if (!via) return scanner_order(core, "release");
+        JsonWriter q;
+        q.begin_object().field("cmd", "scan_release");
+        return order(q);
+    }
     if (cmd == "scanner_hold") {
         double win = 0;
         if (!plain_decimal(req["window"], &win) || win < 1 || win != std::floor(win) || win > 999999)
             return error_reply("window: the plan window to hold, a whole number from 1 (scanner_status windows)");
         std::string line = "hold " + num_text(win);
+        double secs = 0;
         if (req.count("seconds") && !req["seconds"].empty()) {
-            double s = 0;
-            if (!plain_decimal(req["seconds"], &s) || s <= 0 || s > 900)
+            if (!plain_decimal(req["seconds"], &secs) || secs <= 0 || secs > 900)
                 return error_reply("seconds: above 0 and at most 900 (every hold ends; without it, 600)");
             line += " " + req["seconds"];
         }
-        return scanner_order(core, line);
+        if (!via) return scanner_order(core, line);
+        // The window by the plan the receiver runs now, so a hold aimed at a
+        // window of a plan since changed is refused by the controller.
+        JsonWriter q;
+        q.begin_object()
+            .field("cmd", "scan_hold")
+            .field("plan", lm->state().plan)
+            .field("window", static_cast<long long>(win));
+        if (secs > 0) q.raw("seconds", num_text(secs));
+        return order(q);
     }
     if (cmd == "scanner_record") {
         std::string ch = req["channel"];
@@ -2170,6 +2424,19 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
         if (!plain_decimal(req["seconds"], &s) || s <= 0 || s > 900)
             return error_reply("seconds: above 0 and at most 900");
         if (ch.empty()) return error_reply("channel: the channel to record, by its name");
+        if (via) {
+            // By label and service: the controller finds the receiver and the window.
+            std::string svc = req["service"];
+            Ops* ops = core.ops();
+            auto c = ops ? ops->channels().get(ch) : std::nullopt;
+            if (svc.empty() && c) svc = c->world;
+            if (svc.empty()) return error_reply("service: name the channel's service (no channel " + printable(ch) + " in the channel plan)");
+            if (!valid_channel_label(ch) && !valid_designator(ch)) return error_reply("channel: no channel named " + printable(ch));
+            JsonWriter q;
+            q.begin_object().field("cmd", "scan_record").field("channel", c ? c->name : ch).field("service", svc).raw(
+                "seconds", num_text(s));
+            return order(q);
+        }
         // The scanner takes its own label, or a dial in kHz. A designator in
         // the station's channel plan, or a "W<w>C<c>" place, is looked up here
         // and goes to the local socket as kHz only; any other name goes to the
@@ -2216,19 +2483,30 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
         if (target.empty()) return error_reply("channel: no channel named " + printable(ch));
         return scanner_order(core, "record " + target + " " + req["seconds"]);
     }
-    if (cmd == "scanner_plan") {
-        if (!valid_token(req["name"]))
-            return error_reply("name: a plan file name in the scanner's plan folder ([A-Za-z0-9._+-], no path)");
-        return scanner_order(core, "plan " + req["name"]);
-    }
+    // scanner_plan retires: the scan set comes from the tables and the services worked.
+    if (cmd == "scanner_plan") return error_reply("the scan plan comes from the service tables");
     if (cmd == "scanner_trim") {
         // The trim is the scanner's (greybeard-ale docs/amateur-world.md):
         // the core forwards the order and passes the reply on.
         std::string on = req["on"];
         for (auto& c : on) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (on == "y" || on == "yes" || on == "true" || on == "on") return scanner_order(core, "trim on");
-        if (on == "n" || on == "no" || on == "false" || on == "off") return scanner_order(core, "trim off");
-        return error_reply("on: Y to trim the amateur scan, N to scan every amateur channel again");
+        const bool yes = on == "y" || on == "yes" || on == "true" || on == "on";
+        const bool no = on == "n" || on == "no" || on == "false" || on == "off";
+        if (!yes && !no) return error_reply("on: Y to trim a service's scan, N to scan all its channels again");
+        if (!via) return scanner_order(core, yes ? "trim on" : "trim off");
+        // The trim belongs to a service's table: the request's service, else the
+        // one service worked whose table has a trim rule.
+        std::string svc = req["service"];
+        if (svc.empty()) {
+            int n = 0;
+            if (const Services* all = core.services())
+                for (const Service* x : all->all())
+                    if (!x->trim.empty() && core.service_on(x->name)) svc = x->name, ++n;
+            if (n != 1) return error_reply("service: name the service to trim");
+        }
+        JsonWriter q;
+        q.begin_object().field("cmd", "scan_trim").field("service", svc).field("on", yes);
+        return order(q);
     }
     if (cmd == "word_feed") return word_feed(core, req);
     if (cmd == "station_health") return station_health(core);

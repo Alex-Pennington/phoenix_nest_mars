@@ -457,7 +457,7 @@ static void drill(const fs::path& dir) {
         r = shown({{"name", "STA-J"}, {"call", "STA-J"}});
         CHECK(!ok(r) && str(r, "error").find("service: give the entry's service") == 0 && !A.ops->book_get("STA-J"));
         r = shown({{"name", "STA-J"}, {"call", "STA-J"}, {"service", "cb"}});
-        CHECK(!ok(r) && str(r, "error") == "world: mars or amateur" && !A.ops->book_get("STA-J"));
+        CHECK(!ok(r) && str(r, "error").find("no table for service `cb`") != std::string::npos && !A.ops->book_get("STA-J"));
         A.ops->book_remove("STA-H");
         CHECK(!A.ops->book_get("STA-H"));
     }

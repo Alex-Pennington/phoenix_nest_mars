@@ -83,8 +83,9 @@ struct Bundle {
 // schedules). links are the core's link formats. *changed names anything
 // that had to be cut or left out to fit the radio's character set, a line
 // of 69, or to keep a frequency out.
+// service: the service the bundle is of. Only its book entries and channels go in.
 Bundle collect(Ops& ops, const std::vector<std::pair<std::string, std::string>>& links, const std::string& label,
-               std::vector<std::string>* changed);
+               std::vector<std::string>* changed, const std::string& service);
 
 // The signed text. Fields are already radio-safe after collect(). With
 // `to`, the copy is for that station: b.freqs go sealed to its card. With
@@ -119,7 +120,9 @@ struct Applied {
     std::vector<std::string> need_frequency;
     std::vector<std::string> problems;
 };
-Applied apply(const Bundle& b, Ops& ops, const std::string& source);
+// service: the service the bundle is of. Its entries are of it; a channel
+// this station keeps for another service is left as it is.
+Applied apply(const Bundle& b, Ops& ops, const std::string& source, const std::string& service);
 
 // The frequencies sealed in b for `me`, checked against the signer's card in
 // the bundle. False with *error (sealed to another station, damaged).
@@ -136,7 +139,7 @@ struct FreqApplied {
     std::vector<std::string> problems;
 };
 FreqApplied apply_freqs(const Bundle& b, const std::vector<std::pair<std::string, int64_t>>& freqs, ChannelPlan& plan,
-                        bool may_change, const std::string& source);
+                        bool may_change, const std::string& source, const std::string& service);
 
 // Radio-safe text: capitals, A-Z 0-9 space and - ? : ( ) . , /, spaces made one.
 std::string radio_text(const std::string& s);

@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include "services.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -20,6 +22,15 @@ std::string trim(const std::string& s) {
 
 }  // namespace
 
+// SERVICE-words and SERVICE-own-address: one service's word log or identity
+// file (docs/api.md, Services). Whether SERVICE has a table is checked at start.
+bool service_path_key(const std::string& key) {
+    for (const std::string tail : {"-words", "-own-address"})
+        if (key.size() > tail.size() && key.compare(key.size() - tail.size(), tail.size(), tail) == 0)
+            return valid_service_name(key.substr(0, key.size() - tail.size()));
+    return false;
+}
+
 const std::vector<std::string>& config_keys() {
     static const std::vector<std::string> k = {
         "station",     "tx-mode",     "tx-cmd",        "tx-arg",      "captures",   "captures-fallback", "outbox",
@@ -32,8 +43,8 @@ const std::vector<std::string>& config_keys() {
         "controller-socket", "controller-timeout-ms", "services-dir", "rx-service",
         "gale-dir",    "words",       "scan-log",      "wwv-dir",     "gps-status", "health-file",
         "engine-status", "lqa-db",    "favourites",    "own-address", "scan-plan",  "radio-file", "store-root",
-        "amateur-own-address", "amateur-words", "modem-rx", "modem-rx-fallback", "keying-file",
-        "world",       "tx-world",    "ptt-line",      "cat-ptt",     "engineering-readouts",
+        "terminal-dir", "scan-via", "modem-rx", "modem-rx-fallback", "keying-file",
+        "world",       "tx-world",    "services",      "ptt-line",      "cat-ptt",     "engineering-readouts",
         "book-auto-add-heard", "rx-schedule-dir", "lock"};
     return k;
 }
@@ -63,7 +74,7 @@ bool read_config_text(const std::string& text, std::vector<std::string>* args, s
         size_t eq = line.find('=');
         if (eq == std::string::npos) return fail("write it as key = value");
         std::string key = trim(line.substr(0, eq)), val = trim(line.substr(eq + 1));
-        if (std::find(config_keys().begin(), config_keys().end(), key) == config_keys().end())
+        if (std::find(config_keys().begin(), config_keys().end(), key) == config_keys().end() && !service_path_key(key))
             return fail("\"" + key + "\" isn't a setting (see appliance-core --help)");
         if (val.size() >= 2 && val.front() == '"' && val.back() == '"') val = val.substr(1, val.size() - 2);
         else if (!val.empty() && (val.front() == '"' || val.back() == '"')) return fail("a quote isn't closed");
