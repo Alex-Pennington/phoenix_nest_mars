@@ -183,7 +183,7 @@ constexpr size_t kSisLateMax = 16;  // requests kept on one connection's late li
 struct SisIndication {
     std::string service;     // the connection's: the socket it arrived on
     bool automatic = false;  // the connection's sender: SAP 14's, else SAP 13's
-    uint8_t sap = 0;         // the indication's destination SAP: 13 or 14
+    uint8_t sap = 0;         // the indication's destination SAP: the one its connection bound
     uint8_t src_sap = 0, tx_mode = 0, priority = 0;
     uint32_t dst = 0, src = 0;
     std::string data;        // the U_PDU: the burst's bytes
@@ -221,7 +221,7 @@ public:
     // first and each one after a dropped connection.
     using Bound = std::function<void(const std::string& service, bool automatic)>;
     // on_received: called from the link's thread, without the link's lock, for
-    // each S_UNIDATA_INDICATION on SAP 13 or 14 with a U_PDU.
+    // each S_UNIDATA_INDICATION for the SAP its connection bound, with a U_PDU.
     using Received = std::function<void(const SisIndication& in)>;
     void start(Result on_result, std::function<void(const std::string&)> log, Bound on_bound = {},
                Received on_received = {});

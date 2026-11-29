@@ -77,8 +77,8 @@ void usage() {
         "  --tx-mode MODE        gale-tx --mode, e.g. 600S (required)\n"
         "  --tx-cmd PROG         gale-tx, or a stand-in (default gale-tx)\n"
         "  --tx-arg ARG          an argument put before gale-tx's own (repeatable)\n"
-        "  --captures DIR        greybeard-ale's capture directory (watched; every radio's\n"
-        "                        captures/ and each service's capture folder are read too)\n"
+        "  --captures DIR        greybeard-ale's capture directory (watched; each service's\n"
+        "                        capture folders are read too, never a radio recordings folder)\n"
         "  --captures-fallback DIR  its local fallback while the data store fails, watched\n"
         "                        too; a capture is taken once, from either (default none)\n"
         "  --outbox DIR          where burst WAVs go (default DB-DIR/outbox)\n"
@@ -285,11 +285,12 @@ bool parse_handling(const std::string& v, int out[4]) {
     return n == 4;
 }
 
-// Every captures folder the station has, for the greybeard modem's reader:
-// the folders captures_list reads (sv::listing_folders), so the two agree.
+// The scanner's capture folders, for the greybeard modem's reader: those of
+// the folders captures_list reads (sv::decode_folders), never a radio
+// recordings folder's captures/.
 std::vector<ListingDir> station_listing_dirs() {
     std::vector<ListingDir> out;
-    for (auto& f : sv::listing_folders(g_services.get(), sv::paths())) out.push_back({f.dir, f.pair});
+    for (auto& f : sv::decode_folders(g_services.get(), sv::paths())) out.push_back({f.dir, f.pair});
     return out;
 }
 

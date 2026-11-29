@@ -435,8 +435,7 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
                 if (const JsonValue* x = sv.get(k); x && x->type == JsonValue::Type::String && side_service.empty())
                     side_service = x->s;
         }
-        // A radio's listing sits in captures/, away from its recording's
-        // sidecar, and carries the service and label itself.
+        // A listing with no sidecar beside it may carry the service and label itself.
         if (v.is_object()) {
             if (const JsonValue* l = v.get("label"); l && l->type == JsonValue::Type::String && side_label.empty())
                 side_label = l->s;
