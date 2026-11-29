@@ -69,6 +69,9 @@ FRAMES = 480                      # 10 ms per packet
 PT = 96
 RTP_VERSION = 2
 NTP_UNIX = 2208988800             # seconds from 1900 to 1970
+# SO_TIMESTAMPNS (and SCM_TIMESTAMPNS): 35 on Linux, include/uapi/asm-generic/socket.h
+# (SO_TIMESTAMPNS_OLD; x86-64 and arm64 use the generic value). Python does not name it.
+SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)
 KP, KI = 20.0, 0.2                # loopback clock steering, ppm per ms and per ms*s
 MAX_EXPECTED_GAP = 2 * RATE       # a timestamp jump larger than 2 s starts a new stream
 
@@ -558,6 +561,7 @@ class Loopback:
         self.underruns = 0
         self.ppm = None
         self.shift_failed = False
+        self.mixer = None
 
     def avail(self):
         return self.pcms[0].avail()
@@ -588,15 +592,26 @@ class Loopback:
         if val == self.ppm:
             return
         self.ppm = val
-        for sub in range(len(self.pcms)):
-            p = subprocess.run(["amixer", "-q", "-c", self.card, "cset",
-                                f"iface=PCM,name=PCM Rate Shift 100000,device={self.dev ^ 1},subdevice={sub}",
-                                str(val)], capture_output=True, text=True, timeout=5)
-            if p.returncode != 0 and not self.shift_failed:
+        # One amixer for the life of the receiver, fed commands on stdin (amixer -s), so a
+        # change costs a pipe write, not a process start inside the receive loop.
+        if self.mixer is None or self.mixer.poll() is not None:
+            self.mixer = subprocess.Popen(["amixer", "-q", "-c", self.card, "-s"], text=True,
+                                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE)
+        try:
+            for sub in range(len(self.pcms)):
+                self.mixer.stdin.write(f"cset iface=PCM,name='PCM Rate Shift 100000',"
+                                       f"device={self.dev ^ 1},subdevice={sub} {val}\n")
+            self.mixer.stdin.flush()
+        except OSError as e:
+            if not self.shift_failed:
                 self.shift_failed = True
-                log({"event": "rtp-recv-rate-shift-failed", "why": p.stderr.strip()[:200]})
+                log({"event": "rtp-recv-rate-shift-failed", "why": str(e)[:200]})
+            self.mixer = None
 
     def close(self):
+        if self.mixer is not None:
+            self.mixer.stdin.close()
         for p in self.pcms:
             p.close()
 
@@ -824,6 +839,8 @@ def cmd_recv():
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        # The kernel's arrival time on each datagram, so a busy loop never shows as latency.
+        sk.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         sk.bind(("", p))
         if socket.inet_aton(group)[0] & 0xF0 == 0xE0:
             idx = socket.if_nametoindex(s["RTP_IFACE"]) if s["RTP_IFACE"] else 0
@@ -858,9 +875,13 @@ def cmd_recv():
         for sk in r:
             while True:
                 try:
-                    pkt, addr = sk.recvfrom(2048)
+                    pkt, anc, _, addr = sk.recvmsg(2048, socket.CMSG_SPACE(16))
                 except BlockingIOError:
                     break
+                for level, kind, data in anc:
+                    if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS and len(data) >= 16:
+                        sec, nsec = struct.unpack("=qq", data[:16])
+                        t = sec + nsec / 1e9
                 if sk is rtp:
                     rx.on_rtp(pkt, addr, t)
                 else:
