@@ -1012,7 +1012,17 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
 
 - `view`: `incoming` (a call to our own address in its service, heard in
   the last 60 s; then `incoming {caller, channel, service, world, end}`,
-  `world` the same value for one release), `scanning`, `hold`, `recording`, `wwv`,
+  `world` the same value for one release). It is looked for in the newest
+  word log of every service with a table and the station's `words` log, each
+  file once, as `word_feed` with no service reads them. The same transmission
+  reported by two logs, or twice by one, is one: a word repeated (the same
+  time to the millisecond, channel, type and characters) counts once, from the
+  service's log before the station's; and two transmissions on one channel
+  from one caller, no more than the word gap (1.2 s) apart, are one
+  transmission, spanning both, its called addresses both's, its service the
+  first log's that names one. So a call heard in a service's log is judged
+  once, against that service's own addresses, never again through the
+  station log's copy. Then `scanning`, `hold`, `recording`, `wwv`,
   `starting`, `stopping`, or `no scanner` (no `link-socket`, or it isn't
   answering).
 - `scanner`: the scanner's whole status reply (greybeard-ale
@@ -1364,8 +1374,14 @@ doesn't edit it.
   restarts}`: counts since the last start, read as gale-term read them.
 - `radio {available, radio, why, t?}`: the launcher's own word, e.g. "no
   radio" and why.
-- `words_last_hour {words, gaps, local, station, remote, primary, partial}`,
-  counted as in `word_feed`.
+- `words_last_hour {available, words, gaps, local, station, remote, primary,
+  partial, sources[], why?}`: every service the station works, counted as in
+  `word_feed` with no service. The newest word log of every service with a
+  table and the station's `words` log are read, each file once, and a word in
+  two logs is counted once. `sources[]` is the logs read, `{service, file}`
+  (`service` null for the station's own). `available` is false, with `why`,
+  only when no log could be read; `why` also names a log that could not be
+  read beside ones that could.
 - `scanner {reachable, state, engine, clock, why?}` or null.
 - `sources`: the files read.
 
@@ -1467,32 +1483,64 @@ with that ref: `{ok:false, error:"ref: no burst with that ref in the log"}`.
 
 ### receivers_status
 
-`{"cmd":"receivers_status"}` returns `{ok:true, receivers:[{receiver, radio?,
-available, state?, label?, service?, why, since?}], store?}`: where each
-receiver is, by label, never by frequency. `receiver` is the head the receive
-event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md), so a row and
-its RX LOG lines match. The core decides nothing here: each row is what the
-layer that drives that radio reports, read from the report the core already
-polls.
+`{"cmd":"receivers_status"}` returns `{ok:true, radios:[...], status_at,
+status_age_s, status_ok, radios_why?, receivers:[...], store?}`. Network
+management: where each radio is, by label, never by frequency. The core
+decides nothing here: each row is what the station controller reports in its
+`status` (greybeard-ale `docs/station-controller.md`), read from the report the
+core already polls on `controller-socket`. No field, row or screen assumes one
+radio: a radio is a row in the controller's radio table.
+
+`radios`: one row per row of the controller's `status.radios`, in its order:
+
+- `radio`: the controller's name for it in its radio table.
+- `role`: `transmit` when the row's `transmit` is true, else `receive`;
+  `transmit` as the controller gives it.
+- `driver`: the program that drives it, when the controller names one (a
+  radio the controller drives by CAT has none); null otherwise.
+- `channel`: the channel label it reports (`radioChannel`), null for none; a
+  label that names a frequency is never passed on.
+- `service`: that channel's service, null for none.
+- `state`: from the controller's `source`: `net` (`schedule`), `parked`
+  (`park`), `claimed` (`claim`), any other word as it is; null when it gives
+  none. `since`: when it went there (the controller's UTC text), null for none.
+- `mode`: the mode the controller read back by CAT on its last tune of the
+  radio (`radioMode`, a mode name such as `DIG`, never a dial), when its row
+  carries one. Otherwise `mode` is null and `mode_why` says why, as far as the
+  row tells: a row with no `radioMode` at all (an older controller), "the
+  station controller's status does not report a mode"; a row with no CAT (it
+  has a `services` list: the RSP2, driven by its own driver), no mode is read;
+  a row whose `why` names CAT-DESYNC, CAT stopped until a restart; a CAT row
+  that names its driver with no channel yet, not tuned yet. The CAT radio's
+  own row cannot tell the last two apart (both null the channel), so it says
+  either.
+- `claim`: the claim that holds it, `{claim, owner, service, kind, priority,
+  since, keyed}` as the controller gives it, or null; `keyed`: the row's
+  `radioKeyed`.
+- `why`: the controller's own words for the row, when it gives them ("" none).
+- `age_s`: seconds since the controller's status this row came from was read
+  (the same for every row: `status_age_s`).
+
+`status_at` is when that status was read (unix seconds), `status_age_s` its age,
+null both before the first answer. `status_ok` is false when the last read did
+not answer: the rows are then the last answered status's, as `age_s` shows.
+With no `controller-socket`, or no answer yet: `radios` is empty and
+`radios_why` says why.
+
+`receivers` is the older form, kept for one release while the kiosk's RADIO
+screen moves to `radios`: `[{receiver, radio?, available, state?, label?,
+service?, why, since?}]`, its two rows as before. `receiver` is the head the
+receive event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md).
 
 - `rsp2`: the scanner, the RSP2's driver, from its status on `link-socket`
   (as `scanner_status`). `state`: `scanning`, `held`, `recording`, `wwv`,
   `starting` or `stopping`, the scanner's state in those words; `label`: its
   plan and window, `PLAN:WINDOW`; `why` in words. With no `link-socket`, or the
   scanner not answering: `available: false` with `why`.
-- `ft897`: the station controller (gale-rx), which drives the FT-897D, from
-  its `status` on `controller-socket` (the report the core already polls for
-  the radio's channel: its radio with `transmit` true).
-  `radio` is the controller's name for it in its radio table; `label` the
-  channel label it reports; `service` that channel's service; `since` when it
-  went there (the controller's UTC text); `state` from the controller's
-  `source`: `net` (`schedule`), `parked` (`park`), `claimed` (`claim`), any
-  other word as it is. With no `controller-socket`, or the controller not
-  answering yet: `available: false` with `why`.
-
-Where it goes later (greybeard-ale #18, stage 2): the station controller
-gives the RSP2 its work, and then both rows come from the controller's
-status alone, one per radio in its table.
+- `ft897`: the station controller's row with `transmit` true. `radio`,
+  `label` (its `channel`), `service`, `since` and `state` as in `radios`. With
+  no `controller-socket`, or the controller not answering yet: `available:
+  false` with `why`.
 
 ## Keys, cards and signatures
 

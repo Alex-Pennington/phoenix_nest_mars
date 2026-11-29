@@ -419,6 +419,62 @@ int int_arg(std::map<std::string, std::string>& req, const char* k, int def, int
     }
 }
 
+// The same file under two names is one file.
+std::string file_key(const std::string& f) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(f, ec);
+    return ec ? f : c.string();
+}
+
+// One word log as read for a reply: its service ("" for the station's own),
+// its words and their transmissions, put back together on their own.
+struct LogRead {
+    std::string service;
+    WordLog log;
+    std::vector<Transmission> txs;
+};
+
+// The word logs a reply reads (Data link layer): with `only`, that service's
+// own; otherwise the newest log of every service with a table, then the
+// station's `words` log. Each file is read once, and a word already read from
+// one log is dropped from the next, so no word counts twice and no
+// transmission mixes two logs. *why gathers what could not be read.
+std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
+                               std::string* why) {
+    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
+    if (only) {
+        want.emplace_back(service_words(p, *only), only->name);
+    } else {
+        if (const Services* all = core.services())
+            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
+        want.emplace_back(p.words, "");
+    }
+    std::vector<LogRead> out;
+    std::set<std::string> files;
+    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
+    for (auto& [prefix, svc] : want) {
+        Paths q = p;
+        q.words = prefix;
+        LogRead r;
+        r.service = svc;
+        r.log = read_word_log(q);
+        if (!r.log.available) {
+            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
+            continue;
+        }
+        if (!files.insert(file_key(r.log.file)).second) continue;
+        std::vector<Word> kept;
+        for (auto& x : r.log.words)
+            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
+                kept.push_back(x);
+        r.log.words = std::move(kept);
+        r.txs = group_words(r.log.words);
+        set_services(r.txs, names, svc);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
 // ---- the calls --------------------------------------------------------------
 
 std::string scanner_status(Core& core) {
@@ -447,21 +503,12 @@ std::string scanner_status(Core& core) {
     std::string view;
     {
         OwnCalls own = own_calls(core, p, nullptr);
-        // The station's log and every service's own: a call to us in any is incoming.
+        // Every service's log and the station's: a call to us in any is
+        // incoming. read_logs reads each file once and drops a repeated word;
+        // merge_duplicates makes one of a transmission two logs both report.
         std::vector<Transmission> txs;
-        std::set<std::string> read;
-        auto take = [&](const std::string& prefix, const std::string& svc) {
-            Paths q = p;
-            q.words = prefix;
-            WordLog L = read_word_log(q);
-            if (!L.available || !read.insert(L.file).second) return;
-            auto t = group_words(L.words);
-            set_services(t, names, svc);
-            txs.insert(txs.end(), t.begin(), t.end());
-        };
-        take(p.words, "");
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) take(service_words(p, *x), x->name);
+        for (auto& r : read_logs(core, p, nullptr, names, nullptr)) txs.insert(txs.end(), r.txs.begin(), r.txs.end());
+        txs = merge_duplicates(txs);
         if (auto inc = find_incoming(txs, own, now_d(), 60)) {
             view = "incoming";
             w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
@@ -564,62 +611,6 @@ void write_hour_counts(JsonWriter& w, const std::vector<Word>& words, double now
                                                                                                          st + re);
 }
 void write_hour_counts(JsonWriter& w, const WordLog& L, double now) { write_hour_counts(w, L.words, now); }
-
-// The same file under two names is one file.
-std::string file_key(const std::string& f) {
-    std::error_code ec;
-    fs::path c = fs::weakly_canonical(f, ec);
-    return ec ? f : c.string();
-}
-
-// One word log as read for a reply: its service ("" for the station's own),
-// its words and their transmissions, put back together on their own.
-struct LogRead {
-    std::string service;
-    WordLog log;
-    std::vector<Transmission> txs;
-};
-
-// The word logs a reply reads (Data link layer): with `only`, that service's
-// own; otherwise the newest log of every service with a table, then the
-// station's `words` log. Each file is read once, and a word already read from
-// one log is dropped from the next, so no word counts twice and no
-// transmission mixes two logs. *why gathers what could not be read.
-std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
-                               std::string* why) {
-    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
-    if (only) {
-        want.emplace_back(service_words(p, *only), only->name);
-    } else {
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
-        want.emplace_back(p.words, "");
-    }
-    std::vector<LogRead> out;
-    std::set<std::string> files;
-    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
-    for (auto& [prefix, svc] : want) {
-        Paths q = p;
-        q.words = prefix;
-        LogRead r;
-        r.service = svc;
-        r.log = read_word_log(q);
-        if (!r.log.available) {
-            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
-            continue;
-        }
-        if (!files.insert(file_key(r.log.file)).second) continue;
-        std::vector<Word> kept;
-        for (auto& x : r.log.words)
-            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
-                kept.push_back(x);
-        r.log.words = std::move(kept);
-        r.txs = group_words(r.log.words);
-        set_services(r.txs, names, svc);
-        out.push_back(std::move(r));
-    }
-    return out;
-}
 
 void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::string>>& srcs) {
     w.begin_array("sources");
@@ -1158,16 +1149,28 @@ std::string station_health(Core& core) {
         }
         w.end_object();
     }
-    // Words in the last hour, from the word log.
+    // Words in the last hour, across every service the station works: each
+    // service's newest word log and the station's, a word in two counted once
+    // (read_logs, as word_feed with no service).
     {
-        WordLog L = read_word_log(p);
-        w.begin_object("words_last_hour").field("available", L.available);
-        if (L.available) {
-            write_hour_counts(w, L, now);
-            w.field("partial", L.cut && !L.words.empty() && now - L.words.front().unix < 3600);
-        } else {
-            w.field("why", L.why);
+        ChannelNames names(core);
+        std::string why;
+        std::vector<LogRead> logs = read_logs(core, p, nullptr, names, &why);
+        std::vector<Word> words;
+        std::vector<std::pair<std::string, std::string>> srcs;
+        bool partial = false;
+        for (auto& r : logs) {
+            words.insert(words.end(), r.log.words.begin(), r.log.words.end());
+            srcs.emplace_back(r.service, r.log.file);
+            partial = partial || (r.log.cut && !r.log.words.empty() && now - r.log.words.front().unix < 3600);
         }
+        w.begin_object("words_last_hour").field("available", !logs.empty());
+        if (!logs.empty()) {
+            write_hour_counts(w, words, now);
+            w.field("partial", partial);
+        }
+        write_sources(w, srcs);
+        if (logs.empty() || !why.empty()) w.field("why", why);
         w.end_object();
     }
     // The scanner's own word on its state, when there is a scanner socket.
@@ -1756,6 +1759,19 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
 // ft897 the station controller's (controller-socket); both are polled already.
 // The receiver words are the receive event log's stream heads (rx-events.md).
 
+// The controller's source in the station's words: net, parked, claimed, else as it is.
+std::string radio_state(const std::string& source) {
+    static const std::map<std::string, std::string> kStates = {
+        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
+    auto st = kStates.find(source);
+    return st != kStates.end() ? st->second : printable(source);
+}
+
+void text_or_null(JsonWriter& w, const char* k, const std::string& v) {
+    if (v.empty()) w.field_null(k);
+    else w.field(k, printable(v));
+}
+
 void write_rsp2(JsonWriter& w, Core& core) {
     w.begin_object().field("receiver", "rsp2");
     LinkMonitor* lm = core.link_monitor();
@@ -1815,10 +1831,7 @@ void write_ft897(JsonWriter& w, Core& core) {
         w.field("available", false).field("why", why).end_object();
         return;
     }
-    static const std::map<std::string, std::string> kStates = {
-        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
-    auto st = kStates.find(r.source);
-    std::string state = st != kStates.end() ? st->second : printable(r.source);
+    std::string state = radio_state(r.source);
     std::string label = printable(r.label);
     w.field("available", true);
     if (!r.radio.empty()) w.field("radio", printable(r.radio));
@@ -1835,10 +1848,78 @@ void write_ft897(JsonWriter& w, Core& core) {
     w.end_object();
 }
 
+// Why a row has no mode, as far as the row lets the core tell
+// (station-controller.md: radioMode is null for a row with no CAT, a CAT radio
+// before its first tune, and one whose CAT stopped after CAT-DESYNC).
+std::string mode_why(const ControllerRadio& r) {
+    if (!r.mode_key) return "the station controller's status does not report a mode";
+    if (r.no_cat) return "no mode is read: the station controller has no CAT on this radio, its driver runs it";
+    if (r.why.find("CAT-DESYNC") != std::string::npos)
+        return "no mode: CAT stopped after CAT-DESYNC, until the station controller restarts and tunes it";
+    if (r.driver_key && r.channel.empty()) return "no mode yet: the station controller has not tuned this radio yet";
+    return "no mode: the station controller has not tuned this radio yet, or its CAT stopped (CAT-DESYNC)";
+}
+
+// One row per row of the controller's status.radios (Network management):
+// what it reports, nothing decided here. No row assumes a single radio.
+void write_radios(JsonWriter& w, Core& core) {
+    GaleKey* gk = core.gale_key();
+    ControllerStatus cs;
+    if (gk) cs = gk->controller_status();
+    w.begin_array("radios");
+    for (auto& r : cs.radios) {
+        w.begin_object().field("radio", printable(r.radio)).field("role", r.transmit ? "transmit" : "receive");
+        w.field("transmit", r.transmit);
+        text_or_null(w, "driver", r.driver);
+        text_or_null(w, "channel", r.channel);
+        text_or_null(w, "service", r.service);
+        text_or_null(w, "state", r.source.empty() ? "" : radio_state(r.source));
+        text_or_null(w, "since", r.since);
+        if (r.has_mode) {
+            w.field("mode", printable(r.mode));
+        } else {
+            w.field_null("mode").field("mode_why", mode_why(r));
+        }
+        if (r.has_claim) {
+            w.begin_object("claim");
+            text_or_null(w, "claim", r.claim);
+            text_or_null(w, "owner", r.claim_owner);
+            text_or_null(w, "service", r.claim_service);
+            text_or_null(w, "kind", r.claim_kind);
+            if (r.has_claim_priority) w.field("priority", rounded(r.claim_priority));
+            else w.field_null("priority");
+            text_or_null(w, "since", r.claim_since);
+            w.field("keyed", r.claim_keyed).end_object();
+        } else {
+            w.field_null("claim");
+        }
+        w.field("keyed", r.keyed).field("why", printable(r.why)).field("age_s", rounded(cs.age_s));
+        w.end_object();
+    }
+    w.end_array();
+    if (cs.answered) {
+        w.field("status_at", rounded(cs.at_unix)).field("status_age_s", rounded(cs.age_s));
+    } else {
+        w.field_null("status_at").field_null("status_age_s");
+    }
+    w.field("status_ok", cs.last_ok);
+    if (!gk) {
+        w.field("radios_why", "no station controller is set up for this station (controller-socket)");
+    } else if (!cs.answered) {
+        w.field("radios_why", cs.why.empty() ? std::string("the station controller hasn't answered yet")
+                                             : "the station controller hasn't reported its radios: " +
+                                                   no_frequency(printable(cs.why)));
+    } else if (!cs.last_ok && !cs.why.empty()) {
+        w.field("radios_why", "the last status read gave nothing: " + no_frequency(printable(cs.why)));
+    }
+}
+
 std::string receivers_status(Core& core) {
     Paths p = paths();
     JsonWriter w;
-    w.begin_object().field("ok", true).begin_array("receivers");
+    w.begin_object().field("ok", true);
+    write_radios(w, core);
+    w.begin_array("receivers");
     write_rsp2(w, core);
     write_ft897(w, core);
     w.end_array();
@@ -2034,6 +2115,37 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
     for (auto& [k, v] : open) ks.push_back(k);
     for (auto k : ks) close(k);
     std::stable_sort(out.begin(), out.end(), [](const Transmission& a, const Transmission& b) { return a.start < b.start; });
+    return out;
+}
+
+std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs) {
+    std::vector<Transmission> out;
+    for (auto& t : txs) {
+        Transmission* same = nullptr;
+        if (!t.caller.empty())
+            for (auto& k : out)
+                if (k.caller == t.caller && std::llround(k.khz * 1000) == std::llround(t.khz * 1000) &&
+                    t.start <= k.end + kGapS && k.start <= t.end + kGapS) {
+                    same = &k;
+                    break;
+                }
+        if (!same) {
+            out.push_back(t);
+            continue;
+        }
+        Transmission& k = *same;
+        k.start = std::min(k.start, t.start);
+        k.end = std::max(k.end, t.end);
+        for (auto& c : t.called)
+            if (std::find(k.called.begin(), k.called.end(), c) == k.called.end()) k.called.push_back(c);
+        if (k.kind == "call-partial" && t.kind == "call") k.kind = t.kind;
+        if (k.service.empty()) k.service = t.service;
+        if (t.words > k.words) {  // the fuller report's counts
+            k.words = t.words;
+            k.sinad_sum = t.sinad_sum;
+            k.gaps = t.gaps;
+        }
+    }
     return out;
 }
 
