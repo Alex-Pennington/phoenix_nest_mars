@@ -127,6 +127,10 @@ public:
     bool claim_key(const std::string& id, const std::string& burst);
     // gale-key never got the request: the burst may be asked again.
     void unclaim_key(const std::string& id, const std::string& burst);
+    // The in-box QSL mark a qsl call set at `at` (inbox_flags.qsl_at, the
+    // in-box calls' table) is cleared; a mark set at another time stays.
+    // False when there was none to clear.
+    bool clear_qsl(const std::string& msg_id, int64_t at);
     // The message of ours a burst file holds, if any.
     std::optional<std::string> id_by_burst(const std::string& burst);
     // Sent messages whose ack is overdue.

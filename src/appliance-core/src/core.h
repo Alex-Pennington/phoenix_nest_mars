@@ -342,6 +342,18 @@ public:
     bool claim_key(const KeyItem& it, std::string* error);
     // gale-key never got the key: the burst may be asked again.
     void unclaim_key(const KeyItem& it);
+    // What a y dialog answered n undoes (docs/api.md, qsl and "hold, release,
+    // cancel, requeue"). A y dialog dropped without its y (key_cancel, past
+    // its life, its connection closed) for a message of ours still written
+    // and not handed down, or still queued: a qsl receipt is cancelled and
+    // the in-box QSL mark its qsl set is cleared; a message a release or a
+    // requeue took from held is held again. Network management.
+    //
+    // qsl with send=Y: out_id is its receipt; qsl_at the qsl_at the call set
+    // on the received message qsl_of (0 when it was marked already).
+    void undo_on_n(const std::string& out_id, const std::string& qsl_of, int64_t qsl_at);
+    // Runs the undo of every y dialog dropped so far (the loop runs it too).
+    void y_unanswered();
     // The BBS marks each automatic send with its standing mode (machine,
     // routing, auto_qsl): once written, its burst is keyed under that
     // standing grant, only while the mode is on.
@@ -477,6 +489,18 @@ private:
         std::chrono::steady_clock::time_point retry{};  // gale-key wasn't reached: not before
     };
     std::map<std::string, AnswerBurst> answer_bursts_;  // by burst file name
+    // What a y answered n undoes, by message of ours (caller holds mu_).
+    struct YUndo {
+        bool held = false;   // a release or a requeue took it from held
+        std::string qsl_of;  // a qsl receipt: the received message it is for
+        int64_t qsl_at = 0;  // the qsl_at that qsl set on it (0: none)
+    };
+    std::map<std::string, YUndo> y_undo_;
+    // y dialogs GaleKey dropped without their y: message id, why. Its own
+    // lock, never mu_: GaleKey tells of them on threads that may hold mu_.
+    std::mutex y_mu_;
+    std::vector<std::pair<std::string, std::string>> y_gone_;
+    void undo_unanswered();  // caller holds mu_
     void key_answers(bool machine_on);  // caller holds mu_
     void raw_rx(const std::string& bytes);
     void note_file(const std::string& id, const std::string& body);

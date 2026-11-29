@@ -861,10 +861,14 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     if (!r) return err_reply(why);
     const bool send = truthy(req["send"]);
     ensure_row(db, r->m.id);
+    // The qsl_at this call sets (0 when it was marked already): a receipt's y answered n clears it.
+    int64_t marked_at = 0;
     {
+        const int64_t at = now_s();
         Stmt s(db.get(), "UPDATE inbox_flags SET qsl_at = ? WHERE msg_id = ? AND qsl_at = 0");
-        s.bind(1, now_s()).bind(2, r->m.id);
+        s.bind(1, at).bind(2, r->m.id);
         s.step();
+        if (sqlite3_changes(db.get()) == 1) marked_at = at;
     }
     std::string out_id, not_sent;
     if (send) {
@@ -899,6 +903,8 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
             out_id = core.submit(to, 'R', line, &err,
                                  SendOpts::in(r->m.world.empty() ? req["service"] : r->m.world, "", "ACP201_CHAT"));
             if (out_id.empty()) return err_reply("receipt refused: " + err);
+            // Its y answered n (or unanswered) cancels the receipt and clears this mark.
+            core.undo_on_n(out_id, r->m.id, marked_at);
         }
     }
     core.note_on(r->m.id, out_id.empty() ? "QSL by the operator"

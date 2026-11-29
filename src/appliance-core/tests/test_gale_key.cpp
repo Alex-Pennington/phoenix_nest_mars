@@ -1365,6 +1365,178 @@ int main() {
         }
     }
 
+    // ---- the operator's n undoes what came before the y (phoenix_nest_mars#4):
+    // a qsl receipt is cancelled and its QSL mark cleared; a message a release
+    // or a requeue took from held is held again. Expiry and a closed
+    // connection undo the same way; the y changes nothing from before.
+    {
+        FakeController f;
+        f.sock = sock;
+        Station s(base / "Y", "YYY", sock);
+        f.outbox = s.gc.outbox_dir;
+        f.start();
+        s.set_channel(f, "P1");
+        const fs::path db = s.dir / "YYY.db";
+        // A plain ACP 127 message received from a made-up station.
+        auto received = [&](const std::string& id, const std::string& serial) {
+            sqlite3* h = nullptr;
+            sqlite3_open(db.c_str(), &h);
+            sqlite3_busy_timeout(h, 5000);
+            const std::string body = "VZCZC\r\nRR YYY DE FARSTN #" + serial + " 3331200\r\nR 291200Z NOV 2099\r\n"
+                                     "FM FARSTN\r\nTO YYY\r\nBT\r\nUNCLAS\r\nA LINE FOR A RECEIPT\r\nBT\r\nNNNN\r\n";
+            sqlite3_stmt* st = nullptr;
+            sqlite3_prepare_v2(h,
+                               "INSERT INTO messages (id, direction, src, dst, prec, body, state, created_at, updated_at,"
+                               " world) VALUES (?, 'in', 'FARSTN', 'YYY', 'R', ?, 'received', 1, 1, 'mars')",
+                               -1, &st, nullptr);
+            sqlite3_bind_text(st, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(st, 2, body.data(), static_cast<int>(body.size()), SQLITE_TRANSIENT);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+            sqlite3_close(h);
+        };
+        auto qsl_at = [&](const std::string& id) {
+            sqlite3* h = nullptr;
+            sqlite3_open(db.c_str(), &h);
+            sqlite3_busy_timeout(h, 5000);
+            sqlite3_stmt* st = nullptr;
+            long long at = -1;
+            if (sqlite3_prepare_v2(h, "SELECT qsl_at FROM inbox_flags WHERE msg_id = ?", -1, &st, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(st, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(st) == SQLITE_ROW) at = sqlite3_column_int64(st, 0);
+            }
+            sqlite3_finalize(st);
+            sqlite3_close(h);
+            return at;
+        };
+        auto inbox_state = [&](const std::string& id) {
+            JsonValue g = parsed(call(*s.core, {{"cmd", "get"}, {"id", id}}));
+            const JsonValue* in = g.get("inbox");
+            return in && in->is_array() && !in->arr.empty() ? str(in->arr[0], "state") : std::string();
+        };
+        // qsl with send=Y: the receipt's id, once its burst is written.
+        auto receipt = [&](const std::string& id) {
+            JsonValue q = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", id}, {"send", "Y"}}));
+            const std::string out = str(q, "out_id");
+            CHECK(flag(q, "ok") && flag(q, "sent") && !out.empty());
+            if (out.empty()) std::cerr << "  qsl: " << str(q, "error") << str(q, "not_sent") << "\n";
+            CHECK(wait_for([&] { return s.state(out) == "written"; }, 10000));
+            return out;
+        };
+        auto prepare = [&](const std::string& id) {
+            const std::string pid = str(parsed(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", id}})), "prepare_id");
+            CHECK(!pid.empty());
+            return pid;
+        };
+        auto answer_n = [&](const std::string& pid) {
+            std::string rep = call(*s.core, {{"cmd", "key_cancel"}, {"prepare_id", pid}});
+            CHECK(ok(rep) && flag(parsed(rep), "dropped"));
+        };
+        auto answer_y = [&](const std::string& pid) {
+            s.now = s.now + 2;
+            CHECK(ok(call(*s.core, {{"cmd", "key_confirm"}, {"prepare_id", pid}, {"confirm", "Y"}})));
+        };
+        // A held message of ours, released or requeued, written for its y.
+        auto from_held = [&](const std::string& body, bool requeue) {
+            std::string err;
+            SendOpts hold = SendOpts::in("mars");
+            hold.held = true;
+            const std::string id = s.core->submit("FARSTN", 'R', body, &err, hold);
+            CHECK(!id.empty() && s.state(id) == "held");
+            CHECK(requeue ? s.core->requeue(id, &err) : s.core->release(id, &err));
+            CHECK(wait_for([&] { return s.state(id) == "written"; }, 10000));
+            return id;
+        };
+
+        // n on a qsl receipt: the receipt is cancelled, the mark cleared, nothing keyed.
+        received("PLAIN-YQ1", "0001");
+        const std::string r1 = receipt("PLAIN-YQ1");
+        CHECK(qsl_at("PLAIN-YQ1") > 0 && inbox_state("PLAIN-YQ1") == "QSL");
+        answer_n(prepare(r1));
+        CHECK(s.state(r1) == "cancelled");
+        CHECK(qsl_at("PLAIN-YQ1") == 0 && inbox_state("PLAIN-YQ1") != "QSL");
+        CHECK(has(s.events_text(), "QSL receipt cancelled: the operator answered n"));
+        CHECK(has(s.events_text(), "QSL mark cleared: the operator answered n to the receipt " + r1));
+        // A qsl again: marked again, and a new receipt.
+        const std::string r1b = receipt("PLAIN-YQ1");
+        CHECK(r1b != r1 && qsl_at("PLAIN-YQ1") > 0);
+        CHECK(ok(call(*s.core, {{"cmd", "cancel"}, {"id", r1b}})));
+
+        // A message marked QSL before: n cancels the receipt, the earlier mark stays.
+        received("PLAIN-YQ2", "0002");
+        CHECK(ok(call(*s.core, {{"cmd", "qsl"}, {"id", "PLAIN-YQ2"}})));
+        const long long marked = qsl_at("PLAIN-YQ2");
+        CHECK(marked > 0);
+        const std::string r2 = receipt("PLAIN-YQ2");
+        answer_n(prepare(r2));
+        CHECK(s.state(r2) == "cancelled" && qsl_at("PLAIN-YQ2") == marked);
+
+        // A y left unanswered past its life: the same as n, without any call.
+        received("PLAIN-YQ3", "0003");
+        const std::string r3 = receipt("PLAIN-YQ3");
+        prepare(r3);
+        s.now = s.now + 121;
+        CHECK(wait_for([&] { return s.state(r3) == "cancelled"; }, 5000));
+        CHECK(qsl_at("PLAIN-YQ3") == 0);
+        CHECK(has(s.events_text(), "QSL receipt cancelled: the y expired unanswered"));
+
+        // y on a qsl receipt: keyed and sent, the mark stays, as before.
+        received("PLAIN-YQ4", "0004");
+        const std::string r4 = receipt("PLAIN-YQ4");
+        const int keys0 = f.count("key");
+        answer_y(prepare(r4));
+        CHECK(f.count("key") == keys0 + 1);
+        CHECK(wait_for([&] { return s.state(r4) == "sent"; }, 5000));
+        CHECK(qsl_at("PLAIN-YQ4") > 0 && inbox_state("PLAIN-YQ4") == "QSL");
+
+        // n on a release from held: held again, and it may be released again.
+        const std::string h1 = from_held("RELEASED THEN N", false);
+        answer_n(prepare(h1));
+        CHECK(s.state(h1) == "held");
+        CHECK(has(s.events_text(), "held again: the operator answered n"));
+        CHECK(ok(call(*s.core, {{"cmd", "release"}, {"id", h1}})));
+        CHECK(wait_for([&] { return s.state(h1) == "written"; }, 10000));
+        // y on a release from held: keyed and sent, as before.
+        const int keys1 = f.count("key");
+        answer_y(prepare(h1));
+        CHECK(f.count("key") == keys1 + 1);
+        CHECK(wait_for([&] { return s.state(h1) == "sent"; }, 5000));
+
+        // n on a requeue from held: held again. y on one: sent.
+        const std::string h2 = from_held("REQUEUED THEN N", true);
+        answer_n(prepare(h2));
+        CHECK(s.state(h2) == "held");
+        const std::string h3 = from_held("REQUEUED THEN Y", true);
+        const int keys2 = f.count("key");
+        answer_y(prepare(h3));
+        CHECK(f.count("key") == keys2 + 1);
+        CHECK(wait_for([&] { return s.state(h3) == "sent"; }, 5000));
+
+        // A newer prepare of the same burst is no n: still written; n on it holds it.
+        const std::string h4 = from_held("PREPARED TWICE", false);
+        prepare(h4);
+        const std::string p4 = prepare(h4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(s.state(h4) == "written");
+        answer_n(p4);
+        CHECK(s.state(h4) == "held");
+
+        // The dialog's connection closes (a page reloaded with it open): held again.
+        const std::string h5 = from_held("CONNECTION CLOSED", true);
+        std::thread([&] {
+            KeyConnection kc;
+            prepare(h5);
+        }).join();
+        CHECK(wait_for([&] { return s.state(h5) == "held"; }, 5000));
+
+        // A message never held, answered n: it stays written, as before.
+        const std::string w1 = s.written("FARSTN", "WRITTEN NOT HELD");
+        answer_n(prepare(w1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(s.state(w1) == "written");
+        CHECK(no_secret(s.events_text(), f));
+    }
+
     // ---- a station with no controller at all: the calls say so, status says why
     {
         GreybeardConfig gc;
