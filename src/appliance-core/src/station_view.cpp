@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -2099,7 +2100,18 @@ std::map<std::string, KnownCall> service_calls(const Services* services) {
     static std::mutex mu;
     static std::string key;
     static std::map<std::string, KnownCall> cached;
+    static const Services* cached_for = nullptr;
+    static std::chrono::steady_clock::time_point checked;
     if (!services) return {};
+    // Asked on every frame heard and every automatic send: the files are looked
+    // at again at most once a second.
+    {
+        std::lock_guard<std::mutex> g(mu);
+        const auto now = std::chrono::steady_clock::now();
+        if (cached_for == services && now - checked < std::chrono::seconds(1)) return cached;
+        checked = now;
+        cached_for = services;
+    }
     Paths p = paths();
     auto stamp = [](const std::string& f) {
         std::error_code ec;
