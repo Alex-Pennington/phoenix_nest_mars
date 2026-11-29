@@ -23,7 +23,9 @@ The stream (README, "Live receive over RTP"):
   "time=none".
 - An RTP timestamp is the sampling instant (RFC 3550 5.1). Frames are counted
   between overruns; after a capture overrun the timestamp jumps by the frames
-  lost, measured from the ALSA capture timestamps, and the marker bit is set.
+  lost, measured from the capture times, and the marker bit is set. A capture
+  time is ALSA's stamp when the plugin gives a real one, else the read time
+  less the frames still buffered; the smallest offset over 10 s is kept.
 
 The receiver places audio by timestamp, not by arrival. A missing packet, or
 the sender gone, is played as silence of the same length, so the loopback
@@ -289,9 +291,21 @@ class Alsa:
         av, ts = ctypes.c_ulong(), self.Timespec()
         if self.lib.snd_pcm_htimestamp(self.h, ctypes.byref(av), ctypes.byref(ts)) < 0:
             return None
-        if ts.tv_sec == 0 and ts.tv_nsec == 0:
+        t = ts.tv_sec + ts.tv_nsec / 1e9
+        # dsnoop on the Pi (alsa-lib 1.2.14) returns a stale stamp near 0, not wall time:
+        # a stamp more than 1 s from now is not a capture time.
+        if abs(time.time() - t) > 1.0:
             return None
-        return av.value, ts.tv_sec + ts.tv_nsec / 1e9
+        return av.value, t
+
+    def capture_point(self):
+        """(frames still to read, the time they had been captured by): the ALSA stamp when the
+        plugin gives a real one, else now and the frames available now."""
+        h = self.htimestamp()
+        if h is not None:
+            return h
+        av = self.avail()
+        return max(0, av), time.time()
 
     def close(self):
         self.lib.snd_pcm_close(self.h)
@@ -317,7 +331,7 @@ class FileCapture:
             time.sleep(wait)
         return frames, data
 
-    def htimestamp(self):
+    def capture_point(self):
         return 0, self.t0 + self.n / RATE
 
     def recover(self, rc):
@@ -422,9 +436,8 @@ def cmd_send():
             n, data = cap.read(FRAMES)
             if n <= 0:
                 continue
-            hts = cap.htimestamp()
+            av, t = cap.capture_point()
             now = time.time()
-            av, t = hts if hts else (0, now)
             e_new = t - (frames + n + av) / RATE
             if before is not None and e_new > before:
                 gap += int(round((e_new - before) * RATE))
@@ -435,9 +448,8 @@ def cmd_send():
         if n != FRAMES:
             continue
         frames += n
-        hts = cap.htimestamp()
+        av, t = cap.capture_point()
         now = time.time()
-        av, t = hts if hts else (0, now)
         epoch.add(now, t - (frames + av) / RATE)
 
         ts = ts0 + frames - n + gap
