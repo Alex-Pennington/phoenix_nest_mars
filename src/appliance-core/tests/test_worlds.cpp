@@ -114,6 +114,21 @@ static void set_world(const fs::path& db, const std::string& id, const std::stri
                        nullptr, nullptr) == SQLITE_OK);
     sqlite3_close(h);
 }
+// inbox_flags.qsl_at of a received message: -1 when it has no row.
+static long long qsl_at(const fs::path& db, const std::string& id) {
+    sqlite3* h = nullptr;
+    sqlite3_open(db.c_str(), &h);
+    sqlite3_busy_timeout(h, 5000);
+    sqlite3_stmt* st = nullptr;
+    long long at = -1;
+    if (sqlite3_prepare_v2(h, "SELECT qsl_at FROM inbox_flags WHERE msg_id = ?", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) at = sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    return at;
+}
 static std::string chat(const std::string& to, const std::string& from, const std::string& text) {
     return to + " DE " + from + " // " + text + " // 1200Z K";
 }
@@ -665,8 +680,18 @@ int main() {
     }, 15000));
     set_world(dir / "a.db", plain_id, "amateur");
     {
+        // Not marked before: a refused receipt leaves it not marked.
+        CHECK(qsl_at(dir / "a.db", plain_id) <= 0);
         JsonValue v = call(a, {{"cmd", "qsl"}, {"id", plain_id}, {"send", "Y"}});
         CHECK(!ok(v) && has(str(v, "error"), "receipt refused") && crossing(str(v, "error"), "amateur", "mars"));
+        CHECK(qsl_at(dir / "a.db", plain_id) == 0);
+        // Marked before: a refused receipt leaves that mark as it was.
+        CHECK(ok(call(a, {{"cmd", "qsl"}, {"id", plain_id}})));
+        const long long marked = qsl_at(dir / "a.db", plain_id);
+        CHECK(marked > 0);
+        v = call(a, {{"cmd", "qsl"}, {"id", plain_id}, {"send", "Y"}});
+        CHECK(!ok(v) && has(str(v, "error"), "receipt refused"));
+        CHECK(qsl_at(dir / "a.db", plain_id) == marked);
     }
     set_world(dir / "a.db", plain_id, "mars");
     {
