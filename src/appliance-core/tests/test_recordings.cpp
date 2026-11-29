@@ -226,15 +226,17 @@ int main() {
         }
     }
 
-    // Two radio recordings folders: which radio made which is not in the
-    // controller's status, so those rows name none and the reply says why.
+    // Two radio recordings folders, no radio table naming either: the
+    // station's one radio the controller drives by CAT made both
+    // (test_recordings_map has the radio table's recordings_dir).
     pna::sv::Paths p2 = p;
     p2.radio_recordings = {(s.dir / "radio-b").string()};
     radio_recording(s.dir / "radio-b", "20991231T030000Z_net-Y", true, true, "hf2:net02:0");
     pna::sv::set_paths(p2);
     v = parsed(api(*core, R"({"cmd":"captures_list","limit":50})"));
-    CHECK(nm(v, "total") == 6 && contains(str(v, "source_why"), "more than one radio recordings folder"));
-    CHECK(is_null(row_named(v, "20991231T030000Z_net-Y"), "source") && is_null(row_named(v, "20991231T010000Z_net-X"), "source"));
+    CHECK(nm(v, "total") == 6 && !has(v, "source_why"));
+    CHECK(str(row_named(v, "20991231T030000Z_net-Y"), "source") == "tx-one" &&
+          str(row_named(v, "20991231T010000Z_net-X"), "source") == "tx-one");
     CHECK(str(row_named(v, "20991231T000100Z_a"), "source") == "listener");
 
     // ---- Station two: one radio, no scanner, its recordings elsewhere ---------

@@ -99,11 +99,20 @@ Paths paths();  // resolved
 
 // One row of the station controller's radio table, the columns the core
 // reads: whether it transmits and receives, which program drives it and
-// which keys it ("" for none).
+// which keys it ("" for none), and the folder its recordings land in.
 struct TableRadio {
     std::string radio, driver, ptt;
     bool transmit = false, receive = false;
+    // recordings_dir (station-controller.md, "Each radio's recordings
+    // folder"): the row's own when it sets one (recordings_dir_set); a row
+    // that leaves it out reads as kLegacyRecordingsDir. A value that is not a
+    // folder name as the table allows names no folder ("").
+    std::string recordings_dir;
+    bool recordings_dir_set = false;
 };
+// The folder a row with no recordings_dir reads as, as the controller's
+// document states it: the one every station used before the column existed.
+extern const char* const kLegacyRecordingsDir;
 struct RadioTable {
     bool read = false;  // the file was read and is a radio table
     std::string why;    // why not, when not
