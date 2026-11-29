@@ -194,6 +194,10 @@ void usage() {
         "  --modem-rx DIR        the receive event log's day files (default GALE-DIR/modem-rx)\n"
         "  --modem-rx-fallback DIR  its writer's fallback while the store fails (default: not read)\n"
         "  --radio-file FILE     radio.json           (captures: --captures, else GALE-DIR/captures)\n"
+        "  --radio-recordings DIR  a radio's recordings folder, as its receive recorder publishes\n"
+        "                        it (recordings below it, listings in captures/); any number,\n"
+        "                        repeated or with commas. Also read: each such folder under\n"
+        "                        --terminal-dir\n"
         "  --store-root DIR      the data store's mount point: replies say whether it is\n"
         "                        mounted (default: not checked)\n";
     // One line for each service table found, so an installer can see each flag.
@@ -560,6 +564,13 @@ int main(int argc, char** argv) {
             else if (a == "--modem-rx-fallback") g_view.modem_rx_fallback = next();
             else if (a == "--scan-plan") g_view.scan_plan = next();
             else if (a == "--radio-file") g_view.radio = next();
+            else if (a == "--radio-recordings") {
+                // Any number: repeated, or one value with commas.
+                std::string v = next(), one;
+                std::istringstream in(v);
+                while (std::getline(in, one, ','))
+                    if (!one.empty()) g_view.radio_recordings.push_back(one);
+            }
             else if (a == "--store-root") g_view.store_root = next();
             else if (a == "--link-poll-ms") link_poll_ms = std::stoi(next());
             else if (a == "--link-gate") link_gate = true;
@@ -942,6 +953,11 @@ int main(int argc, char** argv) {
                 g.captures_fallback_dir = captures_fallback;
                 g.work_dir = db_dir + "/" + station + "-work";
                 g.outbox_dir = outbox.empty() ? db_dir + "/" + station + "-outbox" : outbox;
+                {
+                    sv::Paths q = sv::paths();  // station_health's send queue
+                    q.outbox = g.outbox_dir;
+                    sv::set_paths(q);
+                }
                 g.state_file = db_dir + "/" + station + "-captures-seen.txt";
                 modem = std::make_unique<GreybeardModem>(g);
                 if (g_gale_key_socket.empty() || g_gale_key_socket == "none") {
@@ -973,6 +989,11 @@ int main(int argc, char** argv) {
                 g.captures_fallback_dir = captures_fallback;
                 g.work_dir = db_dir + "/" + station + "-work";
                 g.outbox_dir = outbox.empty() ? db_dir + "/" + station + "-outbox" : outbox;
+                {
+                    sv::Paths q = sv::paths();  // station_health's send queue
+                    q.outbox = g.outbox_dir;
+                    sv::set_paths(q);
+                }
                 g.state_file = db_dir + "/" + station + "-captures-seen.txt";
                 modem = std::make_unique<GreybeardModem>(g);
                 // The station controller keys the outbox's bursts when handed them (gale_key.h).

@@ -747,11 +747,12 @@ int main() {
             CHECK(str(c.arr[2], "name") == "20991231T000002Z_net" && !bl(c.arr[2], "fallback"));
             CHECK(str(c.arr[2], "trigger") == "net");  // the store's copy, with its sidecar
         }
-        // The store folder gone: the fallback alone is listed.
+        // The station's --captures gone: the service's own folder (its
+        // table's data.captures, the same folder here) is still read.
         pf.captures = (gale / "no-such-captures").string();
         sv::set_paths(pf);
         v = parsed(api(*core, R"({"cmd":"captures_list"})"));
-        CHECK(okv(v) && bl(v, "available") && nm(v, "total") == 2 && !bl(v, "store_folder"));
+        CHECK(okv(v) && bl(v, "available") && nm(v, "total") == 4 && !bl(v, "store_folder"));
         sv::set_paths(p);
     }
 
