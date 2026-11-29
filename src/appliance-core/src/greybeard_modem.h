@@ -21,21 +21,21 @@
 // payload files are read from its own folder, else from the other one (a move
 // may be half done).
 //
-// Every captures folder the station has (Data link): besides those two, the
-// folders captures_list reads, given by listing_dirs (in the core, the shared
-// sv::listing_folders): each service's capture folder and its fallback, and
-// each radio recordings folder's captures/. Two radios may write listings
-// with the same name (a name holds only a time and a channel), so a listing
-// in those folders is known by its folder pair and its name; one in --captures
-// or --captures-fallback is known by its name alone, as before, so the state
-// file's old entries still hold. A burst that two radios both decode is
-// stored once by the core (the same bytes make the same row id).
+// The scanner's other capture folders (Data link): besides those two, the
+// scanner folders of those captures_list reads, given by listing_dirs (in the
+// core, the shared sv::decode_folders): each service's capture folder and its
+// fallback. A radio recordings folder's captures/ is never read here: the
+// recorder is not in the receive path, and live receive comes over SIS. A
+// listing in those other folders is known by its folder pair and its name, so
+// two folders' same-named listings are both read; one in --captures or
+// --captures-fallback is known by its name alone, as before, so the state
+// file's old entries still hold.
 //
 // Old traffic is not fed in: on the first start (no state file) every listing
 // already in any folder counts as handled. On a later start, a folder the
-// state file does not know yet (one added since, or a radio's folder read for
-// the first time) is taken the same way when it is first seen: its listings
-// written before this start count as handled; later ones are read.
+// state file does not know yet (one added since) is taken the same way when
+// it is first seen: its listings written before this start count as handled;
+// later ones are read.
 //
 // The listing is read as greybeard-ale's tools/modem_verdict.py writes it
 // ("verdicts", each decoded data burst with payload_file, payload_bytes and

@@ -1162,29 +1162,36 @@ bytes hidden):
 - `status` counts them as `unverified`. They aren't in `pending` (not a
   message to act on) or its errors.
 
-### Where decodes are read: every radio's captures folder
+### Where decodes are read: the scanner's capture folders
 
-The core reads the listings in every captures folder the station has, the
-same folders `captures_list` reads (Data link): `--captures` and
-`--captures-fallback`, each service's `data.captures` and the `captures/` in
-its `data.fallback`, and the `captures/` of each radio recordings folder
-(`radio-recordings`, and each such folder under `terminal-dir`). No flag
-beyond those is needed.
+The core reads decodes from the scanner's own capture folders, taken from the
+same folder list `captures_list` reads (Data link): `--captures` and
+`--captures-fallback`, then each service's `data.captures` and the
+`captures/` in its `data.fallback`. No flag beyond those is needed.
+
+The listings in a radio recordings folder's `captures/` are not read for
+decodes, wherever the folder comes from: `radio-recordings`, a folder under
+`terminal-dir`, or the radio table's `recordings_dir`. The recorder is not in
+the receive path: live receive comes over SIS (Keying, "Received traffic
+comes up as S_UNIDATA_INDICATION"). `captures_list` still lists those
+recordings, for nets and for debugging.
 
 - A listing in `--captures` or its fallback is known by its file name, so one
-  moved from the fallback into the store is read once. A listing anywhere else
-  is known by its folder and its name, so two radios' listings with the same
-  name are both read. Names already in `DB-DIR/NAME-captures-seen.txt` from
-  an older core still count as handled.
-- A burst two radios both decode makes one row: the same bytes make the same
-  `DEC-` id, and the same plain traffic the same `PLAIN-` id.
+  moved from the fallback into the store is read once. A listing in a
+  service's folder is known by its folder pair and its name: a service's
+  fallback and its `data.captures` are one pair, so a listing moved between
+  them is read once, and two services' listings with the same name are both
+  read. Names already in `DB-DIR/NAME-captures-seen.txt` from an older core
+  still count as handled.
+- A burst read twice (in two folders, or over SIS and in a folder) makes one
+  row: the same bytes make the same `DEC-` id, and the same plain traffic the
+  same `PLAIN-` id.
 - Old traffic is not fed in. On a first start (no `NAME-captures-seen.txt`)
   every listing already in any folder counts as handled. On a later start, a
   folder the core has not read before is taken in when it is first there: its
   listings written before that start count as handled, and later ones are
   read.
-- A listing with no sidecar beside it (a radio's, in `captures/`) gives its
-  own `service` and `label`.
+- A listing with no sidecar beside it gives its own `service` and `label`.
 
 ## The radio side: scanner, calls heard, health, recordings (gale-web)
 

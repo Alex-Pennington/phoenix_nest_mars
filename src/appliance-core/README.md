@@ -44,9 +44,9 @@ Needs a C++17 compiler, CMake, SQLite3, OpenSSL 3 (libcrypto) and python3
   already in the directory counts as handled. `--captures-fallback DIR` adds the
   local folder the engine writes to while the data store fails: both are
   watched, and a listing is taken once by its name, whichever folder holds it.
-  Every other captures folder the station has is read too, the same folders
-  `captures_list` reads, each radio recordings folder's `captures/` among them
-  (docs/api.md, "Where decodes are read").
+  Each service's capture folders (`data.captures`, and `captures/` in its
+  `data.fallback`) are read too; a radio recordings folder's `captures/` is not,
+  since live receive comes over SIS (docs/api.md, "Where decodes are read").
 - **Operator.** gale-term's Messages panel (`--core-port`) or `appliance-cli`.
 
 `CAPTURE.modems.json` is read as greybeard-ale's `tools/modem_verdict.py` writes

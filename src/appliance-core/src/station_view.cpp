@@ -1419,7 +1419,9 @@ bool is_radio_folder(const fs::path& d) {
     return false;
 }
 
-std::vector<RecFolder> rec_folders(const Services* all, const Paths& p) {
+// radios: false leaves out the radios' recordings folders (and so reads no
+// folder under terminal_dir): the scanner's capture folders only.
+std::vector<RecFolder> rec_folders(const Services* all, const Paths& p, bool radios = true) {
     std::vector<RecFolder> out;
     std::set<std::string> seen;
     auto service_of = [&](const std::string& d, bool fb) -> std::string {
@@ -1444,6 +1446,7 @@ std::vector<RecFolder> rec_folders(const Services* all, const Paths& p) {
             add(store, x->name, false, false, "");
             add(service_captures_fallback(p, *x), x->name, true, false, store);
         }
+    if (!radios) return out;
     for (auto& d : p.radio_recordings) add(d, "", false, true, "");
     std::error_code ec;
     if (!p.terminal_dir.empty() && fs::is_directory(p.terminal_dir, ec)) {
@@ -3300,6 +3303,13 @@ std::vector<ListingFolder> listing_folders(const Services* services, const Paths
     std::vector<ListingFolder> out;
     for (auto& f : rec_folders(services, p))
         out.push_back({f.radio ? (fs::path(f.dir) / "captures").string() : f.dir, f.radio ? f.dir : f.pair, f.radio});
+    return out;
+}
+
+std::vector<ListingFolder> decode_folders(const Services* services, const Paths& p) {
+    std::vector<ListingFolder> out;
+    for (auto& f : rec_folders(services, p, false))
+        if (!f.radio) out.push_back({f.dir, f.pair, false});
     return out;
 }
 

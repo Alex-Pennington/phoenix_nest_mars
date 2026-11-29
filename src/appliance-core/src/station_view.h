@@ -221,12 +221,19 @@ std::string service_captures_fallback(const Paths& p, const Service& s);
 // folder found under terminal-dir) holds them in its captures/. `pair` is the
 // store folder of a store-and-fallback pair, so a listing moved from one to
 // the other is known as one; any other folder's pair is its own folder (a
-// radio's: its recordings folder). The greybeard modem reads them all.
+// radio's: its recordings folder).
 struct ListingFolder {
     std::string dir, pair;
     bool radio = false;
 };
 std::vector<ListingFolder> listing_folders(const Services* services, const Paths& p);
+// The folders the greybeard modem reads decodes from: the scanner's capture
+// folders of listing_folders only (--captures, --captures-fallback, each
+// service's data.captures and the captures/ in its data.fallback), from the
+// same list. A radio recordings folder's captures/ is never read for
+// decodes: the recorder is not in the receive path, and live receive comes
+// over SIS (docs/api.md, "Where decodes are read").
+std::vector<ListingFolder> decode_folders(const Services* services, const Paths& p);
 
 // The calls known to be of a service, each with its service and why: the
 // service's own identity, and every call heard in its word log (as caller or
