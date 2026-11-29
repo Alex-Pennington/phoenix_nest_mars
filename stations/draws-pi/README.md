@@ -262,9 +262,17 @@ and the mode back.
   too). The message never carries the frequency. See "The authorised channel
   list".
 
-- It never sets the mode. The DIG sideband is the operator's panel setting
-  [1] (checklist step 9: mode DIG, DIG MODE = USER-U). Hamlib reads DIG with
-  USER-U as `PKTUSB` [6, `rigs/yaesu/ft857.c:724-737`].
+- With `HZ` alone it never sets the mode. `draws-setfreq HZ DIG` also sets the
+  mode to DIG by CAT, which is how the station controller tunes the unit. Mode
+  is part of each channel's setup, set by CAT (roadmap D12; Alex, 2026-11-29:
+  *"you can set that thru cat"*). It sends `F HZ`, `M PKTUSB 0`, `F HZ` again,
+  then `f` and `m`. That is the FT-857D's tune order, the one in greybeard-ale
+  `plans/radios/ft857d.json`: a frequency on another band loads that band's
+  stored mode. `M PKTUSB` is Hamlib's DIG, the radio's one mode-set frame
+  (below). No menu or EEPROM is written. The DIG sideband stays the operator's
+  panel setting [1] (checklist step 9: DIG MODE = USER-U). Hamlib reads DIG
+  with USER-U as `PKTUSB` [6, `rigs/yaesu/ft857.c:724-737`]. The rigctld
+  client takes no other argument to `M` than `PKTUSB 0`.
 - It refuses, and says why, if the frequency read back is not the one asked
   for (exit 4) or the mode read back is not `PKTUSB` (exit 5). It does not put
   anything back.
@@ -300,6 +308,7 @@ Pi reports). It is not measured on the radio. Where 4.5.5 differs, it says so.
 | Command | Frames on the CAT line |
 |---|---|
 | `F` (set frequency) | Read TX status `00 00 00 00 F7` (`ft857.c:840-859`), repeated up to 10 times 100 ms apart while it reads PTT on (`:988-996`); then `P1 P2 P3 P4 01`, the frequency in BCD (`:999`, `:1004`), and a 1-byte ack (`ft817.c:1520-1551`). In 4.6.2 the ack is read but its value is not checked (`:1540-1547` is `#if 0`); 4.5.5 refused a non-zero ack. The read-back is what catches a frequency that did not take |
+| `M PKTUSB 0` (set mode DIG, with `HZ DIG` only) | `0A 00 00 00 07`: set mode, mode byte DIG (`ft857.c:190`, `ft857_set_mode` `:1035-1038`, sent by `ft857_send_cmd` `:586-598`), and a 1-byte ack. The frontend sends it only when PTT is not on in its cache (`src/rig.c:2795-2801`). Width 0 is `RIG_PASSBAND_NORMAL`, so the frontend does not read the mode first (`:2827`) |
 | `f` (read frequency), `m` (read mode) | Read frequency and mode `00 00 00 00 03`, then the EEPROM read `00 78 00 00 BB` for the DIG submode (`ft857.c:517-580`, `:569`, `:487-515`). Two reads within 50 ms share one reply (`ft857.h:70`) |
 
 `rig_set_freq` in 4.6.2 also checks for a band change. Its hook,
@@ -313,7 +322,9 @@ byte, the opcode, from the command table `ncmd` (`:176-218`). That table has no
 0xBE, and it is byte for byte the 4.5.5 table. The other four bytes are BCD
 digits (at most 0x99), the EEPROM addresses 0x00, 0x68, 0x78 and 0x8C
 (`:497-498`), or zero. So 0xBE cannot be in any byte of a frame for set
-frequency, read frequency or read mode. 4.0, 4.5.4 and 4.5.5 are the same.
+frequency, read frequency or read mode. 4.0, 4.5.4 and 4.5.5 are the same. The
+set-mode frame `HZ DIG` adds is the table's own complete row, `0A 00 00 00 07`
+(`:190`). It holds no 0xBE, and no 0x08 (PTT on).
 
 **At rigctld's start** (`src/rig.c:1486-1592`) Hamlib also reads the VFO
 (EEPROM `00 68 00 00 BB`, `ft857.c:624-649`), the split state (`F7`, and

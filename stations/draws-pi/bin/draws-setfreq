@@ -2,14 +2,16 @@
 """draws-setfreq: set the radio's frequency through rigctld and read it back.
 
     draws-setfreq HZ
+    draws-setfreq HZ DIG
 
-Takes a frequency in Hz from its caller, and nothing else. There is no channel
+Takes a frequency in Hz from its caller, and with DIG, the data mode. There is no channel
 table on the Pi: the caller (the upstream host) says which frequency. It talks
-to rigctld on localhost and sends exactly three commands:
+to rigctld on localhost and sends exactly these commands:
 
-    F HZ    set the frequency
-    f       read the frequency back
-    m       read the mode back
+    F HZ          set the frequency
+    M PKTUSB 0    with DIG only: set the mode DIG, then F HZ again
+    f             read the frequency back
+    m             read the mode back
 
 It refuses any frequency that is not on the station's authorised channel
 list, /etc/draws-station/channels (README, "The authorised channel list"),
@@ -18,9 +20,14 @@ line that does not parse refuses every frequency. The list is made from the
 link controller's channel table of record on the upstream host and put on
 the Pi by draws-chanload; nothing on the Pi writes it.
 
-It never sets the mode. The DIG sideband is the operator's panel setting
-(checklist step 9: mode DIG, DIG MODE = USER-U), and Hamlib reads that as
-PKTUSB. It refuses, and says why, if the frequency read back is not the one
+With HZ alone it never sets the mode. With DIG it also sets the radio's mode
+to DIG by CAT, the one mode-set frame of the FT-857D (opcode 07, mode byte
+0A: Hamlib's M PKTUSB, rigs/yaesu/ft857.c, ft857_set_mode), in the radio's
+tune order: F HZ, M PKTUSB 0, F HZ again, then f and m. Mode is part of each
+channel's setup, set by CAT (roadmap D12; Alex, 2026-11-29: "you can set that
+thru cat"). Nothing else is written: no menu and no EEPROM. The DIG sideband
+(DIG MODE = USER-U) stays the operator's panel setting, and Hamlib reads DIG
+with USER-U as PKTUSB. It refuses, and says why, if the frequency read back is not the one
 asked for, or the mode read back is not PKTUSB. A refusal changes nothing
 back: the radio stays wherever the read-back says it is.
 
@@ -75,7 +82,10 @@ READBACK_WAIT = float(os.environ.get("DRAWS_READBACK_WAIT", "0.6"))
 TIMEOUT = 5.0
 
 # The only commands this program can send to rigctld.
-ALLOWED = ("F", "f", "m")
+ALLOWED = ("F", "f", "m", "M")
+# The one mode order this program can give: DIG (Hamlib PKTUSB, the FT-857D's mode byte 0A), with
+# the radio's normal passband. Any other argument to M is refused before it is sent.
+MODE_ORDER = "PKTUSB 0"
 # The data mode as Hamlib names it: DIG with DIG MODE = USER-U is PKTUSB
 # (Hamlib 4.6.2 rigs/yaesu/ft857.c:724-737).
 DATA_MODE = "PKTUSB"
@@ -156,7 +166,7 @@ class Rigctld:
         self.r = self.sock.makefile("r", encoding="ascii", newline="\n")
 
     def ask(self, cmd, arg=None, lines=1):
-        if cmd not in ALLOWED:
+        if cmd not in ALLOWED or (cmd == "M" and arg != MODE_ORDER):
             raise RuntimeError(f"refusing to send {cmd!r} to rigctld")
         line = cmd if arg is None else f"{cmd} {arg}"
         self.sock.sendall((line + "\n").encode("ascii"))
@@ -179,8 +189,10 @@ class Rigctld:
 
 
 def main(argv):
-    if len(argv) != 2 or not argv[1].isdigit() or not argv[1].isascii():
-        return fail("usage: draws-setfreq HZ (a whole number of hertz)", 2)
+    if len(argv) not in (2, 3) or not argv[1].isdigit() or not argv[1].isascii() \
+            or (len(argv) == 3 and argv[2] != "DIG"):
+        return fail("usage: draws-setfreq HZ [DIG] (a whole number of hertz; DIG also sets the data mode)", 2)
+    set_mode = len(argv) == 3
     hz = int(argv[1])
     if hz <= 0 or hz > MAX_HZ or hz % 10:
         return fail(f"{argv[1]} Hz: the radio takes whole 10 Hz steps up to {MAX_HZ}", 2)
@@ -208,7 +220,8 @@ def main(argv):
                     "was not changed", 7)
     if DRY:
         print(f"DRY: {PINCTRL} get {pin} (must read lo)")
-        for c in (f"F {hz}", "f", "m"):
+        cmds = (f"F {hz}", f"M {MODE_ORDER}", f"F {hz}", "f", "m") if set_mode else (f"F {hz}", "f", "m")
+        for c in cmds:
             print(f"DRY: rigctld {HOST}:{PORT} <- {c}")
         return 0
     level = ptt_level(pin)
@@ -226,6 +239,16 @@ def main(argv):
         r = rig.ask("F", hz)
         if r != ["RPRT 0"]:
             return fail(f"rigctld refused the frequency: {' '.join(r)}", 1)
+        if set_mode:
+            # The FT-857D's tune order (greybeard-ale plans/radios/ft857d.json): a frequency on
+            # another band loads that band's stored mode, so the mode follows it, and the
+            # frequency is set again after the mode in case the mode change moved the dial.
+            r = rig.ask("M", MODE_ORDER)
+            if r != ["RPRT 0"]:
+                return fail(f"rigctld refused the mode: {' '.join(r)}", 1)
+            r = rig.ask("F", hz)
+            if r != ["RPRT 0"]:
+                return fail(f"rigctld refused the frequency: {' '.join(r)}", 1)
         time.sleep(READBACK_WAIT)
         f = rig.ask("f")
         m = rig.ask("m", lines=2)
@@ -250,7 +273,7 @@ def main(argv):
         out(rec, 5)
         return fail(f"the radio reads mode {mode}, not {DATA_MODE} (DIG, "
                     "DIG MODE = USER-U). Set DIG on the radio's panel; this "
-                    "helper never sets the mode", 5)
+                    "helper sets DIG only when asked (draws-setfreq HZ DIG), and never the DIG MODE menu", 5)
     rec["ok"] = True
     return out(rec, 0)
 

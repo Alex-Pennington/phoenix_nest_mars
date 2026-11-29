@@ -5,9 +5,11 @@
 
 Listens on 127.0.0.1, on a free port it writes to PORTFILE. Logs every line
 it receives to LOGFILE. Answers F (set frequency), f (read frequency) and m
-(read mode) the way rigctld does; anything else gets RPRT -11 (not
-available). FAKE_MODE sets the mode it reads back (default PKTUSB) and
-FAKE_OFFSET is added to the frequency it reads back (default 0).
+(read mode) and M (set mode) the way rigctld does; anything else gets RPRT -11
+(not available). FAKE_MODE sets the mode it reads back until an M sets
+another (default PKTUSB); with FAKE_IGNORE_M=1 an M is answered RPRT 0 and
+changes nothing, as a radio that did not take it. FAKE_OFFSET is added to the
+frequency it reads back (default 0).
 """
 
 import os
@@ -17,10 +19,11 @@ import threading
 
 MODE = os.environ.get("FAKE_MODE", "PKTUSB")
 OFFSET = int(os.environ.get("FAKE_OFFSET", "0"))
+IGNORE_M = os.environ.get("FAKE_IGNORE_M") == "1"
 
 
 def serve(conn, log):
-    freq = 0
+    freq, mode = 0, MODE
     r = conn.makefile("r", encoding="ascii", newline="\n")
     for line in r:
         line = line.rstrip("\n")
@@ -35,7 +38,11 @@ def serve(conn, log):
         elif parts == ["f"]:
             conn.sendall(f"{freq + OFFSET}\n".encode())
         elif parts == ["m"]:
-            conn.sendall(f"{MODE}\n3000\n".encode())
+            conn.sendall(f"{mode}\n3000\n".encode())
+        elif parts[0] == "M" and len(parts) == 3:
+            if not IGNORE_M:
+                mode = parts[1]
+            conn.sendall(b"RPRT 0\n")
         else:
             conn.sendall(b"RPRT -11\n")
     conn.close()
