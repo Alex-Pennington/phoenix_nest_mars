@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <regex>
 
 namespace pna {
 
@@ -39,9 +40,19 @@ bool hidden_key(const std::string& key) {
     return k == "hz" || (k.size() > 3 && k.compare(k.size() - 3, 3, "_hz") == 0);
 }
 
+// An ISO 8601 date-time (gale-key's times: "2026-11-29T16:52:07.123Z") is
+// never a frequency: a date, T, hh:mm, optional :ss with an optional
+// fraction, and an optional Z or +hh:mm / -hh:mm, standing on its own.
+std::string without_times(const std::string& s) {
+    static const std::regex iso(
+        R"((^|[^0-9A-Za-z.])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?![0-9A-Za-z.]))");
+    return std::regex_replace(s, iso, "$1a time");
+}
+
 // Text from the controller for the kiosk: never a frequency, never this
-// station's call. "N Hz tone" (N of at most four digits, an audio tone) is
-// let through; any other frequency in the text hides it whole.
+// station's call. An ISO 8601 date-time and "N Hz tone" (N of at most four
+// digits, an audio tone) are let through; any other frequency in the text
+// hides it whole.
 std::string shown(const std::string& s, const std::string& own_call) {
     if (!own_call.empty()) {
         std::string up = s, call = own_call;
@@ -49,21 +60,22 @@ std::string shown(const std::string& s, const std::string& own_call) {
         for (auto& c : call) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         if (up.find(call) != std::string::npos) return "(the controller's text named a call; not shown)";
     }
+    const std::string t = without_times(s);
     std::string rest;
-    for (size_t i = 0; i < s.size();) {
+    for (size_t i = 0; i < t.size();) {
         size_t j = i;
-        while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
-        const bool starts = j > i && (i == 0 || !std::isalnum(static_cast<unsigned char>(s[i - 1])));
-        if (starts && j - i <= 4 && s.compare(j, 8, " Hz tone") == 0) {
+        while (j < t.size() && std::isdigit(static_cast<unsigned char>(t[j]))) ++j;
+        const bool starts = j > i && (i == 0 || !std::isalnum(static_cast<unsigned char>(t[i - 1])));
+        if (starts && j - i <= 4 && t.compare(j, 8, " Hz tone") == 0) {
             rest += "a tone";
             i = j + 8;
             continue;
         }
         if (j > i) {
-            rest.append(s, i, j - i);
+            rest.append(t, i, j - i);
             i = j;
         } else {
-            rest += s[i++];
+            rest += t[i++];
         }
     }
     return no_frequency(rest) == rest ? s : no_frequency(rest);
