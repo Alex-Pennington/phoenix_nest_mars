@@ -304,8 +304,31 @@ class ReceiverByHand(unittest.TestCase):
         self.assertEqual(self.sink.recovered, 1)
         self.assertEqual(self.rx.c["sink_xruns"], 1)
         self.assertLess(self.rx.queued_frames(), 8 * FR)
-        played = self.played()
-        self.assertIn(self.le(blocks[25]), played)
+        for _ in range(12):                                # drain
+            self.rx.pump()
+            self.sink.consume(FR)
+        # Audio from after the underrun reached the sink (by bytes: silence written for the
+        # recovery need not be a whole packet long).
+        self.assertIn(self.le(blocks[25]), bytes(self.sink.data))
+
+    def test_a_late_packet_before_any_later_one_still_plays(self):
+        # The sink runs low while packet 10 is late: silence keeps the loopback running, the
+        # timeline waits, and packet 10 plays when it comes. Nothing is lost.
+        blocks = [self.block() for _ in range(30)]
+        k = 0
+        for step in range(40):
+            if not 10 <= step < 16 or step == 15:
+                if k < 30:
+                    self.feed(100 + k, 5000 + k * FR, blocks[k])
+                    k += 1
+            self.rx.pump()
+            self.sink.consume(FR)
+            self.t[0] += 0.01
+        data = bytes(self.sink.data)
+        for b in blocks[:k]:
+            self.assertIn(self.le(b), data)
+        self.assertEqual(self.rx.c["lost_frames"], 0)
+        self.assertEqual(self.rx.c["late"], 0)
 
     def test_a_queue_past_the_limit_is_cut_to_the_newest(self):
         for k in range(300):                           # 3 s arrive, nothing played

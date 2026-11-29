@@ -73,6 +73,9 @@ NTP_UNIX = 2208988800             # seconds from 1900 to 1970
 # (SO_TIMESTAMPNS_OLD; x86-64 and arm64 use the generic value). Python does not name it.
 SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)
 KP, KI = 20.0, 0.2                # loopback clock steering, ppm per ms and per ms*s
+# The socket buffer asked for; the kernel doubles it, up to net.core.rmem_max (raised to
+# match by config/draws-rtp-sysctl.conf). README, "Live receive over RTP", gives what it holds.
+RCVBUF = 1 << 20
 MAX_QUEUED = 2 * RATE              # more than 2 s queued in the receiver is a resync
 MAX_EXPECTED_GAP = 2 * RATE       # a timestamp jump larger than 2 s starts a new stream
 
@@ -660,7 +663,10 @@ class Receiver:
         self.sink = sink
         self.now = now
         self.target = int(float(s["RTP_TARGET_MS"]) * RATE / 1000)
-        self.low = max(FRAMES, self.target // 4)
+        # Silence is played for a missing packet once the sink is down to half the target:
+        # the other half is the margin for the loop itself (a 2026-11-29 underrun on Har came
+        # when the old quarter-target mark met a blocked loop during a network loss).
+        self.low = max(FRAMES, self.target // 2)
         self.source = s["RTP_SOURCE"] or None
         self.reset_stream(None)
         self.c = collections.Counter()
@@ -683,7 +689,7 @@ class Receiver:
         self.max_seq = None
         self.received = 0
         self.playing = False
-        self.pending = []                   # (ts, frames) of silence played with no later packet yet
+        self.debt = 0                       # silence frames played ahead for a packet not yet in
         self.sr = None                      # (ssrc, unix time, extended rtp ts) of the last SR
 
     # -- input
@@ -732,9 +738,6 @@ class Receiver:
             return
         self.jbuf[ext] = swap16(payload)
         self.hi_ts = max(self.hi_ts, ext + n)
-        # Silence played for slots before this packet was a loss: the stream went on past it.
-        while self.pending and self.pending[0][0] < ext:
-            self.c["lost_frames"] += self.pending.pop(0)[1]
         if self.next_ts is None:
             self.next_ts = ext
 
@@ -794,23 +797,31 @@ class Receiver:
                 continue
             if delay >= self.low:
                 return                           # still time for it to arrive
-            # The slot is due and its packet is not here: play silence for it.
+            # The slot is due and its packet is not here.
             if self.next_ts is not None:
                 later = [k for k in self.jbuf if k > self.next_ts]
-                n = min(FRAMES, min(later) - self.next_ts) if later else FRAMES
                 if later:
+                    # A later packet is in: this slot is lost. Skip it, against the silence
+                    # already played ahead for it, and play silence only for the rest.
+                    n = min(FRAMES, min(later) - self.next_ts)
                     self.c["lost_frames"] += n
-                else:
-                    # A loss only if a later packet comes; at the end of a stream it is not.
-                    self.pending.append((self.next_ts, n))
-                self._write(b"\0" * (2 * n), silent=True)
-                self.next_ts += n
-                if not later and self.last_packet and self.now() - self.last_packet > 1.0:
+                    paid = min(self.debt, n)
+                    self.debt -= paid
+                    if n > paid:
+                        self._write(b"\0" * (2 * (n - paid)), silent=True)
+                    self.next_ts += n
+                    continue
+                # Nothing later yet: the packet may only be late. Play silence to keep the
+                # loopback running, but keep the timeline where it is, so the packet still
+                # plays when it comes (the debt is paid back from a slot proven lost).
+                self._write(b"\0" * (2 * FRAMES), silent=True)
+                self.debt += FRAMES
+                if self.last_packet and self.now() - self.last_packet > 1.0:
                     # The sender is gone: keep the loopback running on silence, wait for it.
                     self.playing = False
                     self.next_ts = None
                     self.hi_ts = None
-                    self.pending = []
+                    self.debt = 0
                     self.c["outages"] += 1
                     self.sr = None
                     self.jbuf.clear()
@@ -870,7 +881,7 @@ def cmd_recv():
     for p in (port, port + 1):
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
         # The kernel's arrival time on each datagram, so a busy loop never shows as latency.
         sk.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         sk.bind(("", p))
@@ -895,13 +906,18 @@ def cmd_recv():
             die(f"{e}; is snd-aloop loaded with id={s['RTP_LOOPBACK_CARD']}?")
         sink.set_shift(0)
     rx = Receiver(s, sink)
+    rcvbuf = rtp.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
     status_path = s["RTP_STATUS"]
     run_s = float(os.environ.get("DRAWS_RTP_RUN_S", "0") or 0)
     t_end = time.monotonic() + run_s if run_s else None
     log({"event": "rtp-recv-start", "group": group, "port": port, "iface": s["RTP_IFACE"] or None,
-         "source": rx.source, "sink": "file" if out else f"hw:CARD={s['RTP_LOOPBACK_CARD']},DEV={s['RTP_LOOPBACK_DEV']}"})
-    t_status = t_log = time.monotonic()
+         "source": rx.source, "rcvbuf_bytes": rcvbuf, "sink": "file" if out else f"hw:CARD={s['RTP_LOOPBACK_CARD']},DEV={s['RTP_LOOPBACK_DEV']}"})
+    t_status = t_log = t_loop = time.monotonic()
+    loop_max = 0.0
     while True:
+        m0 = time.monotonic()
+        loop_max = max(loop_max, m0 - t_loop)
+        t_loop = m0
         r, _, _ = select.select([rtp, rtcp], [], [], 0.005)
         t = time.time()
         for sk in r:
@@ -932,6 +948,8 @@ def cmd_recv():
             st["event"] = "rtp-recv"
             st["latency_net_ms"] = rx.lat_net.take()
             st["latency_to_loopback_ms"] = rx.lat_e2e.take()
+            st["loop_max_ms"] = round(loop_max * 1e3, 1)   # the longest pass of the loop
+            loop_max = 0.0
             log(st)
         if t_end and m >= t_end:
             sink.close()
