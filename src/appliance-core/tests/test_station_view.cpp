@@ -170,7 +170,8 @@ static const char* kPlan =
     "rate 2000000\n"
     "window 13600000 13579246 13582468\n"
     "window 17550000 17531864 17532975\n"
-    "record 17532975:NETB\n";
+    "record 17532975:NETB\n"
+    "record 13579246:P1\n";
 
 static std::string word(double unix, double khz, const char* type, const char* chars, double sinad = 12.5,
                         int window = 1, bool gap = false, const char* engine = "local") {
@@ -239,8 +240,6 @@ int main() {
     {
         Channel c;
         c.name = "P1";
-        c.hz = 13579246;
-        c.mode = "USB";
         c.world = "mars";
         std::string err;
         CHECK(ops->channels().put(c, &err));
@@ -300,7 +299,8 @@ int main() {
     words += "garbage line\n";
     write(gale / "words-20991231.jsonl", words);
 
-    // Channel names: designator, scanner label, place, unlisted.
+    // Channel names: the scanner plan's label, place, unlisted. The core's own
+    // plan holds no dial (labels only), so it names none.
     {
         sv::ChannelNames n(*core);
         CHECK(n.name(13579.246) == "P1");
@@ -623,7 +623,7 @@ int main() {
         CHECK(o.size() == 6);
         if (o.size() == 6) {
             CHECK(o[0] == "hold 2 60" && o[1] == "hold 1" && o[2] == "release");
-            CHECK(o[3] == "record 13579.246 30" && o[4] == "record 17531.864 30" && o[5] == "record NETB 900");
+            CHECK(o[3] == "record P1 30" && o[4] == "record 17531.864 30" && o[5] == "record NETB 900");
         }
         // Refused here, never sent.
         for (const char* bad : {R"({"cmd":"scanner_hold","window":"0"})", R"({"cmd":"scanner_hold","window":"x"})",

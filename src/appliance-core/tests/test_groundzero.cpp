@@ -251,7 +251,7 @@ static void format_checks(const fs::path& dir) {
     CHECK(count(r, "changed") >= 2);
     CHECK(text.find("\nLABEL PRACTICE REGION\n") != std::string::npos);
     CHECK(text.find("\nSIGNER NCS-A " + A.fp + "\n") != std::string::npos);
-    CHECK(text.find("\nCHANNEL P1\nMODE USB\nUSE PRIMARY\n") != std::string::npos);
+    CHECK(text.find("\nCHANNEL P1\nUSE PRIMARY\n") != std::string::npos);
     CHECK(text.find("\nALE EOC/\n") != std::string::npos);
 
     bundle::Bundle b;
@@ -266,7 +266,7 @@ static void format_checks(const fs::path& dir) {
     for (auto& s : b.schedules)
         if (s.name == "PRACTICE NET") pn = s.days == "TUE,THU" && s.start == 1140 && s.channel == "P1";
     CHECK(pn);
-    for (auto& c : b.channels) CHECK(c.hz == 0);
+    for (auto& c : b.channels) CHECK(c.tuner_hz == 0 && c.legacy_mode.empty());
 
     // A changed line, a swapped card, a cut-off bundle: refused.
     std::string bent = text;
@@ -330,7 +330,7 @@ static void three_empty_boxes(const fs::path& dir) {
     r = call(*A.core, {{"cmd", "bundle_send"}, {"service", "mars"}, {"to", "STA-B"}});
     CHECK(ok(r) && num(r, "parts") == 1 && count(r, "failed") == 0);
     // A holds no card for B yet: B's copy carries no frequencies, and says to send the card.
-    CHECK(str(item(r, "sent", 0), "frequencies") == "no_card");
+    CHECK(str(item(r, "sent", 0), "frequencies") == "none_held");
     const std::string air_tag = str(item(r, "sent", 0), "tag");
     auto sent = ids(r, "STA-B");
     CHECK(sent.size() == 1);
@@ -353,9 +353,8 @@ static void three_empty_boxes(const fs::path& dir) {
     r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && yes(r, "signer_checked") && str(r, "signer") == "checked");
     CHECK(num(r, "book_added") >= 4 && num(r, "schedules_added") == 3 && num(r, "links_set") == 1);
-    CHECK(count(r, "need_frequency") == 3 && str(r, "next").find("frequency card") != std::string::npos);
-    CHECK(str(r, "for") == "STA-B" && str(r, "frequencies") == "none_for_you" &&
-          str(r, "next").find("send your card to NCS-A") != std::string::npos);
+    CHECK(count(r, "need_frequency") == 0);
+    CHECK(str(r, "for") == "STA-B" && str(r, "frequencies") == "none_for_you");
     auto pn = B.ops->sched_get("PRACTICE NET");
     CHECK(pn && pn->channel == "P1" && pn->start == 1140 && pn->days == "TUE,THU");
     auto sb = B.ops->book_get("STA-C");
@@ -365,7 +364,7 @@ static void three_empty_boxes(const fs::path& dir) {
     CHECK(!B.core->card_keymaster("NCS-A") && B.keys->for_sending().empty() && B.core->cards().size() == 1);
     // B loads its own frequency card (from the paper in its can): the plan fills in.
     CHECK(ok(call(*B.core, {{"cmd", "mars_import"}, {"service", "mars"}, {"text", kFreqCard}})));
-    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
+    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->tuner_hz == 0);
     r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
     CHECK(ok(r) && yes(r, "loaded") && count(r, "need_frequency") == 0 && num(r, "book_same") >= 4 &&
           num(r, "schedules_same") == 3 && num(r, "schedules_replaced") == 0);
@@ -466,7 +465,7 @@ static void three_empty_boxes(const fs::path& dir) {
 
 // ---------------------------------------------------------------- sealed frequencies
 
-// Frequencies ride in a member's own copy of the bundle, sealed to its card.
+// Labels only: no frequency rides in any copy of the bundle, sealed or not.
 static void sealed_frequencies(const fs::path& dir) {
     g_now = static_cast<int64_t>(std::time(nullptr));
     auto ma = std::make_unique<LoopbackModem>(0);
@@ -486,76 +485,59 @@ static void sealed_frequencies(const fs::path& dir) {
     CHECK(ok(call(*B.core, {{"cmd", "card_import"}, {"text", card_of(A)}})));
     CHECK(ok(call(*B.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
 
+    // Labels only (greybeard-ale #18 stage 2): the core holds no frequency, so no
+    // copy carries one, sealed or not, whatever card is held.
     std::string raw;
     JsonValue r = call(*A.core, {{"cmd", "bundle_send"}, {"service", "mars"}, {"to", "STA-B STA-C STA-D"}}, &raw);
     CHECK(ok(r) && count(r, "sent") == 3);
-    CHECK(str(item(r, "sent", 0), "frequencies") == "sealed");
-    CHECK(str(item(r, "sent", 1), "frequencies") == "card_not_checked");
-    CHECK(str(item(r, "sent", 2), "frequencies") == "no_card");
+    for (int i = 0; i < 3; ++i) CHECK(str(item(r, "sent", i), "frequencies") == "none_held");
     auto sent = ids(r, "STA-B");
     CHECK(sent.size() == 1);
     CHECK(wait_for([&] { return !sent.empty() && B.core->get(sent[0]).has_value(); }));
-
-    // The copy on the air: the frequencies are sealed, never in the clear.
     std::string air = sent.empty() ? "" : B.core->get(sent[0])->body;
-    CHECK(air.find("PNA SEALED PLAN 1") != std::string::npos && air.find("FOR STA-B") != std::string::npos);
-    CHECK(air.find("STEP 4 THE FREQUENCIES ARE SEALED BELOW TO STA-B.") != std::string::npos);
+    CHECK(air.find("PNA SEALED PLAN") == std::string::npos && air.find("FOR STA-B") != std::string::npos);
     for (auto* never : {"5000", "10000", "2500", "KHZ", "MHZ"}) CHECK(!leaks(air, never));
 
-    // B loads it: the plan fills in, with no frequency card on B's box.
+    // B loads it: the channels come as their label entries, in the bundle's service.
     r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}}, &raw);
-    CHECK(ok(r) && yes(r, "loaded") && str(r, "frequencies") == "opened" && num(r, "frequencies_added") == 3);
-    CHECK(count(r, "need_frequency") == 0 && str(r, "next").empty());
+    CHECK(ok(r) && yes(r, "loaded") && str(r, "frequencies") == "none_for_you" && count(r, "need_frequency") == 0);
+    CHECK(str(r, "next").empty());
     for (auto* never : {"5000", "10000", "2500"}) CHECK(!leaks(raw, never));
     auto p1 = B.ops->channels().get("P1");
-    CHECK(p1 && p1->hz == 5000000 && p1->mode == "USB" && p1->use == "PRIMARY");
-    CHECK(B.ops->channels().get("S1") && B.ops->channels().get("S1")->hz == 2500000);
+    CHECK(p1 && p1->tuner_hz == 0 && p1->legacy_mode.empty() && p1->use == "PRIMARY" && p1->world == "mars");
+    CHECK(B.ops->channels().get("S1"));
     // Loading it again changes nothing.
     r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", sent.at(0)}});
-    CHECK(ok(r) && num(r, "frequencies_same") == 3 && num(r, "frequencies_added") == 0);
-    // Still no keymaster and no key from it.
+    CHECK(ok(r) && num(r, "frequencies_added") == 0 && num(r, "channels_updated") == 0);
     CHECK(!B.core->card_keymaster("NCS-A") && B.keys->for_sending().empty());
 
-    // C's own copy (its card isn't checked at A) carries none and says what to do.
+    // C's own copy: none either, and nothing to do about it.
     r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-C"}});
-    CHECK(ok(r) && str(r, "frequencies") == "card_not_checked" && str(r, "next").find("check it") != std::string::npos);
+    CHECK(ok(r) && str(r, "frequencies") == "none_held" && str(r, "next").empty());
     std::string c_copy = str(r, "text");
-    CHECK(c_copy.find("PNA SEALED PLAN") == std::string::npos && c_copy.find("STEP 4 NO FREQUENCIES") != std::string::npos);
+    CHECK(c_copy.find("PNA SEALED PLAN") == std::string::npos);
     r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", c_copy}, {"accept", "Y"}});
-    CHECK(ok(r) && str(r, "frequencies") == "none_for_you" && count(r, "need_frequency") == 3);
-    // B's copy reaching C opens nothing on C.
-    r = call(*C.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", air}, {"accept", "Y"}});
-    CHECK(ok(r) && yes(r, "loaded") && str(r, "frequencies") == "sealed_to_other" && !C.ops->channels().get("P1"));
-    // A sealed line changed on the way: the whole bundle is refused.
+    CHECK(ok(r) && str(r, "frequencies") == "none_for_you" && count(r, "need_frequency") == 0 && C.ops->channels().get("P1"));
+    // A line changed on the way: the whole bundle is refused.
     std::string bent = air;
-    size_t g = bent.find("\nGR ");
+    size_t g = bent.find("\nCHANNEL ");
     g = bent.find('\n', g + 1) + 1;
     bent[g] = bent[g] == 'A' ? 'B' : 'A';
     r = call(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", bent}});
     CHECK(!ok(r) && str(r, "error").find("signature") != std::string::npos);
 
-    // E already has P1 on another frequency, and hasn't checked A's card.
+    // E already has P1, of the same service: the bundle updates its use only.
     Channel mine;
     mine.name = "P1";
-    mine.hz = 3330000;
-    mine.mode = "USB";
     mine.world = "mars";
+    mine.use = "MINE";
     CHECK(E.ops->channels().put(mine, nullptr));
     r = call(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-E"}});
-    CHECK(ok(r) && str(r, "frequencies") == "sealed" && num(r, "frequencies_sealed") == 3);
+    CHECK(ok(r) && str(r, "frequencies") == "none_held" && num(r, "frequencies_sealed") == 0);
     std::string e_copy = str(r, "text");
-    // On E's yes, the missing channels are added, but E's own P1 is kept.
     r = call(*E.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", e_copy}, {"accept", "Y"}});
-    CHECK(ok(r) && num(r, "frequencies_added") == 2 && num(r, "frequencies_kept") == 1 &&
-          str(r, "next").find("kept") != std::string::npos);
-    CHECK(E.ops->channels().get("P1")->hz == 3330000);
-    // Once E checks A's card by voice, the bundle's P1 is taken.
-    CHECK(ok(call(*E.core, {{"cmd", "card_import"}, {"text", card_of(A)}})));
-    CHECK(ok(call(*E.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
-    r = call(*E.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", e_copy}});
-    CHECK(ok(r) && num(r, "frequencies_changed") == 1 && num(r, "frequencies_same") == 2);
-    CHECK(E.ops->channels().get("P1")->hz == 5000000);
-    // A sealed frequency block is not a key tape.
+    CHECK(ok(r) && E.ops->channels().get("P1")->use == "PRIMARY" && E.ops->channels().get("P1")->tuner_hz == 0);
+    // A bundle is not a key tape.
     r = call(*E.core, {{"cmd", "key_open"}, {"text", e_copy}});
     CHECK(!ok(r));
     for (Box* b : {&A, &B, &C, &E}) b->core->stop();
@@ -611,7 +593,7 @@ static void stale_box(const fs::path& dir) {
     Box B = open_box(dir / "can", "STA-B", std::move(mb));
     // Everything on the box is still there, and every key has long ended.
     CHECK(B.ops->sched_get("PRACTICE NET").has_value() && B.ops->book_get("STA-C").has_value());
-    CHECK(B.ops->channels().get("P2") && B.ops->channels().get("P2")->hz == 10000000);
+    CHECK(B.ops->channels().get("P2"));
     CHECK(B.keys->for_sending().empty());
     JsonValue r = call(*B.core, {{"cmd", "rally_status"}});
     CHECK(ok(r) && str(r, "next").find("No key for now") == 0 && count(r, "keys_now") == 0);

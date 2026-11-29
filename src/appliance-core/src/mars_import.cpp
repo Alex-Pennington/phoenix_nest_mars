@@ -344,8 +344,9 @@ void freqs(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields& f,
         std::string fq = cell(row, f, "freq");
         Channel c;
         c.name = up(cell(row, f, "designator"));
-        c.hz = parse_frequency(fq, unit);
-        c.mode = up(cell(row, f, "mode"));
+        // Labels only: the card's frequency and mode are the station controller's,
+        // never read or stored here; each is counted as withheld.
+        if (!fq.empty() || !cell(row, f, "mode").empty()) ++r.frequencies_withheld;
         c.use = up(cell(row, f, "use"));
         c.source = source;
         if (c.name.empty()) {
@@ -356,12 +357,9 @@ void freqs(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields& f,
             r.problems.push_back(where + "the designator isn't 1 to 12 letters, digits or - with a letter");
             continue;
         }
-        if (c.hz == 0) {
-            r.problems.push_back(where + "channel " + c.name + ": no frequency it could read");
-            continue;
-        }
         cs.push_back(c);
     }
+    (void)unit;
     std::vector<std::string> errs;
     for (auto& c : cs)
         if (c.world.empty()) c.world = g_import_service;
@@ -411,11 +409,9 @@ void schedules(Ops& ops, const std::vector<Row>& rows, size_t head, const Fields
         s.roster = list_of(cell(row, f, "roster"));
         s.note = clip_note(cell(row, f, "note"));
         std::string ch = up(cell(row, f, "designator"));
-        if (ch.empty() && has(f, "freq") && !cell(row, f, "freq").empty()) {
-            int64_t hz = parse_frequency(cell(row, f, "freq"), unit);
-            ch = hz ? ops.channels().designator_for(hz) : "";
-            if (ch.empty()) ++r.frequencies_withheld;
-        }
+        // A frequency in place of a designator: withheld, and the schedule has
+        // no channel (labels only: the core keeps no dial to look it up by).
+        if (ch.empty() && has(f, "freq") && !cell(row, f, "freq").empty()) ++r.frequencies_withheld;
         s.channel = valid_designator(ch) ? ch : "";
         if (!ch.empty() && s.channel.empty()) ++r.frequencies_withheld;
         std::string err;
@@ -710,12 +706,8 @@ bool channel_list(Ops& ops, const std::vector<Row>& rows, const std::string& sou
         ++r.rows;
         Channel c;
         c.name = des;
-        c.hz = parse_frequency(fq, "khz");
         c.source = source;
-        if (c.hz == 0) {
-            r.problems.push_back("channel " + des + ": no frequency it could read");
-            continue;
-        }
+        if (!fq.empty()) ++r.frequencies_withheld;  // the controller's, never stored here
         cs.push_back(c);
     }
     std::vector<std::string> errs;

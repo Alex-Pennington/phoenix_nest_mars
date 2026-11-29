@@ -1,15 +1,12 @@
 ; One channel of the frequency card, entered by hand.
 FORM CHANNEL
-TITLE Channel and frequency
-SUMMARY Enters or changes one channel of your frequency card by hand, for a region with no documents. The frequency is kept like an imported one and never shown again; left blank on a channel already held, it is kept.
+TITLE Channel
+SUMMARY Enters or changes one channel's label entry by hand: its designator, label, service, use and tuner ports. Frequencies and modes are the station controller's channel table, not this box's.
 LEVEL ZERO
 ORDER 40
 ACTION channel_put
 PREFILL channel name
 FIELD name Designator(X) required upper max=12 check=designator
-FIELD frequency Frequency(X) secret check=frequency
-FIELD unit Unit(KHZ,MHZ,HZ) default=KHZ
-FIELD mode Mode(USB,LSB,ALE,DATA,AM,FM,CW)
 FIELD use What it is for(X) upper max=40
 FIELD ant_rx RX antenna, tuner port(1,2)
 FIELD ant_tx TX antenna, tuner port(1,2)
@@ -18,15 +15,7 @@ FIELD label HFLink label(X) upper max=16
 NEXT CHANNEL SCHEDULE
 BEGIN_HELP
 Designator:
-The name everyone uses for the channel, as on the card: P1, S1. Only the designator is ever sent in the clear.
-END
-
-Frequency:
-As on the card. It is kept on this box and goes out only sealed to a checked member's card. A new channel needs one; leave it blank to keep the one a channel already has.
-END
-
-Mode:
-The sideband or mode the channel is worked in, as on the card. The radio is keyed in this mode. Blank keeps the mode the channel has (USB for a new one).
+The name everyone uses for the channel, as on the card: P1, S1. A channel is only ever named, never given by frequency.
 END
 
 What it is for:

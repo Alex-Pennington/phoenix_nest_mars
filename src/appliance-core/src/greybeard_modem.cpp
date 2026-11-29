@@ -4,6 +4,7 @@
 #include "run_program.h"
 #include "sha256.h"
 
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <ctime>
@@ -338,6 +339,19 @@ bool GreybeardModem::handle_listing(const std::string& name, const std::string& 
         return give_up;  // may still be being written
     }
     auto entries = entries_of(v);
+    // The capture's sidecar, beside its listing: its channel's label and service.
+    std::string side_label, side_service;
+    {
+        const std::string base = name.substr(0, name.size() - kListing.size());
+        std::string st;
+        JsonValue sv;
+        if (read_file(dir / (base + ".json"), st) && parse_json(st, sv) && sv.is_object()) {
+            if (const JsonValue* l = sv.get("label"); l && l->type == JsonValue::Type::String) side_label = l->s;
+            for (const char* k : {"service", "world"})
+                if (const JsonValue* x = sv.get(k); x && x->type == JsonValue::Type::String && side_service.empty())
+                    side_service = x->s;
+        }
+    }
     std::vector<ModemDecode> payloads;
     size_t listed = 0;
     for (const JsonValue* e : entries) {
@@ -382,6 +396,8 @@ bool GreybeardModem::handle_listing(const std::string& name, const std::string& 
         for (auto& c : d.waveform) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         d.sha256 = sha256_hex(data);
         d.bytes = std::move(data);
+        d.label = side_label;
+        d.service = side_service;
         payloads.push_back(std::move(d));
     }
     for (auto& p : payloads) {

@@ -2,7 +2,8 @@
 """Stand-in for the air between two stations' audio files.
 
   stub_channel.py --from OUTBOX_A --to CAPTURES_B [--from OUTBOX_B --to CAPTURES_A]
-                  [--verdict MODEM_VERDICT_PY] [--key-results] [--dial-khz N] [--once]
+                  [--verdict MODEM_VERDICT_PY] [--key-results] [--dial-khz N]
+                  [--label L] [--service S] [--once]
 
 Moves each burst a station's core writes to its outbox into the other station's
 captures directory as CAPTURE.wav with a CAPTURE.json sidecar, as greybeard-ale's
@@ -26,8 +27,10 @@ whole (a temp file renamed), saying it keyed it:
 The core marks the message sent only then.
 
 With --dial-khz N each capture's name carries the dial it was heard on,
-"_<N>kHz", as greybeard-ale's engine tags it: the core gives what it hears the
-service of its channel plan's channel on that dial. Standard library only.
+"_<N>kHz", as greybeard-ale's engine tags it. The core never reads that dial
+(it keeps channel labels only): --label L and --service S go in each capture's
+sidecar, and the core gives what it hears the sidecar's service, else that of
+its channel plan's channel with label L. Standard library only.
 """
 import subprocess
 import argparse
@@ -58,7 +61,7 @@ def key_result(outbox, name, result="keyed", why=""):
     os.rename(tmp, os.path.join(outbox, base + ".key.json"))
 
 
-def move(outbox, captures, verdict=None, key_results=False, dial_khz=None):
+def move(outbox, captures, verdict=None, key_results=False, dial_khz=None, label=None, service=None):
     done = 0
     sent = os.path.join(outbox, "sent")
     os.makedirs(sent, exist_ok=True)
@@ -71,7 +74,12 @@ def move(outbox, captures, verdict=None, key_results=False, dial_khz=None):
         wav = os.path.join(captures, cap + ".wav")
         shutil.copy(src, wav)
         with open(os.path.join(captures, cap + ".json"), "w") as f:
-            json.dump({"capture": cap + ".wav", "source": "stub_channel"}, f)
+            side = {"capture": cap + ".wav", "source": "stub_channel"}
+            if label:
+                side["label"] = label
+            if service:
+                side["service"] = service
+            json.dump(side, f)
         if verdict:
             r = subprocess.run([sys.executable, verdict, wav], capture_output=True, text=True, timeout=600)
             print(r.stdout.strip() or r.stderr.strip()[-300:], flush=True)
@@ -106,6 +114,8 @@ def main():
     ap.add_argument("--verdict", help="greybeard-ale's tools/modem_verdict.py: decode with the real modem")
     ap.add_argument("--key-results", action="store_true", help="write gale-key's BURST.key.json for each burst")
     ap.add_argument("--dial-khz", help="tag each capture with this dial, _<N>kHz, as the engine does")
+    ap.add_argument("--label", help="the channel's label, in each capture's sidecar")
+    ap.add_argument("--service", help="the channel's service, in each capture's sidecar")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
     if len(a.src) != len(a.dst):
@@ -113,7 +123,7 @@ def main():
         return 2
     while True:
         for s, d in zip(a.src, a.dst):
-            move(s, d, a.verdict, a.key_results, a.dial_khz)
+            move(s, d, a.verdict, a.key_results, a.dial_khz, a.label, a.service)
         if a.once:
             return 0
         time.sleep(0.3)

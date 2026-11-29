@@ -417,7 +417,7 @@ static void drill(const fs::path& dir) {
     int bof = static_cast<int>(num(bs, "parts"));
     std::vector<std::string> bids;
     for (auto& x : arr(bs, "ids")) bids.push_back(x.s);
-    CHECK(bof >= 2 && static_cast<int>(bids.size()) == bof && str(bs, "frequencies") == "sealed");
+    CHECK(bof >= 2 && static_cast<int>(bids.size()) == bof && str(bs, "frequencies") == "none_held");
     std::cerr << "  bundle of 260 entries in " << bof << " parts\n";
     lose(A, *radio_a, bids, {bof});  // the last part is lost
     CHECK(wait_for([&] { return str(waiting(*B.core), "kind") == "bundle" && num(waiting(*B.core), "have") == bof - 1; }));
@@ -439,9 +439,9 @@ static void drill(const fs::path& dir) {
     CHECK(ok(form(*A.core, "PARTS_REPEAT", {{"id", rid}})));
     CHECK(wait_for([&] { return arr(call(*B.core, {{"cmd", "parts_list"}}), "sets").empty(); }));
     r = form(*B.core, "BUNDLE_LOAD", {{"id", bid}});
-    CHECK(ok(r) && yes(sub(r, "result"), "loaded") && str(sub(r, "result"), "frequencies") == "opened");
+    CHECK(ok(r) && yes(sub(r, "result"), "loaded") && str(sub(r, "result"), "frequencies") != "opened");
     CHECK(B.ops->book_get("STA-001") && B.ops->book_get("STA-260"));
-    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
+    CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->tuner_hz == 0);  // labels only
 
     // ------------------------------------------- dropped after the hold time
 

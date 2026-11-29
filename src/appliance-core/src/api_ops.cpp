@@ -279,41 +279,31 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
                 .field("service", c.world)
                 .field("world", c.world)
                 .field("label", c.label);
-            if (full) w.field("frequency_hz", static_cast<long long>(c.hz));
-            w.field("mode", c.mode)
-                .field("use", c.use)
+            // No frequency and no mode: those are the station controller's.
+            w.field("use", c.use)
                 .field("source", c.source)
                 .field("ant_rx", c.ant_rx)
                 .field("ant_tx", c.ant_tx)
                 .end_object();
         }
-        w.end_array().end_object();
-        if (full) core.note("channels_get_full: the channel plan read with its frequencies (" +
-                            std::to_string(list.size()) + " channels)");
+        w.end_array();
+        // channels_get_full retires: for one release it answers as channels_list does.
+        if (full) w.field("note", "frequencies and modes are the station controller's channel table");
+        w.end_object();
         return w.str();
     }
     if (cmd == "channel_put") {
-        // One channel entered by hand: a region with no documents makes its
-        // first frequency card this way. The frequency is kept in the plan
-        // like an imported one and never comes back in a reply or the log.
+        // One channel's label entry, by hand (docs/api.md, "Station files"). No
+        // frequency and no mode: an older client's are ignored, with a note, for
+        // one release, and nothing of them is read or stored.
         const bool has_use = req.count("use") > 0;
         Channel c;
         c.name = req["name"];
         for (auto& ch : c.name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        std::string unit = req["unit"];
-        for (auto& ch : unit) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (!unit.empty() && unit != "khz" && unit != "mhz" && unit != "hz")
-            return err_reply("unit: khz, mhz or hz (or leave it out: 7345.5 reads as kHz)");
+        std::vector<std::string> ignored;
+        for (const char* k : {"frequency", "unit", "mode"})
+            if (req.count(k)) ignored.push_back(k);
         auto old = ops->channels().get(c.name);
-        // Left out, a channel keeps its frequency, so a change to its port,
-        // mode, world or label needs no retyping. Sent empty it is refused.
-        if (!req.count("frequency") && old) {
-            c.hz = old->hz;
-        } else {
-            if (req["frequency"].empty()) return err_reply("give the channel's frequency (frequency=7345.5, in kHz)");
-            c.hz = parse_frequency(req["frequency"], unit);
-            if (c.hz <= 0) return err_reply("the frequency can't be read: give it in kHz (7345.5), MHz or Hz");
-        }
         // The channel's service and HFLink label. Left out, each keeps what
         // the channel had (a new channel must name its service); an empty
         // label clears it.
@@ -329,8 +319,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
                 return err_reply("label: the HFLink label, 1 to 16 letters, digits or - / . _, never a frequency");
             c.label_given = true;
         }
-        c.mode = req["mode"];
-        for (auto& ch : c.mode) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         c.use = req["use"];
         for (auto& ch : c.use) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         if (compose::looks_like_frequency(c.use)) c.use.clear();
@@ -344,24 +332,16 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
             else if (v == "2") *port = 2;
             else return err_reply(std::string(key) + ": the tuner port, 1 or 2");
         }
-        if (old) {
-            if (c.mode.empty()) c.mode = old->mode;
-            if (!has_use) c.use = old->use;
-        }
-        if (c.mode.empty()) c.mode = "USB";  // a new channel with none given
+        if (old && !has_use) c.use = old->use;
         if (c.ant_rx == 0) c.ant_rx = old ? old->ant_rx : 1;
         if (c.ant_tx == 0) c.ant_tx = old ? old->ant_tx : 1;
         if (c.world.empty() && old) c.world = old->world;  // a new channel names its service: no default
         if (!c.label_given) c.label = old ? old->label : "";
         c.label_given = true;
-        bool same = old && old->hz == c.hz && old->mode == c.mode && old->use == c.use && old->ant_rx == c.ant_rx &&
-                    old->ant_tx == c.ant_tx && old->world == c.world && old->label == c.label;
-        if (!same && !ops->channels().put(c, &err)) {
-            c.hz = 0;
-            return err_reply(err);
-        }
+        bool same = old && old->use == c.use && old->ant_rx == c.ant_rx && old->ant_tx == c.ant_tx &&
+                    old->world == c.world && old->label == c.label;
+        if (!same && !ops->channels().put(c, &err)) return err_reply(err);
         auto now = ops->channels().get(c.name);
-        c.hz = 0;
         std::string result = same ? "same" : old ? "replaced" : "added";
         if (!same) core.note("channel " + c.name + " " + result + " by hand");
         JsonWriter w;
@@ -369,15 +349,18 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
             .field("ok", true)
             .field("name", now ? now->name : c.name)
             .field("result", result)
-            .field("frequency_changed", old && !same && old->hz != (now ? now->hz : 0))
-            .field("mode", now ? now->mode : c.mode)
             .field("use", now ? now->use : c.use)
             .field("ant_rx", now ? now->ant_rx : c.ant_rx)
             .field("ant_tx", now ? now->ant_tx : c.ant_tx)
             .field("service", now ? now->world : c.world)
             .field("world", now ? now->world : c.world)
-            .field("label", now ? now->label : c.label)
-            .end_object();
+            .field("label", now ? now->label : c.label);
+        if (!ignored.empty()) {
+            w.begin_array("ignored");
+            for (auto& k : ignored) w.field("", k);
+            w.end_array().field("note", "frequency and mode are the station controller's: not stored");
+        }
+        w.end_object();
         return w.str();
     }
     if (cmd == "channel_remove")

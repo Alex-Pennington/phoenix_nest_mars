@@ -195,10 +195,9 @@ Bundle collect(Ops& ops, const std::vector<std::pair<std::string, std::string>>&
         if (!name_ok("channel", c.name)) continue;
         Channel o;
         o.name = c.name;
-        o.mode = radio_text(c.mode);
         o.use = prose("channel " + c.name + " use", c.use);
-        b.channels.push_back(o);  // hz stays 0: in the clear, a channel goes by designator only
-        if (c.hz > 0) b.freqs.emplace_back(c.name, c.hz);  // sealed per member, never in the clear
+        // Labels only: no frequency and no mode go in (the station controller's).
+        b.channels.push_back(o);
     }
     for (auto& s : ops.sched_list()) {
         if (!name_ok("schedule", s.name)) continue;
@@ -264,7 +263,6 @@ std::string format(const Bundle& b, const station::Identity& signer, const stati
     }
     for (auto& c : b.channels) {
         L.push_back("CHANNEL " + c.name);
-        if (!c.mode.empty()) L.push_back("MODE " + c.mode.substr(0, kLine - 5));
         if (!c.use.empty()) text_lines(L, "USE", c.use);
     }
     for (auto& s : b.schedules) {
@@ -408,8 +406,9 @@ bool parse(const std::string& text, Bundle& out, std::string* error) {
             else if (field(l, "NOTE", v)) e.note += (e.note.empty() ? "" : " ") + v;
         } else if (cur == CHAN) {
             Channel& c = out.channels.back();
-            if (field(l, "MODE", v)) c.mode = v;
-            else if (field(l, "USE", v)) c.use += (c.use.empty() ? "" : " ") + v;
+            if (field(l, "MODE", v)) {
+                // An older bundle's mode: the station controller's, left unread.
+            } else if (field(l, "USE", v)) c.use += (c.use.empty() ? "" : " ") + v;
         } else if (cur == SCHED) {
             NetSchedule& s = out.schedules.back();
             if (field(l, "DAYS", v)) s.days = v;
@@ -473,39 +472,10 @@ bool open_freqs(const Bundle& b, const station::Identity& me, std::vector<std::p
     return true;
 }
 
-FreqApplied apply_freqs(const Bundle& b, const std::vector<std::pair<std::string, int64_t>>& freqs, ChannelPlan& plan,
-                        bool may_change, const std::string& source, const std::string& service) {
-    FreqApplied a;
-    for (auto& f : freqs) {
-        auto have = plan.get(f.first);
-        Channel n;
-        if (have) {
-            if (have->hz == f.second) {
-                ++a.same;
-                continue;
-            }
-            // A bundle never changes a channel this station keeps for another service.
-            if (!may_change || have->world != service) {
-                ++a.kept;
-                continue;
-            }
-            n = *have;
-        } else {
-            n.name = f.first;
-            n.world = service;  // the bundle's service's channel (see the book entries above)
-            for (auto& c : b.channels)
-                if (c.name == f.first) {
-                    n.mode = c.mode;
-                    n.use = c.use;
-                }
-        }
-        n.hz = f.second;
-        n.source = source;
-        std::string err;
-        if (plan.put(n, &err)) ++(have ? a.changed : a.added);
-        else a.problems.push_back(err);
-    }
-    return a;
+FreqApplied apply_freqs(const Bundle&, const std::vector<std::pair<std::string, int64_t>>&, ChannelPlan&, bool,
+                        const std::string&, const std::string&) {
+    // Labels only: a bundle's frequencies are the station controller's, never stored here.
+    return FreqApplied();
 }
 
 std::vector<std::string> split(const std::string& bundle_text, size_t max_body) {
@@ -560,15 +530,19 @@ Applied apply(const Bundle& b, Ops& ops, const std::string& source, const std::s
     }
     for (auto& c : b.channels) {
         auto have = ops.channels().get(c.name);
+        Channel n;
         if (!have) {
-            a.need_frequency.push_back(c.name);
-            continue;
+            // A channel this box does not hold: added by its label entry, in the bundle's service.
+            n.name = c.name;
+            n.world = service;
+            n.use = c.use;
+            n.source = source;
+        } else {
+            if (have->world != service) continue;  // kept for another service: this bundle leaves it
+            n = *have;
+            if (!c.use.empty()) n.use = c.use;
+            if (n.use == have->use) continue;
         }
-        if (have->world != service) continue;  // kept for another service: this bundle leaves it
-        Channel n = *have;
-        if (!c.mode.empty()) n.mode = c.mode;
-        if (!c.use.empty()) n.use = c.use;
-        if (n.mode == have->mode && n.use == have->use) continue;
         std::string err;
         if (ops.channels().put(n, &err)) ++a.channels_updated;
         else a.problems.push_back("channel " + c.name + ": " + err);

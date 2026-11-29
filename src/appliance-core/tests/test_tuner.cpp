@@ -176,8 +176,7 @@ static TunerTiming fast() {
 static Channel chan(const std::string& name, int64_t hz, int rx, int tx) {
     Channel c;
     c.name = name;
-    c.hz = hz;
-    c.mode = "USB";
+    c.tuner_hz = hz;  // the plan file's old column: the tuner's departure (docs/api.md)
     c.world = "mars";
     c.ant_rx = rx;
     c.ant_tx = tx;
@@ -214,6 +213,16 @@ static void plan_file(const fs::path& dir) {
     ChannelPlan reread(p.string());
     CHECK(reread.load(&err));
     CHECK(reread.get("P1")->ant_rx == 1 && reread.get("P1")->ant_tx == 2 && reread.get("P2")->ant_tx == 1);
+    // Labels only: the old frequency column is carried over unchanged, never
+    // taken from a put (S1 is new: none), and the file before the first write is kept.
+    CHECK(reread.get("P1")->tuner_hz == 5000000 && reread.get("P2")->tuner_hz == 10000000);
+    CHECK(reread.get("S1") && reread.get("S1")->tuner_hz == 0);
+    CHECK(reread.get("P1")->legacy_mode == "USB");
+    std::ifstream kept(p.string() + ".pre-labels");
+    std::string first;
+    std::getline(kept, first);
+    std::getline(kept, first);
+    CHECK(first == "P1|5000000|USB|PRIMARY|card");
 }
 
 // ---------------------------------------------------------------- the CHANNEL form

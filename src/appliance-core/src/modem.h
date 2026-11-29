@@ -12,6 +12,9 @@ namespace pna {
 // name), the waveform ("110A", "110D"...), and its sha256 when the modem gave one.
 struct ModemDecode {
     std::string bytes, source, waveform, sha256;
+    // The capture's own sidecar (CAPTURE.json): the channel it was heard on, by
+    // label, and its service, when the engine wrote them. Never a dial.
+    std::string label, service;
 };
 
 class ModemDriver {

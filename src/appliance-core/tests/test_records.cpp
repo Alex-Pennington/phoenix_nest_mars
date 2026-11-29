@@ -1,11 +1,10 @@
 // The station's records from the kiosk (phoenix_nest_mars#3).
 //
-// 1. CHANNELS (Alex's ruling 4 of 2026-11-26, asks 27 and 29): channels_get_full
-//    is the one reply with a frequency; channels_list and every other reply
-//    stay frequency-free. channel_put keeps a frequency left out and refuses
-//    one sent empty.
-// 2. Each channel's world (mars or amateur) and HFLink label (v1.9). The core's
-//    nets, call-ups and keying use only MARS channels (ask 40).
+// 1. CHANNELS, labels only (greybeard-ale #18 stage 2): no reply carries a
+//    frequency or a mode, channel_put takes none (an older client's is
+//    ignored with a note), and a plan file's old columns are carried over.
+// 2. Each channel's service and HFLink label. A net or call-up of another
+//    service on a channel is a crossing.
 // 3. Ask 26: a kind of record the host locked is refused at every call that
 //    changes it, a form's action included.
 // 4. Ask 28: gale-rx's schedule files, written from the net schedules.
@@ -42,6 +41,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // A frequency left in text as a number of its own.
+bool contains(const std::string& s, const std::string& w) { return s.find(w) != std::string::npos; }
 bool leaks(const std::string& text, const std::string& needle) {
     for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
         const size_t end = at + needle.size();
@@ -144,35 +144,35 @@ void channels(const fs::path& dir) {
     Core& c = *A.core;
     std::string raw, all;
     // A new channel names its service: none is never read as MARS.
-    JsonValue r = api(c, {{"cmd", "channel_put"}, {"name", "p1"}, {"frequency", "5000"}, {"use", "primary"}}, &raw);
+    JsonValue r = api(c, {{"cmd", "channel_put"}, {"name", "p1"}, {"use", "primary"}}, &raw);
     CHECK(!ok(r) && str(r, "error").find("service") != std::string::npos && !A.ops->channels().get("P1"));
-    r = api(c, {{"cmd", "channel_put"}, {"name", "p1"}, {"frequency", "5000"}, {"use", "primary"}, {"world", "mars"}}, &raw);
+    r = api(c, {{"cmd", "channel_put"}, {"name", "p1"}, {"use", "primary"}, {"world", "mars"}}, &raw);
     all += raw;
     CHECK(ok(r) && str(r, "result") == "added" && str(r, "world") == "mars" && str(r, "label").empty());
+    CHECK(!r.get("mode") && !r.get("frequency_changed") && !r.get("ignored"));
 
-    // A change to the port alone keeps the frequency: no retyping.
-    r = api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"ant_tx", "2"}}, &raw);
+    // Labels only: an older client's frequency, unit and mode are ignored with
+    // a note, never stored (one release).
+    r = api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", "5000"}, {"unit", "khz"}, {"mode", "LSB"},
+                {"ant_tx", "2"}}, &raw);
     all += raw;
-    CHECK(ok(r) && str(r, "result") == "replaced" && !yes(r, "frequency_changed") && num(r, "ant_tx") == 2);
-    CHECK(A.ops->channels().get("P1")->hz == 5000000 && A.ops->channels().get("P1")->use == "PRIMARY");
+    CHECK(ok(r) && str(r, "result") == "replaced" && num(r, "ant_tx") == 2 && arr(r, "ignored").size() == 3);
+    CHECK(contains(str(r, "note"), "station controller") && A.ops->channels().get("P1")->tuner_hz == 0);
+    CHECK(A.ops->channels().get("P1")->legacy_mode.empty() && A.ops->channels().get("P1")->use == "PRIMARY");
     // The same again is "same".
     CHECK(str(api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"ant_tx", "2"}}), "result") == "same");
-    // Sent empty, it is refused, and the channel is as it was.
-    r = api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", ""}, {"ant_tx", "1"}});
-    CHECK(!ok(r) && A.ops->channels().get("P1")->hz == 5000000 && A.ops->channels().get("P1")->ant_tx == 2);
-    // A new channel needs one.
-    CHECK(!ok(api(c, {{"cmd", "channel_put"}, {"name", "P2"}, {"mode", "USB"}})) && !A.ops->channels().get("P2"));
+    // A new channel needs no frequency: its label entry alone.
+    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "P2"}, {"service", "mars"}})) && A.ops->channels().get("P2"));
+    CHECK(ok(api(c, {{"cmd", "channel_remove"}, {"name", "P2"}})));
 
     // An amateur channel with its HFLink label.
-    r = api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"frequency", "15000"}, {"world", "Amateur"},
-                {"label", "hfl-x1"}}, &raw);
+    r = api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"world", "Amateur"}, {"label", "hfl-x1"}}, &raw);
     all += raw;
     CHECK(ok(r) && str(r, "world") == "amateur" && str(r, "label") == "HFL-X1");
-    // Left out, world and label are kept; a mode change alone keeps both.
-    r = api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"mode", "usb"}}, &raw);
+    // Left out, world and label are kept.
+    r = api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"use", "calling"}}, &raw);
     all += raw;
-    CHECK(ok(r) && str(r, "world") == "amateur" && str(r, "label") == "HFL-X1" && !yes(r, "frequency_changed"));
-    CHECK(A.ops->channels().get("A1")->hz == 15000000);
+    CHECK(ok(r) && str(r, "world") == "amateur" && str(r, "label") == "HFL-X1");
     // What it refuses: a world it doesn't know, a label shaped like a frequency.
     CHECK(!ok(api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"world", "cb"}})));
     CHECK(!ok(api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"label", "15.000"}})));
@@ -182,59 +182,53 @@ void channels(const fs::path& dir) {
     CHECK(api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"label", ""}}).get("label")->s.empty());
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"label", "HFL-X1"}})));
 
-    // channels_list: world and label, never a frequency.
-    r = api(c, {{"cmd", "channels_list"}}, &raw);
-    all += raw;
-    const JsonValue* a1 = row(r, "channels", "name", "A1");
-    CHECK(ok(r) && a1 && str(*a1, "world") == "amateur" && str(*a1, "label") == "HFL-X1" && !a1->get("frequency_hz"));
-    CHECK(!leaks(all, "5000") && !leaks(all, "15000") && !leaks(all, "5000000") && !leaks(all, "15000000"));
-
-    // channels_get_full: the one reply with each frequency.
-    r = api(c, {{"cmd", "channels_get_full"}}, &raw);
-    const JsonValue* p1 = row(r, "channels", "name", "P1");
-    a1 = row(r, "channels", "name", "A1");
-    CHECK(ok(r) && p1 && a1 && num(*p1, "frequency_hz") == 5000000 && num(*a1, "frequency_hz") == 15000000);
-    CHECK(str(*p1, "world") == "mars" && str(*a1, "label") == "HFL-X1" && num(*p1, "ant_tx") == 2);
-    // Its read is logged, with no frequency.
-    std::string log;
-    JsonValue events = api(c, {{"cmd", "log"}, {"after", "0"}, {"limit", "1000"}});
-    for (auto& e : arr(events, "events")) log += str(e, "text") + "\n";
-    CHECK(log.find("channels_get_full") != std::string::npos && !leaks(log, "5000000") && !leaks(log, "15000000"));
-
-    // docs/api.md, Services: a channel carries `service` in channels_list,
-    // channels_get_full and channel_put's reply. It is the value the plan
-    // holds, as it is stored; `world` carries the same for one release.
+    // channels_list and the retired channels_get_full: the same rows, with no
+    // frequency and no mode; `service`, and `world` for one release.
     for (const char* cmd : {"channels_list", "channels_get_full"}) {
-        r = api(c, {{"cmd", cmd}});
+        r = api(c, {{"cmd", cmd}}, &raw);
+        all += raw;
         CHECK(ok(r) && arr(r, "channels").size() == 2);
         for (auto& ch : arr(r, "channels")) {
             auto held = A.ops->channels().get(str(ch, "name"));
             CHECK(held && ch.get("service") && str(ch, "service") == held->world);
             CHECK(ch.get("world") && str(ch, "world") == str(ch, "service"));
+            CHECK(!ch.get("frequency_hz") && !ch.get("mode"));
         }
     }
-    r = api(c, {{"cmd", "channel_put"}, {"name", "A2"}, {"frequency", "15100"}, {"service", "amateur"}});
+    CHECK(contains(str(api(c, {{"cmd", "channels_get_full"}}), "note"), "station controller"));
+    const JsonValue cl = api(c, {{"cmd", "channels_list"}});
+    const JsonValue* a1 = row(cl, "channels", "name", "A1");
+    CHECK(a1 && str(*a1, "world") == "amateur" && str(*a1, "label") == "HFL-X1");
+    CHECK(!leaks(all, "5000") && !leaks(all, "LSB"));
+    r = api(c, {{"cmd", "channel_put"}, {"name", "A2"}, {"service", "amateur"}});
     CHECK(ok(r) && str(r, "result") == "added" && str(r, "service") == "amateur" && str(r, "world") == "amateur");
-    CHECK(A.ops->channels().get("A2") && A.ops->channels().get("A2")->world == "amateur");
-    r = api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"use", "primary"}});
-    CHECK(ok(r) && str(r, "service") == "mars" && str(r, "world") == "mars");
     CHECK(ok(api(c, {{"cmd", "channel_remove"}, {"name", "A2"}})));
 
-    // The plan's file keeps the service and label; a record written before
-    // them has no service (never a default) and no label.
+    // A plan written before keeps its frequency and mode columns, carried over
+    // unread on every write; a record written before services has none.
     {
         std::ofstream f(dir / "ch" / "old.channels");
         f << "PNA CHANNEL PLAN 1\nP9|5000000|USB|PRIMARY|CARD|1|2\n";
     }
-    ChannelPlan old((dir / "ch" / "old.channels").string());
-    CHECK(old.load(nullptr) && old.get("P9") && old.get("P9")->world.empty() && old.get("P9")->label.empty() &&
-          old.get("P9")->ant_tx == 2);
+    {
+        ChannelPlan old((dir / "ch" / "old.channels").string());
+        CHECK(old.load(nullptr) && old.get("P9") && old.get("P9")->world.empty() && old.get("P9")->label.empty() &&
+              old.get("P9")->ant_tx == 2);
+        Channel nine = *old.get("P9");
+        nine.world = "mars";
+        nine.tuner_hz = 7000000;  // never taken from a put
+        nine.legacy_mode = "LSB";
+        CHECK(old.put(nine, nullptr));
+        std::ifstream f(dir / "ch" / "old.channels");
+        std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(contains(body, "P9|5000000|USB|PRIMARY|CARD|1|2|mars|"));
+        CHECK(fs::exists(dir / "ch" / "old.channels.pre-labels"));
+    }
     ChannelPlan again((dir / "ch" / "NCS-A.channels").string());
     CHECK(again.load(nullptr) && again.get("A1")->world == "amateur" && again.get("A1")->label == "HFL-X1");
-    // An amateur channel is never a MARS designator; it is shown by its label.
-    CHECK(A.ops->channels().designator_for(15000000).empty() && A.ops->channels().designator_for(5000000) == "P1");
-    CHECK(A.ops->channels().display_name_for(15000000) == "HFL-X1" &&
-          A.ops->channels().display_name_for(5000000) == "P1");
+    // A channel is found by its label, else its designator.
+    CHECK(A.ops->channels().by_label("hfl-x1") && A.ops->channels().by_label("hfl-x1")->name == "A1");
+    CHECK(A.ops->channels().by_label("P1") && !A.ops->channels().by_label("NONE"));
 
     // The CHANNEL form: an amateur channel opens with its world and label,
     // and a change to the port alone keeps the frequency.
@@ -244,9 +238,9 @@ void channels(const fs::path& dir) {
         if (str(f, "key") == "service") world = str(f, "value");
         if (str(f, "key") == "label") label = str(f, "value");
     }
-    CHECK(ok(r) && world == "amateur" && label == "HFL-X1" && !leaks(raw, "15000"));
+    CHECK(ok(r) && world == "amateur" && label == "HFL-X1");
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "A1"}, {"ant_rx", "2"}});
-    CHECK(ok(r) && A.ops->channels().get("A1")->hz == 15000000 && A.ops->channels().get("A1")->ant_rx == 2 &&
+    CHECK(ok(r) && A.ops->channels().get("A1")->ant_rx == 2 &&
           A.ops->channels().get("A1")->world == "amateur");
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P5"}});
     CHECK(!ok(r) && !A.ops->channels().get("P5"));
@@ -272,8 +266,8 @@ void channels(const fs::path& dir) {
     r = api(c, {{"cmd", "net_open"}, {"name", "TEST NET"}, {"channel", "P1"}, {"roster", "STA-B"}});
     CHECK(ok(r));
     // A call-up names ACP 126's three-letter channel.
-    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "AMX"}, {"frequency", "15000"}, {"world", "amateur"}})));
-    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "QXA"}, {"frequency", "5000"}, {"world", "mars"}})));
+    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "AMX"}, {"world", "amateur"}})));
+    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "QXA"}, {"world", "mars"}})));
     r = api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "AMX"}});
     CHECK(!ok(r) && str(r, "error").find("crossing") != std::string::npos && str(r, "error").find("amateur") != std::string::npos);
     CHECK(ok(api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "QXA"}})));
@@ -285,7 +279,7 @@ void channels(const fs::path& dir) {
 void locks(const fs::path& dir) {
     Box A = open_box(dir / "lock", "NCS-A");
     Core& c = *A.core;
-    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"frequency", "5000"}, {"world", "mars"}})));
+    CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"world", "mars"}})));
     std::string err;
     CHECK(!records::set_locked({"channels", "nothing"}, &err) && err.find("nothing") != std::string::npos);
     CHECK(records::locked().empty());
@@ -326,17 +320,14 @@ void locks(const fs::path& dir) {
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P1"}, {"use", "PRIMARY"}});
     CHECK(ok(r) && A.ops->channels().get("P1")->use == "PRIMARY");
     CHECK(A.ops->channels().get("P1")->ant_tx == 2 && A.ops->channels().get("P1")->ant_rx == 2);
-    // The mode too (gale-key keys by the declared sideband): left out or
-    // blank on the form, a held LSB stays LSB.
+    // A mode is the station controller's: one sent is ignored, never stored.
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "P1"}, {"mode", "LSB"}})));
     CHECK(ok(api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P1"}, {"use", "SECONDARY"}})));
-    CHECK(A.ops->channels().get("P1")->mode == "LSB" && A.ops->channels().get("P1")->use == "SECONDARY");
-    CHECK(ok(api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P1"}, {"mode", ""}})));
-    CHECK(A.ops->channels().get("P1")->mode == "LSB");
+    CHECK(A.ops->channels().get("P1")->legacy_mode.empty() && A.ops->channels().get("P1")->use == "SECONDARY");
     // A new channel with none given takes port 1.
-    CHECK(ok(api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P7"}, {"frequency", "7000"}, {"world", "MARS"}})));
+    CHECK(ok(api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P7"}, {"service", "mars"}})));
     CHECK(A.ops->channels().get("P7") && A.ops->channels().get("P7")->ant_tx == 1 &&
-          A.ops->channels().get("P7")->ant_rx == 1 && A.ops->channels().get("P7")->mode == "USB");
+          A.ops->channels().get("P7")->ant_rx == 1 && A.ops->channels().get("P7")->legacy_mode.empty());
     A.core->stop();
 }
 

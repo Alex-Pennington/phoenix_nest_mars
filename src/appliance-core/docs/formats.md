@@ -98,24 +98,21 @@ One row per channel. It fills the station's channel plan.
 | Field | Header names |
 |---|---|
 | Designator (required) | Channel, Chan, CH, DES, Designator, Channel Name, ID |
-| Frequency (required) | Frequency, Freq, kHz, MHz, Freq (kHz), QRG, Dial |
-| Mode | Mode, Emission, Sideband |
+| Frequency (read past) | Frequency, Freq, kHz, MHz, Freq (kHz), QRG, Dial |
+| Mode (read past) | Mode, Emission, Sideband |
 | Use | Use, Purpose, Net, Name, Remarks, Notes |
 
-- Frequencies are read as MHz below 1000 (`5.000`), kHz from 1000
-  (`5000.0`), and Hz from a million, unless the header or the cell says the
-  unit (`Freq (kHz)`, `5 MHz`). Anything from 100 kHz to 3 GHz is accepted.
 - A designator is 1 to 12 letters, digits or `-`, with at least one letter.
   A designator that looks like a frequency is refused.
 
-**Frequencies are controlled.** They go into one file beside the database
-(`NAME.channels`, readable only by the engine), and nowhere else. The import's
-reply, `channels_list`, the log, the book, schedules and every message name
-channels by designator only. The one exception is `channels_get_full`, the
-read behind gale-web's CHANNELS screen (Alex's ruling 4 of 2026-11-26). Problems with a row are reported by row number
-and designator, never by frequency. The plan is there so the radio side can
-tune by designator; how greybeard-ale reads it is still to be agreed with
-them.
+**The core keeps channel labels only** (Network layer; greybeard-ale #18,
+stage 2). A frequency card's frequency and mode columns are recognised so the
+right column is taken as the designator, then read past: no frequency or mode
+is stored, served or logged, and the reply counts them in
+`frequencies_withheld`. Each channel is stored by its designator, use and
+service. Frequencies and modes are the station controller's channel table of
+record. Problems with a row are reported by row number and designator, never
+by frequency.
 
 ## Net schedule
 
@@ -140,11 +137,9 @@ One row per net. It fills the net schedules (`sched_list`).
   (`7:00 PM ET`) is refused for that row, not guessed at.
 - **Length** from an End column, or Duration in minutes or hours (`90 min`,
   `1 hr`). One hour when neither is given.
-- **Channel:** a schedule should name the channel's designator. When it gives
-  a frequency instead, the import looks it up in the channel plan and stores
-  the designator. A frequency the plan doesn't hold is never stored: the row
-  imports with no channel, and `frequencies_withheld` counts it. So load the
-  frequency card first.
+- **Channel:** a schedule should name the channel's designator. A frequency
+  given instead is never read or stored (the core keeps channel labels only):
+  the row imports with no channel, and `frequencies_withheld` counts it.
 
 ## Checkerboard
 

@@ -1981,11 +1981,8 @@ ChannelNames::ChannelNames(Core& core) : core_(core) {
 std::string ChannelNames::name(double khz) const { return name_hz(std::llround(khz * 1000)); }
 
 std::string ChannelNames::name_hz(int64_t hz) const {
-    if (Ops* ops = core_.ops()) {
-        // A MARS channel by its designator, an amateur one by its HFLink label.
-        std::string d = ops->channels().display_name_for(hz);
-        if (!d.empty()) return d;
-    }
+    // The core's plan holds no dial (labels only): a dial a scanner's file
+    // gives is named by that scanner's own plan, never by the core's.
     for (auto& [h, l] : labels_)
         if (std::llabs(h - hz) <= 1) return l;
     for (size_t w = 0; w < windows_.size(); ++w)
@@ -1996,12 +1993,13 @@ std::string ChannelNames::name_hz(int64_t hz) const {
 
 std::string ChannelNames::service(double khz) const {
     int64_t hz = std::llround(khz * 1000);
-    if (Ops* ops = core_.ops()) {
-        std::string s = ops->channels().service_for(hz);
-        if (!s.empty()) return s;
-    }
     for (auto& [h, w] : services_)
         if (std::llabs(h - hz) <= 1) return w;
+    // Else the core's plan channel with the scanner plan's label for that dial.
+    if (Ops* ops = core_.ops())
+        for (auto& [h, l] : labels_)
+            if (std::llabs(h - hz) <= 1)
+                if (auto c = ops->channels().by_label(l)) return c->world;
     return "";
 }
 
@@ -2458,9 +2456,11 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
         // A designator in the station's channel plan, or a "W<w>C<c>" place:
         // the kHz go to the local socket only.
         std::optional<int64_t> want;
+        // A channel in the core's plan goes as its label (the scanner's own
+        // name for it): the core holds no dial for it.
         if (Ops* ops = core.ops())
-            if (auto c = ops->channels().get(ch)) want = c->hz;
-        if (!want && ch.size() >= 4 && (ch[0] == 'W' || ch[0] == 'w')) {
+            if (auto c = ops->channels().get(ch)) ch = c->label.empty() ? c->name : c->label;
+        if (ch.size() >= 4 && (ch[0] == 'W' || ch[0] == 'w')) {
             size_t cpos = ch.find_first_of("Cc");
             try {
                 if (cpos != std::string::npos && cpos > 1) {
