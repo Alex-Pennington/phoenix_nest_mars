@@ -8,6 +8,8 @@
 #include "../src/api_key.h"
 #include "../src/api_steps.h"
 #include "../src/gale_key.h"
+#include "../src/net.h"
+#include "../src/web_server.h"
 #include "radio_calls_fixture.h"
 
 #include <atomic>
@@ -25,6 +27,7 @@ class FakeController : public pna::GaleKeyLink {
 public:
     std::map<std::string, std::string> replies;  // by cmd; the default for each is below
     bool answer = true;
+    std::atomic<int> hold_step_ms{0};  // a `step` answered only after this long (a key running)
     pna::GaleKeyReply call(const std::string& request) override { return reply(request, 5000); }
     pna::GaleKeyReply call_within(const std::string& request, int timeout_ms) override {
         return reply(request, timeout_ms);
@@ -75,6 +78,7 @@ private:
         }
         pna::GaleKeyReply r;
         r.reached = true;
+        if (cmd == "step" && hold_step_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(hold_step_ms.load()));
         if (!answer) {
             r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms";
             return r;
@@ -119,6 +123,52 @@ public:
 };
 
 std::string err_of(const pna::JsonValue& v) { return str(v, "error"); }
+
+// A WebSocket client on the core's web port (as gale-web is).
+struct Ws {
+    int fd = -1;
+    std::string buf;
+};
+Ws ws_open(uint16_t port) {
+    Ws w;
+    w.fd = pna::tcp_connect("127.0.0.1", port, 2000);
+    pna::send_all(w.fd, "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+                            "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://127.0.0.1:" +
+                            std::to_string(port) + "\r\n\r\n");
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (w.buf.find("\r\n\r\n") == std::string::npos && std::chrono::steady_clock::now() < until)
+        if (pna::wait_readable(w.fd, 200) == 1 && pna::read_some(w.fd, w.buf) <= 0) break;
+    size_t e = w.buf.find("\r\n\r\n");
+    if (e != std::string::npos) w.buf.erase(0, e + 4);
+    return w;
+}
+void ws_send(Ws& w, const std::string& text) { pna::send_all(w.fd, pna::web::make_client_frame(1, text)); }
+// One text frame's payload, or "" when none came within timeout_ms (replies here are short).
+std::string ws_read(Ws& w, int timeout_ms) {
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        if (w.buf.size() >= 2) {
+            uint64_t len = static_cast<unsigned char>(w.buf[1]) & 0x7f;
+            size_t at = 2;
+            bool have = len < 127;
+            if (len == 126) {
+                have = w.buf.size() >= 4;
+                if (have) len = (static_cast<unsigned char>(w.buf[2]) << 8) | static_cast<unsigned char>(w.buf[3]);
+                at = 4;
+            }
+            if (have && w.buf.size() >= at + len) {
+                std::string p = w.buf.substr(at, len);
+                w.buf.erase(0, at + len);
+                return p;
+            }
+        }
+        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return "";
+        if (pna::wait_readable(w.fd, static_cast<int>(left.count())) != 1 || pna::read_some(w.fd, w.buf) <= 0)
+            return "";
+    }
+}
 
 struct Clock {
     std::atomic<double> t{1000.0};
@@ -483,6 +533,64 @@ int main() {
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
         CHECK(!okv(v) && contains(str(v, "why"), "isn't running"));
         core->set_gale_key(gk);
+    }
+
+    // ---- While a bench key runs (step_confirm waiting on the controller),
+    // the same kiosk socket's steps poll answers within its timeout; the
+    // step's reply comes when the key ends, matched by rid, and it is still
+    // that socket's step (its token bound to that socket).
+    {
+        std::unique_ptr<pna::WebServer> web;
+        uint16_t port = 0;
+        for (int i = 0; i < 50 && !web; ++i) {
+            const uint16_t p = static_cast<uint16_t>(20000 + (::getpid() * 13 + i * 137) % 30000);
+            auto x = std::make_unique<pna::WebServer>(p, (s.dir / "no-web-root").string(),
+                                                      [&core](const std::string& l) { return pna::ApiServer::handle(*core, l); });
+            if (x->start()) {
+                web = std::move(x);
+                port = p;
+            }
+        }
+        CHECK(web != nullptr);
+        if (web) {
+            Ws w = ws_open(port), other = ws_open(port);
+            ws_send(w, R"({"cmd":"step_prepare","step":"bench","service":"amateur","rid":1})");
+            pna::JsonValue v = parsed(ws_read(w, 3000));
+            const std::string sp = str(v, "prepare_id");
+            CHECK(okv(v) && nm(v, "rid") == 1 && !sp.empty());
+            clock.add(1);
+            // Another socket still can't take this socket's step.
+            ws_send(other, R"({"cmd":"step_confirm","prepare_id":")" + sp + R"(","answer":"y","confirm":"Y","rid":9})");
+            v = parsed(ws_read(other, 3000));
+            CHECK(!okv(v) && contains(err_of(v), "another connection") && gk->held_step(sp) == "bench");
+            ctl->hold_step_ms = 3000;
+            ctl->replies["steps"] = R"({"ok":true,"ptt":"rts","next":"ptt_line","held":null})";
+            ctl->replies["step"] = R"({"ok":true,"exit":0,"reason":"","keyed":true,"keyed_s":5.0,"unkey":"sent"})";
+            const auto t0 = std::chrono::steady_clock::now();
+            ws_send(w, R"({"cmd":"step_confirm","prepare_id":")" + sp + R"(","answer":"y","confirm":"Y","rid":2})");
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            ws_send(w, R"({"cmd":"steps","rid":3})");
+            ws_send(w, R"({"cmd":"status","rid":4})");
+            pna::JsonValue a = parsed(ws_read(w, 2000));
+            pna::JsonValue b = parsed(ws_read(w, 2000));
+            const double polled = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            CHECK(nm(a, "rid") == 3 && okv(a) && has(a, "steps"));
+            CHECK(nm(b, "rid") == 4 && okv(b));
+            CHECK(polled < 2.5);  // answered while the key ran, not after it
+            pna::JsonValue c = parsed(ws_read(w, 6000));
+            const double keyed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            CHECK(nm(c, "rid") == 2 && okv(c) && bl(c, "keyed") && keyed >= 2.9);
+            ctl->hold_step_ms = 0;
+            ctl->replies.erase("step");
+            ctl->replies.erase("steps");
+            // A frame without rid is still answered in order, inline.
+            CHECK(!pna::web::waits_on_controller(R"({"cmd":"step_confirm","prepare_id":"SP-0"})"));
+            CHECK(pna::web::waits_on_controller(R"({"cmd":"step_confirm","prepare_id":"SP-0","rid":5})"));
+            CHECK(!pna::web::waits_on_controller(R"({"cmd":"steps","rid":5})"));
+            ::close(w.fd);
+            ::close(other.fd);
+            web->stop();
+        }
     }
 
     // ---- Training: every step call refused, nothing sent.
