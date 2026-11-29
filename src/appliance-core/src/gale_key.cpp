@@ -308,10 +308,10 @@ std::string GaleKey::air_request(const char* cmd, const KeyItem& it, const std::
     return w.str();
 }
 
-std::string GaleKey::new_id() {
+std::string GaleKey::new_id(const char* prefix) {
     static const char* hex = "0123456789abcdef";
     std::random_device rd;
-    std::string id = "KP-";
+    std::string id = prefix;
     for (int i = 0; i < 16; ++i) id += hex[rd() & 15];
     return id;
 }
@@ -491,11 +491,17 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
     return p;
 }
 
-bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error) {
+bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error, bool step) {
     std::lock_guard<std::mutex> g(mu_);
     auto it = held_.find(prepare_id);
     if (it == held_.end()) {
         if (error) *error = "no such y dialog held (cancelled, used or expired): open it again";
+        return false;
+    }
+    if ((it->second.kind == "step") != step) {
+        if (error)
+            *error = step ? "that is not a step's dialog: confirm it with key_confirm"
+                          : "that is a step's dialog: confirm it with step_confirm";
         return false;
     }
     const double now = clock_();
@@ -520,7 +526,57 @@ bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error)
 bool GaleKey::cancel(const std::string& prepare_id) {
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
-    return held_.erase(prepare_id) > 0;
+    auto it = held_.find(prepare_id);
+    if (it == held_.end() || it->second.kind == "step") return false;
+    held_.erase(it);
+    return true;
+}
+
+double GaleKey::now() {
+    std::lock_guard<std::mutex> g(mu_);
+    return clock_();
+}
+
+std::string GaleKey::hold_step(Held h, double sent_at, double life_s, int* expires_s) {
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    for (auto x = held_.begin(); x != held_.end();) {
+        if (x->second.kind == "step" && x->second.step == h.step) x = held_.erase(x);
+        else ++x;
+    }
+    h.kind = "step";
+    h.conn = KeyConnection::current();
+    h.id = new_id("SP-");
+    h.at = clock_();
+    h.until = sent_at + std::min(life_s, kGaleKeyTokenS);
+    if (expires_s) *expires_s = std::max(0, static_cast<int>(h.until - h.at));
+    held_[h.id] = h;
+    return h.id;
+}
+
+GaleKey::StepDrop GaleKey::cancel_step(const std::string& prepare_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    auto it = held_.find(prepare_id);
+    if (it == held_.end() || it->second.kind != "step") return StepDrop::none;
+    if (it->second.conn != 0 && it->second.conn != KeyConnection::current()) return StepDrop::other_connection;
+    held_.erase(it);
+    return StepDrop::dropped;
+}
+
+std::string GaleKey::held_step(const std::string& prepare_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    auto it = held_.find(prepare_id);
+    return it == held_.end() || it->second.kind != "step" ? std::string() : it->second.step;
+}
+
+bool GaleKey::keying_step_held() {
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    for (auto& [id, h] : held_)
+        if (h.kind == "step" && (h.step == "bench" || h.step == "first_on_air")) return true;
+    return false;
 }
 
 size_t GaleKey::drop_connection(unsigned long long conn) {

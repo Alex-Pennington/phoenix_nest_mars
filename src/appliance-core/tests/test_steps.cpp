@@ -1,0 +1,438 @@
+// The station's steps through the station controller (docs/api.md, "Steps";
+// Network management): steps, step_prepare, step_confirm, step_cancel. A step
+// reaches the controller only from an operator's act: prepare, then confirm
+// with Y and the typed answer, on the connection that prepared it. The token
+// never leaves the core; a wrong answer spends it; nothing is sent by itself;
+// training sends nothing. Against a fake controller only. Every label, call
+// and value here is made up.
+#include "../src/api_key.h"
+#include "../src/api_steps.h"
+#include "../src/gale_key.h"
+#include "radio_calls_fixture.h"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+using namespace rc;
+
+namespace {
+
+const std::string kToken = "TOKEN-never-shown-0123";
+
+// The controller's local socket, as GaleKey reaches it.
+class FakeController : public pna::GaleKeyLink {
+public:
+    std::map<std::string, std::string> replies;  // by cmd; the default for each is below
+    bool answer = true;
+    pna::GaleKeyReply call(const std::string& request) override { return reply(request, 5000); }
+    pna::GaleKeyReply call_within(const std::string& request, int timeout_ms) override {
+        return reply(request, timeout_ms);
+    }
+    std::string where() const override { return "fake"; }
+    std::vector<std::string> got() {
+        std::lock_guard<std::mutex> g(mu);
+        return got_;
+    }
+    std::vector<int> timeouts() {
+        std::lock_guard<std::mutex> g(mu);
+        return timeouts_;
+    }
+    int count(const std::string& cmd) {
+        int n = 0;
+        for (auto& r : got())
+            if (contains(r, "\"cmd\":\"" + cmd + "\"")) ++n;
+        return n;
+    }
+    // The last request and its timeout; "" and -1 when none came.
+    std::string last_got() {
+        auto g = got();
+        return g.empty() ? std::string() : g.back();
+    }
+    int last_timeout() {
+        auto t = timeouts();
+        return t.empty() ? -1 : t.back();
+    }
+    int step_calls() { return count("steps") + count("step_prepare") + count("step") + count("step_cancel"); }
+    void clear() {
+        std::lock_guard<std::mutex> g(mu);
+        got_.clear();
+        timeouts_.clear();
+    }
+
+private:
+    std::mutex mu;
+    std::vector<std::string> got_;
+    std::vector<int> timeouts_;
+    pna::GaleKeyReply reply(const std::string& request, int timeout_ms) {
+        pna::JsonValue q;
+        pna::parse_json(request, q);
+        const std::string cmd = str(q, "cmd");
+        {
+            std::lock_guard<std::mutex> g(mu);
+            got_.push_back(request);
+            timeouts_.push_back(timeout_ms);
+        }
+        pna::GaleKeyReply r;
+        r.reached = true;
+        if (!answer) {
+            r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms";
+            return r;
+        }
+        std::string body;
+        if (replies.count(cmd)) body = replies[cmd];
+        else if (cmd == "status") body = R"({"ok":true})";
+        else if (cmd == "step_cancel") body = R"({"ok":true,"released":true})";
+        else if (cmd == "step_prepare") body = prepare_reply(str(q, "step"), str(q, "service"), str(q, "channel"));
+        else body = R"({"ok":false,"reason":"unknown cmd"})";
+        r.answered = pna::parse_json(body, r.body);
+        auto ok = r.body.get("ok");
+        r.ok = ok && ok->type == pna::JsonValue::Type::Bool && ok->b;
+        auto ex = r.body.get("exit");
+        if (ex && ex->type == pna::JsonValue::Type::Number) r.exit = static_cast<int>(ex->n);
+        r.reason = str(r.body, "reason");
+        return r;
+    }
+
+public:
+    // The controller's prepare reply (station-controller.md, "Local requests: the steps").
+    static std::string prepare_reply(const std::string& step, const std::string& service, std::string channel,
+                                     int expires_s = 120) {
+        if (channel.empty()) channel = "PRAC-SEND";
+        const bool keys = step == "bench" || step == "first_on_air";
+        const std::string phrase = step == "dummy_load" ? "DUMMY LOAD" : step == "ptt_line" ? "IT KEYED"
+                                   : step == "bench"    ? "y"
+                                                        : "ON AIR";
+        const std::string question = step == "bench" ? "This keys the radio into the dummy load: a 1000 Hz tone for 5 s on " +
+                                                           channel + " (" + service + "), PTT rts."
+                                                     : "The step's question.";
+        std::string confirm = R"({"kind":")" + std::string(keys ? (step == "bench" ? "bench" : "first") : "step") +
+                              R"(","step":")" + step + R"(","question":")" + question + R"(","phrase":")" + phrase + "\"";
+        if (keys)
+            confirm += R"(,"service":")" + service + R"(","channel":")" + channel +
+                       R"(","ptt":"rts","tone_hz":1000,"tone_s":5,"dial_hz":1111000)";
+        confirm += "}";
+        return R"({"ok":true,"exit":0,"step":")" + step + R"(","token":")" + kToken + R"(","expires_s":)" +
+               std::to_string(expires_s) + R"(,"question":")" + question + R"(","phrase":")" + phrase +
+               R"(","confirm":)" + confirm + "}";
+    }
+};
+
+std::string err_of(const pna::JsonValue& v) { return str(v, "error"); }
+
+struct Clock {
+    std::atomic<double> t{1000.0};
+    void add(double s) { t = t.load() + s; }
+};
+
+}  // namespace
+
+int main() {
+    pna::KeyConnection main_conn;  // the kiosk's connection, as the API server makes one per connection
+    Scratch s("pna_steps");
+    auto core = make_core(s.dir, "STA-A");
+    core->start();
+
+    // ---- No station controller set up: ok false with why; nothing taken.
+    {
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
+        CHECK(!okv(v) && contains(str(v, "why"), "controller-socket"));
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})"));
+        CHECK(!okv(v) && contains(err_of(v), "controller-socket"));
+    }
+
+    auto ctl = std::make_shared<FakeController>();
+    auto gk = std::make_shared<pna::GaleKey>(ctl, (s.dir / "outbox").string());
+    Clock clock;
+    gk->set_clock([&clock] { return clock.t.load(); });
+    core->set_gale_key(gk);
+
+    // ---- Nothing is sent by itself: status, key_status and time send no step.
+    {
+        api(*core, R"({"cmd":"status"})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(ctl->step_calls() == 0);
+    }
+
+    // ---- steps: the controller's reply as is, less any call or frequency.
+    {
+        ctl->replies["steps"] =
+            R"({"ok":true,"ptt":"rts","dummy_load":{"ok":true,"why":"","written":"2099-12-31T15:00:00Z","age_s":600,)"
+            R"("left_s":3000,"attested":"agent"},"bench":{"ok":true,"why":"","at":"2099-12-31T15:02:00Z","age_s":480,)"
+            R"("ptt":"rts","service":"amateur","channel":"PRAC-SEND","result":"keyed","keyed_s":5.4,"unkey":"sent",)"
+            R"("dial_hz":1111000,"frequency":"1.111 MHz"},"ptt_line":{"ok":false,"why":"the bench key on 1.111 MHz is old",)"
+            R"("written":null,"ptt":null,"attested":null},"first_on_air":{"ok":false,"why":"STA-A has no PTT_CONFIRMED",)"
+            R"("written":null,"attested":null,"id_call":"STA-A"},"next":"ptt_line",)"
+            R"("held":{"step":"bench","claim":"C-1a2b","service":"amateur","channel":"PRAC-SEND","state":"prepared","left_s":95}})";
+        std::string r = api(*core, R"({"cmd":"steps"})");
+        pna::JsonValue v = parsed(r);
+        const pna::JsonValue& st = sub(v, "steps");
+        CHECK(okv(v) && okv(st) && str(st, "next") == "ptt_line" && str(st, "ptt") == "rts");
+        CHECK(str(sub(st, "bench"), "result") == "keyed" && nm(sub(st, "bench"), "keyed_s") == 5.4);
+        CHECK(contains(r, "\"keyed_s\":5.4,") || contains(r, "\"keyed_s\":5.4}"));
+        CHECK(str(sub(st, "held"), "claim") == "C-1a2b" && nm(sub(st, "held"), "left_s") == 95);
+        CHECK(str(sub(st, "dummy_load"), "attested") == "agent" && nm(sub(st, "dummy_load"), "left_s") == 3000);
+        // No dial, no frequency, no call.
+        CHECK(!contains(r, "dial_hz") && !contains(r, "1111000") && !contains(r, "MHz") && !contains(r, "frequency\""));
+        CHECK(!contains(r, "STA-A") && !contains(r, "id_call"));
+        CHECK(has(sub(st, "ptt_line"), "why") && has(sub(st, "first_on_air"), "why"));
+        CHECK(ctl->count("steps") == 1 && ctl->last_timeout() == pna::kStepsReadMs);
+        CHECK(ctl->step_calls() == 1);  // a read sends nothing else
+        ctl->replies.erase("steps");
+    }
+
+    // ---- A radio that keys itself (no gale-key): steps answers with the
+    // controller's why, not a failure.
+    {
+        ctl->replies["steps"] = R"({"ok":false,"exit":2,"reason":"the radio is a radio head: it keys itself, and no gale-key keys it"})";
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
+        CHECK(okv(v) && !okv(sub(v, "steps")) && contains(str(sub(v, "steps"), "reason"), "no gale-key"));
+        ctl->replies.erase("steps");
+    }
+
+    // ---- No step without a prepare; the core checks before it sends.
+    ctl->clear();
+    {
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":"SP-0000000000000000","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "no such"));
+        v = parsed(api(*core, R"({"cmd":"step_confirm","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "prepare_id"));
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"tune"})"));
+        CHECK(!okv(v) && err_of(v) == "step is dummy_load, bench, ptt_line or first_on_air");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench"})"));
+        CHECK(!okv(v) && contains(err_of(v), "(service)"));
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"first_on_air"})"));
+        CHECK(!okv(v) && contains(err_of(v), "(service)"));
+        CHECK(ctl->step_calls() == 0);
+    }
+
+    // ---- A prepare: the token stays in the core; the summary for the screen.
+    std::string pid;
+    {
+        std::string r = api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})");
+        pna::JsonValue v = parsed(r);
+        pid = str(v, "prepare_id");
+        CHECK(okv(v) && pid.rfind("SP-", 0) == 0 && nm(v, "expires_s") == 120);
+        const pna::JsonValue& c = sub(v, "confirm");
+        CHECK(str(c, "kind") == "step" && str(c, "step") == "bench" && str(c, "phrase") == "y");
+        CHECK(str(c, "service") == "amateur" && str(c, "channel") == "PRAC-SEND" && str(c, "ptt") == "rts");
+        CHECK(nm(c, "tone_hz") == 1000 && nm(c, "tone_s") == 5);
+        CHECK(contains(str(c, "question"), "1000 Hz tone") && contains(str(c, "question"), "PRAC-SEND"));
+        CHECK(!contains(r, kToken) && !contains(r, "token") && !contains(r, "dial_hz") && !contains(r, "1111000"));
+        auto g = ctl->got();
+        CHECK(g.size() == 1 && g[0] == R"({"cmd":"step_prepare","step":"bench","service":"amateur"})");
+        CHECK(ctl->last_timeout() == pna::kStepPrepareMs);
+    }
+
+    // ---- The gate: Y, not too soon, the same connection, the right answer.
+    ctl->clear();
+    {
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "confirm=Y") && contains(err_of(v), "still held"));
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "too soon"));
+        clock.add(1);
+        // key_confirm never takes a step's dialog, and key_cancel never drops one.
+        v = parsed(api(*core, R"({"cmd":"key_confirm","prepare_id":")" + pid + R"(","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "step_confirm"));
+        v = parsed(api(*core, R"({"cmd":"key_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(okv(v) && !bl(v, "dropped"));
+        // Another connection: refused, and still held here.
+        std::string other;
+        std::thread t([&] {
+            pna::KeyConnection c2;
+            other = api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})");
+        });
+        t.join();
+        CHECK(!okv(parsed(other)) && contains(err_of(parsed(other)), "another connection"));
+        std::thread t2([&] {
+            pna::KeyConnection c2;
+            other = api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})");
+        });
+        t2.join();
+        CHECK(!okv(parsed(other)) && contains(err_of(parsed(other)), "another connection"));
+        CHECK(ctl->step_calls() == 0);
+        CHECK(gk->held_step(pid) == "bench");
+        // EMCON: a step that keys is refused, still held, nothing sent.
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"Y"})"))));
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON") && gk->held_step(pid) == "bench");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"first_on_air","service":"amateur"})"));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON"));
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
+        CHECK(ctl->step_calls() == 0);
+        // A wrong answer: refused, the token spent, the claim released, nothing keyed.
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"Y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "is not y") && contains(err_of(v), "spent"));
+        CHECK(ctl->count("step") == 0 && ctl->count("step_cancel") == 1);
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "no such"));
+        CHECK(ctl->count("step") == 0);
+    }
+
+    // ---- The act: the token and the typed answer go down; the key's result comes up.
+    ctl->clear();
+    {
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","channel":"PRAC-TWO"})")),
+                  "prepare_id");
+        CHECK(!pid.empty());
+        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur","channel":"PRAC-TWO"})");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":true,"exit":0,"reason":"","keyed":true,"keyed_s":5.4,"id_sent":false,)"
+                               R"("unkey":"sent","sha256":"ab","dial_hz":1111000})";
+        std::string r = api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})");
+        pna::JsonValue v = parsed(r);
+        CHECK(okv(v) && str(v, "step") == "bench" && bl(v, "keyed") && nm(v, "keyed_s") == 5.4 &&
+              str(v, "unkey") == "sent" && nm(v, "exit") == 0);
+        CHECK(!contains(r, kToken) && !contains(r, "dial_hz") && !has(v, "marker"));
+        CHECK(ctl->last_got() ==
+              R"({"cmd":"step","step":"bench","token":")" + kToken + R"(","phrase":"y"})");
+        CHECK(ctl->last_timeout() == pna::kStepKeyMs);
+        // Spent: the same prepare_id never goes down twice.
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && ctl->count("step") == 1);
+    }
+
+    // ---- first_on_air: its marker, or null with marker_why; a cut key passed on.
+    ctl->clear();
+    {
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"first_on_air","service":"amateur"})")), "prepare_id");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":true,"exit":0,"reason":"","keyed":true,"keyed_s":5.1,"unkey":"sent",)"
+                               R"("marker":null,"marker_why":"the approver did not answer"})";
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"ON AIR","confirm":"Y"})"));
+        CHECK(okv(v) && has(v, "marker") && sub(v, "marker").type == pna::JsonValue::Type::Null &&
+              str(v, "marker_why") == "the approver did not answer");
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":false,"exit":4,"reason":"EMCON came on: the key was cut","keyed":true,"keyed_s":2.0,"unkey":"sent"})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v) == "EMCON came on: the key was cut" && str(v, "reason") == err_of(v) &&
+              nm(v, "exit") == 4 && bl(v, "keyed") && str(v, "unkey") == "sent");
+        ctl->replies.erase("step");
+    }
+
+    // ---- The steps that key nothing: the marker; the act's own timeout.
+    ctl->clear();
+    {
+        std::string r = api(*core, R"({"cmd":"step_prepare","step":"dummy_load","service":"amateur","channel":"PRAC-TWO"})");
+        pid = str(parsed(r), "prepare_id");
+        CHECK(okv(parsed(r)) && str(sub(parsed(r), "confirm"), "phrase") == "DUMMY LOAD");
+        CHECK(!has(sub(parsed(r), "confirm"), "service"));
+        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"dummy_load"})");  // no service for it
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":true,"marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"2099-12-31T15:00:00Z"}})";
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(okv(v) && str(sub(v, "marker"), "name") == "DUMMY_LOAD_CONFIRMED");
+        CHECK(ctl->last_timeout() == pna::kStepActMs);
+        // A wrong answer of a step that keys nothing: spent, nothing sent at all.
+        ctl->clear();
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"ptt_line"})")), "prepare_id");
+        clock.add(1);
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"it keyed","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "is not IT KEYED"));
+        CHECK(ctl->count("step") == 0 && ctl->count("step_cancel") == 0 && gk->held_step(pid).empty());
+        ctl->replies.erase("step");
+    }
+
+    // ---- Expiry: gale-key's 120 s at most, and never past the controller's own.
+    ctl->clear();
+    {
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        clock.add(120.5);
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(!okv(v) && (contains(err_of(v), "expired") || contains(err_of(v), "no such")));
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("dummy_load", "", "", 30);
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})"));
+        pid = str(v, "prepare_id");
+        CHECK(okv(v) && nm(v, "expires_s") <= 30);
+        clock.add(30.5);
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(!okv(v) && (contains(err_of(v), "expired") || contains(err_of(v), "no such")));
+        ctl->replies.erase("step_prepare");
+        CHECK(ctl->count("step") == 0);
+    }
+
+    // ---- A cancel drops the token and sends step_cancel.
+    ctl->clear();
+    {
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(okv(v) && bl(v, "dropped") && bl(v, "released") && str(v, "prepare_id") == pid);
+        CHECK(ctl->last_got() == R"({"cmd":"step_cancel"})" && ctl->last_timeout() == pna::kStepCancelMs);
+        clock.add(1);
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && ctl->count("step") == 0);
+        // The controller's refusal of a cancel is passed on; the core's token is gone all the same.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        ctl->replies["step_cancel"] = R"({"ok":false,"exit":2,"reason":"the step's key is under way: it is released when the key ends"})";
+        v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(!okv(v) && bl(v, "dropped") && str(v, "reason") == "the step's key is under way: it is released when the key ends");
+        CHECK(gk->held_step(pid).empty());
+        ctl->replies.erase("step_cancel");
+        // A keying step held under another prepare_id: a stale cancel sends nothing.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})")), "prepare_id");
+        const int before = ctl->count("step_cancel");
+        v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":"SP-ffffffffffffffff"})"));
+        CHECK(okv(v) && !bl(v, "dropped") && ctl->count("step_cancel") == before);
+        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"))));
+    }
+
+    // ---- The controller's refusals, passed on as it gives them; nothing held.
+    ctl->clear();
+    {
+        ctl->replies["step_prepare"] = R"({"ok":false,"exit":2,"reason":"a step is under way"})";
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
+        CHECK(!okv(v) && err_of(v) == "a step is under way" && str(v, "reason") == "a step is under way" && nm(v, "exit") == 2);
+        CHECK(ctl->count("step_cancel") == 0);  // its claim is not ours to release
+        // A summary for another service or channel is not held, and the claim is released.
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("bench", "mars", "PRAC-TWO");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","channel":"PRAC-TWO"})"));
+        CHECK(!okv(v) && contains(err_of(v), "another service") && ctl->count("step_cancel") == 1);
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("bench", "amateur", "PRAC-THREE");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","channel":"PRAC-TWO"})"));
+        CHECK(!okv(v) && contains(err_of(v), "another channel") && ctl->count("step_cancel") == 2);
+        ctl->replies.erase("step_prepare");
+        // An unanswered prepare of a step that keys: its claim is released.
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
+        CHECK(!okv(v) && contains(err_of(v), "not prepared") && ctl->count("step_cancel") == 3);
+        pna::JsonValue st = parsed(api(*core, R"({"cmd":"steps"})"));
+        CHECK(!okv(st) && contains(str(st, "why"), "isn't answering"));
+        ctl->answer = true;
+        CHECK(ctl->count("step") == 0);
+    }
+
+    // ---- A controller socket with nothing on it: ok false with the why.
+    {
+        auto gone = std::make_shared<pna::GaleKey>(
+            std::make_shared<pna::GaleKeySocket>((s.dir / "no-controller.sock").string(), 500),
+            (s.dir / "outbox").string());
+        core->set_gale_key(gone);
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
+        CHECK(!okv(v) && contains(str(v, "why"), "isn't running"));
+        core->set_gale_key(gk);
+    }
+
+    // ---- Training: every step call refused, nothing sent.
+    ctl->clear();
+    {
+        CHECK(okv(parsed(api(*core, R"({"cmd":"training","on":"Y"})"))));
+        for (const char* q : {R"({"cmd":"steps"})", R"({"cmd":"step_prepare","step":"dummy_load"})",
+                              R"({"cmd":"step_confirm","prepare_id":"SP-0","answer":"y","confirm":"Y"})",
+                              R"({"cmd":"step_cancel","prepare_id":"SP-0"})"}) {
+            pna::JsonValue v = parsed(api(*core, q));
+            CHECK(!okv(v) && err_of(v) == pna::kStepsTraining && bl(v, "training"));
+        }
+        CHECK(okv(parsed(api(*core, R"({"cmd":"training","on":"N"})"))));
+        CHECK(ctl->step_calls() == 0);
+    }
+
+    // ---- Nothing by itself, at the end too: no step went down unasked.
+    ctl->clear();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(ctl->step_calls() == 0);
+
+    core->stop();
+    return check::report("test_steps");
+}
