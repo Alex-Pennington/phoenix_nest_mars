@@ -558,6 +558,26 @@ int main() {
             CHECK(str(st.arr[1], "address") == "GH4" && !bl(st.arr[1], "favourite"));
             CHECK(str(st.arr[2], "address") == "QQ9" && bl(st.arr[2], "favourite") && nm(st.arr[2], "heard") == 0);
         }
+        // From the word log, a station's last channel is its latest
+        // transmission's label when its rows carry one (as word_feed names
+        // it), else the plan's name for the dial.
+        {
+            std::string l1 = word(now - 2, 17532.975, "TIS", "AB1", 20.0, 2), l2 = word(now - 1.8, 17532.975, "DATA", "XY@", 20.0, 2);
+            l1.insert(1, R"("label":"CH-B",)");
+            l2.insert(1, R"("label":"CH-B",)");
+            const std::string lw = l1 + "\n" + l2 + "\n";
+            write(gale / "words-20991231.jsonl", lw);
+            JsonValue h = parsed(api(*core, R"({"cmd":"heard_stations"})"));
+            CHECK(sub(h, "stations").arr.size() >= 1 && str(sub(h, "stations").arr[0], "address") == "AB1XY" &&
+                  str(sub(h, "stations").arr[0], "last_channel") == "CH-B");
+            // A newer transmission without a label, on another dial: the plan's name.
+            write(gale / "words-20991231.jsonl", lw + word(now - 0.5, 17531.864, "TIS", "AB1") + "\n" +
+                                                     word(now - 0.2, 17531.864, "DATA", "XY@") + "\n");
+            h = parsed(api(*core, R"({"cmd":"heard_stations"})"));
+            CHECK(sub(h, "stations").arr.size() >= 1 && str(sub(h, "stations").arr[0], "address") == "AB1XY" &&
+                  str(sub(h, "stations").arr[0], "last_channel") == "W2C1");
+            write(gale / "words-20991231.jsonl", words);
+        }
         sqlite3* db = nullptr;
         CHECK(sqlite3_open((gale / "lqa.sqlite").c_str(), &db) == SQLITE_OK);
         std::string sql = "CREATE TABLE transmissions (id INTEGER PRIMARY KEY, khz REAL, start REAL, end REAL, caller TEXT, "
