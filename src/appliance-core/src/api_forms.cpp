@@ -77,6 +77,8 @@ std::vector<forms::Choice> choices(Core& core, const forms::Library& lib, const 
             add(s_of(e, "service"), s_of(e, "display_name"));
     } else if (src == "@channels") {
         for (auto& c : arr(held(core, flat({{"cmd", "channels_list"}})), "channels")) {
+            // A row of the table of record the plan does not hold is no channel here.
+            if (const JsonValue* h = c.get("held"); h && h->type == JsonValue::Type::Bool && !h->b) continue;
             std::string use = s_of(c, "use");
             add(s_of(c, "name"), s_of(c, "name") + (use.empty() ? "" : " " + use));
         }
@@ -179,7 +181,7 @@ std::map<std::string, std::string> prefill(Core& core, const forms::Library& lib
         v["members"] = joined(e, "members");
     } else if (kind == "channel") {
         for (auto& c : arr(held(core, flat({{"cmd", "channels_list"}})), "channels"))
-            if (s_of(c, "name") == k) {
+            if (s_of(c, "name") == k && !(c.get("held") && c.get("held")->type == JsonValue::Type::Bool && !c.get("held")->b)) {
                 v["name"] = k;
                 v["use"] = s_of(c, "use");
                 for (auto f : {"ant_rx", "ant_tx"}) {

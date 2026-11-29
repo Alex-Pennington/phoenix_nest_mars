@@ -179,6 +179,13 @@ the practice station has none (it answers with `"training":true` too). The
 scanner's orders (`scanner_hold` and the rest) still go to the practice
 station.
 
+The channel table of record is the real station's (Station files, "The channel
+table of record"): in training `channels_list` reads it from the real station's
+controller, read only, beside the practice station's plan, and `channel_put` and
+`channel_remove` are checked against it. `channels_reload` is refused: "training:
+the station's channels are not reloaded in practice", and nothing is sent to the
+controller.
+
 ## status
 
 `{"cmd":"status"}` →
@@ -885,8 +892,94 @@ available to copy.
 - `channels_list`: the channel plan as `channels`, each with `name` (the
   designator), `label` (its everyday label, such as an HFLink label, or
   ""), `service` (see Services), `world` (the same value, for one release),
-  `use`, `source`, `ant_rx` and `ant_tx`. No frequency and no mode: those are
-  the station controller's.
+  `use`, `source`, `ant_rx` and `ant_tx`, and, beside them, the station
+  controller's channel table of record (below). The plan holds no frequency
+  and no mode: those are the station controller's.
+
+### The channel table of record (Network management; stage 3)
+
+The station controller (greybeard-ale docs/station-controller.md, "The view and
+the reload") holds the channel table of record: each channel's label, service,
+mode and dial. The core keeps labels only. It reads the table by label, service
+and mode from the controller's reply on its controller socket
+(`controller-socket`), and stores nothing of that reply. No reply of the core
+carries a dial: a `dial_hz` the controller sends is dropped unread. The core
+passes a row's `mode` on for the screen only, and decides nothing by it.
+
+- `channels_list` asks the controller `{"cmd":"channels"}` on each call (about
+  1 s), and adds:
+  - to each plan row: `mode`, the table's mode for the row whose upper-cased
+    label is the designator, in the plan row's service, else null;
+    `in_record`, true when there is such a row; and `held`: true.
+  - after the plan rows, each row of the table the plan does not hold in its
+    service: `{name, label:"", service, world, use, source:"table of record",
+    ant_rx, ant_tx, mode, in_record:true, held:false, loadable}`. `name` is the
+    upper-cased label when that is a designator, else the label as given. `use`
+    is the row's (""), the ports the row's (1). `loadable` is true when a
+    `channels_reload` would put it in the plan.
+  - `record`, the table's state:
+    - `{state:"table of record", loaded_at, from, count, refused:[{file, why}]}`:
+      `loaded_at` and `from` (`start` or `reload`) say when the table in force
+      was read, and `refused` lists the files the controller refused then.
+    - `{state:"none", why}`: the controller has no table of record (its stage 1
+      fallback is not listed), or this station has no controller set up
+      (`controller-socket`); `why` says which.
+    - `{state:"not answering", why}`: the controller did not answer in time, or
+      answered `channels` with a refusal (an older controller has no
+      `channels`); `why` gives its reason.
+    With no table read, no row is added and each plan row has `mode` null and
+    `in_record` false.
+- `channels_reload {}` (an operator change) orders the controller
+  `{"cmd":"channels_reload"}` and waits up to about 10 s. The controller reads
+  its table again as the station user; it refuses the whole reload while a
+  claim is held or a send waits, or when a file is refused. A refusal is
+  `ok:false`, error "the station controller: REASON", with `refused` when the
+  controller lists files. No answer is `ok:false`, "the station controller isn't
+  answering: nothing reloaded". With no controller set up: "no station
+  controller is set up for this station (controller-socket): nothing
+  reloaded". On the controller's ok, the core's plan follows the new table, row
+  by row:
+  - The designator is the upper-cased label. A row whose label is not a
+    designator goes in `not_loadable`, by its label. So does a row whose service
+    has no table here, and each row whose designator the table holds twice
+    (in two services, or as two labels that differ only in case): the plan
+    holds a designator once. `channels_list` gives such a row `loadable` false.
+  - Otherwise the row's label entry is put: its service from the row (a channel
+    the plan held in another service is moved, and listed in `moved` as `{name,
+    from, to}`); its label kept when the plan's channel has one, else the
+    designator when it fits the everyday-label rule (above), else none; `use`,
+    `ant_rx` and `ant_tx` from the row when it has them (a use shaped like a
+    frequency is dropped; a port other than 1 or 2 is not taken), else kept (a
+    new channel: "", 1 and 1); `source` "table of record".
+  - A plan row with `source` "table of record" that the new table does not hold
+    in its service is kept, and listed in `not_in_record`.
+  - The reply: `{ok, added, replaced, same, moved, not_loadable, not_in_record,
+    names_file}`. `names_file` is the controller's report of the naming file it
+    wrote (`written_at`, `rows`, `left_out`), or null, with `names_why`. The
+    reply has no frequency and no mode. The controller's own `changed` and `scan`
+    are not passed on: `channels_list` shows the table now in force.
+  - A late answer (after the 10 s) may still have reloaded the controller's
+    table: `channels_list`'s `record.loaded_at` and `from` show it, and a second
+    `channels_reload` brings the plan to it.
+- A row of the table of record keeps the table's service and stays in the plan.
+  The core asks the controller (about 1 s) when a change would need it:
+  - `channel_put` that changes the service of a channel the table holds in its
+    plan service is refused: "channel X is a channel of the table of record, in
+    service S: the table gives its service". Its label, use and ports change as
+    for any channel, and the entry's `source` becomes "entered by hand".
+  - `channel_remove` of a channel the table holds in its plan service is
+    refused: "channel X is a channel of the table of record: it leaves with the
+    table".
+  - When the controller does not answer, or has no table of record, neither is
+    refused: the core cannot tell, and the next reload puts a table row back.
+- In training, `channels_reload` is refused, `ok:false`, error "training: the
+  station's channels are not reloaded in practice", and nothing is sent to the
+  controller. `channels_list` reads the real station's controller (read only)
+  beside the practice plan, and `channel_put` and `channel_remove` are checked
+  against the real station's table the same way (see Training).
+
+### The channel plan's other calls
+
 - `channels_get_full {}`: retires. For one release it answers as
   `channels_list` does, with `note`: "frequencies and modes are the station
   controller's channel table". It carries no frequency.
@@ -1262,7 +1355,7 @@ kind stops the core at start, with the list of kinds.
 
 | kind | label | calls refused while it is locked |
 |---|---|---|
-| `channels` | Channel plan | `channel_put`, `channel_remove`, `mars_import`, `bundle_load`, `station_restore` |
+| `channels` | Channel plan | `channel_put`, `channel_remove`, `channels_reload`, `mars_import`, `bundle_load`, `station_restore` |
 | `schedule` | Net schedule | `sched_put`, `sched_remove`, `mars_import`, `bundle_load`, `station_restore` |
 | `book` | Station book | `book_put`, `book_remove`, `book_import`, `mars_import`, `bundle_load`, `station_restore` |
 | `key-tape` | Key tape | `key_import`, `key_open`, `key_zeroize`, `net_tape`, `station_restore` |
@@ -1435,8 +1528,15 @@ doesn't edit it.
   two logs is counted once. `sources[]` is the logs read, `{service, file}`
   (`service` null for the station's own). `available` is false, with `why`,
   only when no log could be read; `why` also names a log that could not be
-  read beside ones that could.
-- `scanner {reachable, state, engine, clock, why?}` or null.
+  read beside ones that could. On a station with no scanner fitted (below)
+  and no log, `why` is "no scanner is fitted: the station controller's radio
+  table has no receiver that scans".
+- `scanner {reachable, state, engine, clock, fitted?, why?}` or null. When the
+  station controller's `scan_status` answers with no receiver that scans (its
+  radio table has no scanner-driven row: Har's controller drives a radio head
+  and nothing scans), `fitted` is false and `why` is "no scanner is fitted: the
+  station controller's radio table has no receiver that scans"; `reachable`
+  stays false. That is the station as built, not a fault.
 - `sources`: the files read, by key, `send_queue` and `scan_plan` among them.
   With a station controller `sources.radio` is "the station controller's
   status", not a file.
@@ -1476,7 +1576,9 @@ modems, payloads}`.
   by `id`, never by `name`.
 - `source`: the radio that made it, by its name in the station controller's
   radio table, from the controller's status (null when the status does not
-  settle it; `source_why` on the reply says why). A scanner capture's radio is
+  settle it; `source_why` on the reply says why, and is there only when a
+  recording has no `source`: a station with no scanner and an empty captures
+  folder, whose one radio names every recording, has none). A scanner capture's radio is
   the receive-only radio its own driver runs (a row with a `services` list),
   when the station has exactly one; a radio recording's is the radio the
   receive schedule drives (a radio the controller drives itself: the one that

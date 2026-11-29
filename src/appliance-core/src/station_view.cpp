@@ -1256,7 +1256,10 @@ std::string station_health(Core& core) {
             w.field("partial", partial);
         }
         write_sources(w, srcs);
-        if (logs.empty() || !why.empty()) w.field("why", why);
+        // No scanner fitted: no word log is no fault (the controller's radio table says so).
+        const bool none_fitted = core.link_monitor() && core.link_monitor()->state().no_scanner;
+        if (logs.empty() && none_fitted) w.field("why", kNoScannerFitted);
+        else if (logs.empty() || !why.empty()) w.field("why", why);
         w.end_object();
     }
     // The scanner's own word on its state, when there is a scanner socket.
@@ -1264,7 +1267,8 @@ std::string station_health(Core& core) {
         LinkState s = lm->state();
         w.begin_object("scanner").field("reachable", s.reachable).field("state", s.scanner).field("engine", s.engine).field(
             "clock", s.clock);
-        if (!s.reachable) w.field("why", s.error);
+        if (s.no_scanner) w.field("fitted", false).field("why", kNoScannerFitted);
+        else if (!s.reachable) w.field("why", s.error);
         w.end_object();
     } else {
         w.field_null("scanner");
@@ -1749,7 +1753,15 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     if (fb_set)
         w.field("store_folder", fs::is_directory(p.captures, ec)).field("fallback_folder",
                                                                          fs::is_directory(p.captures_fallback, ec));
-    if (radios.scanner.empty() || radios.recorder.empty()) w.field("source_why", radios.why);
+    // source_why only when a recording has no radio named: a name missing for
+    // folders with no recording in them (a station with no scanner, its
+    // captures folder empty) leaves every row with a source.
+    {
+        bool unnamed = false;
+        for (auto& r : all)
+            if ((folders[r.folder].radio ? radios.recorder : radios.scanner).empty()) unnamed = true;
+        if (unnamed) w.field("source_why", radios.why);
+    }
     write_folders();
     std::map<std::string, std::set<std::string>> files;  // folder -> its files, read once each
     auto files_of = [&](const std::string& d) -> const std::set<std::string>& {

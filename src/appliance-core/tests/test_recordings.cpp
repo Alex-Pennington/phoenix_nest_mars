@@ -7,6 +7,7 @@
 // station's radio or folder; every value is made up.
 #include "../src/filemsg.h"
 #include "../src/gale_key.h"
+#include "../src/link_monitor.h"
 #include "../src/station_view.h"
 #include "radio_calls_fixture.h"
 
@@ -257,13 +258,48 @@ int main() {
         CHECK(okv(v) && bl(v, "available") && nm(v, "total") == 1);
         const pna::JsonValue& n = row_named(v, "20991231T040000Z_park");
         CHECK(str(n, "source") == "unit-9" && str(n, "stream") == "hf9:park" && bl(n, "modems"));
-        // No scanner: the scanner's radio is unsettled, and the reply says why; the row still names its own.
-        CHECK(has(v, "source_why"));
+        // No scanner: the scanner's radio is unsettled, but no row needs it.
+        // Every row names its radio, so the reply gives no source_why.
+        CHECK(!has(v, "source_why"));
         CHECK(play(*core, str(n, "id"), 1, &pieces) == signal_pcm(12000));
+        // As on Har: the captures folders are there and empty. Still none.
+        fs::create_directories(t2 / "captures");
+        v = parsed(api(*core, R"({"cmd":"captures_list"})"));
+        CHECK(okv(v) && nm(v, "total") == 1 && !has(v, "source_why"));
+        CHECK(str(row_named(v, "20991231T040000Z_park"), "source") == "unit-9");
+        // A recording no radio is named for (a scanner capture left there): source_why again.
+        write(t2 / "captures/20991231T040100Z_old.wav", std::string(100, 'x'));
+        write(t2 / "captures/20991231T040100Z_old.json", R"({"seconds":1,"trigger":"data"})");
+        v = parsed(api(*core, R"({"cmd":"captures_list"})"));
+        CHECK(nm(v, "total") == 2 && contains(str(v, "source_why"), "names no single radio"));
+        fs::remove_all(t2 / "captures");
         v = parsed(api(*core, R"({"cmd":"station_health"})"));
         CHECK(sub(sub(v, "radio_table"), "radios").arr.size() == 1 && str(sub(v, "radio"), "radio") == "unit-9");
         CHECK(contains(str(sub(v, "radio"), "why"), "unit-9: transmit, claimed on P9 (amateur)"));
         CHECK(!bl(sub(v, "send_queue"), "available"));  // this link writes no bursts here
+        // No scanner fitted: the controller's scan_status has no receiver that
+        // scans. station_health says so, as the station built, not as a fault.
+        {
+            FakeSocket scan((s.dir / "scan2.sock").string(), [](const std::string&) -> std::string {
+                return R"({"ok":true,"receivers":[],"services":{"amateur":{"worked":true,"on":true,"scanned":false,"why":""}}})";
+            });
+            auto lm = std::make_shared<pna::LinkMonitor>((s.dir / "scan2.sock").string(), 60000, true);
+            lm->poll_once();
+            core->set_link_monitor(lm);
+            v = parsed(api(*core, R"({"cmd":"station_health"})"));
+            const pna::JsonValue& sc = sub(v, "scanner");
+            CHECK(sc.is_object() && has(sc, "reachable") && !bl(sc, "reachable"));
+            CHECK(has(sc, "fitted") && !bl(sc, "fitted") && str(sc, "why") == pna::kNoScannerFitted);
+            const pna::JsonValue& wl = sub(v, "words_last_hour");
+            CHECK(has(wl, "available") && !bl(wl, "available") && str(wl, "why") == pna::kNoScannerFitted);
+            // A scanner that is fitted and not answering is still a fault, with its own why.
+            core->set_link_monitor(std::make_shared<pna::LinkMonitor>((s.dir / "none.sock").string(), 60000, true));
+            core->link_monitor()->poll_once();
+            v = parsed(api(*core, R"({"cmd":"station_health"})"));
+            CHECK(!has(sub(v, "scanner"), "fitted") && str(sub(v, "scanner"), "why") != pna::kNoScannerFitted);
+            CHECK(str(sub(v, "words_last_hour"), "why") != pna::kNoScannerFitted);
+            core->set_link_monitor(nullptr);
+        }
         // Nothing anywhere: the call still answers, and says why.
         q.radio_recordings.clear();
         pna::sv::set_paths(q);

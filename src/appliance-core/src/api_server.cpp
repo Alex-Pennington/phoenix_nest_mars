@@ -2846,6 +2846,11 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // scanner's orders stay refused by the practice station).
         if (cmd == "scanner_status")
             if (auto r = sv::handle(core, cmd, req)) return mark_training(*r);
+        // The channel table of record is the real station's (docs/api.md,
+        // Training): read from its controller beside the practice plan, read
+        // only; the reload is refused and nothing is sent to the controller.
+        if (cmd == "channels_reload") return mark_training(error_reply(kChannelsReloadTraining));
+        if (auto r = handle_channels(t->core(), core.gale_key(), cmd, req)) return mark_training(*r);
         return mark_training(handle_call(t->core(), line));
     }
 

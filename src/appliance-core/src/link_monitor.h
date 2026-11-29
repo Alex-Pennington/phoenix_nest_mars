@@ -56,7 +56,15 @@ struct LinkState {
     // whole ({"S":{"worked","on","scanned","why"}}), and the receiver's name.
     std::string services_raw;
     std::string radio;
+    // The controller's scan_status answered, and its radio table has no
+    // receiver that scans: no scanner is fitted (Har's controller drives a
+    // radio head and nothing scans). Not a fault. False until it answers so.
+    bool no_scanner = false;
 };
+
+// station_health's words for a station with no scanner (no_scanner above).
+constexpr const char* kNoScannerFitted =
+    "no scanner is fitted: the station controller's radio table has no receiver that scans";
 
 // Reads one status reply into *s (keeps socket and times). False, with
 // s->error set, when it isn't a good reply.

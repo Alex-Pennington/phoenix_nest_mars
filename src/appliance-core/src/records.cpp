@@ -19,7 +19,7 @@ std::vector<Kind> make_kinds() {
     // station_restore puts back every kind, so it is in each list. An import
     // or a bundle that can change a kind is in that kind's list.
     return {
-        {"channels", "Channel plan", {"channel_put", "channel_remove", "mars_import", "bundle_load", "station_restore"}},
+        {"channels", "Channel plan", {"channel_put", "channel_remove", "channels_reload", "mars_import", "bundle_load", "station_restore"}},
         {"schedule", "Net schedule", {"sched_put", "sched_remove", "mars_import", "bundle_load", "station_restore"}},
         {"book", "Station book", {"book_put", "book_remove", "book_import", "mars_import", "bundle_load", "station_restore"}},
         {"key-tape", "Key tape", {"key_import", "key_open", "key_zeroize", "net_tape", "station_restore"}},
