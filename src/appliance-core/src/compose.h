@@ -58,6 +58,7 @@ struct Procedure {
     std::string summary;
     bool available = true;  // false: shown, but not sendable here
     std::string why_not;    // when not available
+    bool enciphered = false;  // enciphered by its own definition (compose.cpp, the procedure table)
 };
 
 struct Template {
@@ -72,6 +73,17 @@ struct Template {
 const std::vector<Procedure>& procedures();
 const std::vector<Template>& templates();
 const Procedure* find_procedure(const std::string& id);
+
+// Format eligibility (docs/api.md, Services, "Format eligibility"). A service
+// locks its cipher; the format is not a service check. Whether a format
+// needs encipherment is the format's own property (Procedure::enciphered),
+// never a list in a service table. An id that names no format here needs none.
+bool needs_encipherment(const std::string& procedure);
+// "" when the format may go in a service whose cipher lock is `cipher`
+// (its table's messages.encryption); else why not, naming the format and the
+// service: "<format> is enciphered by definition; the <service> service is
+// locked to plaintext".
+std::string format_refusal(const std::string& procedure, const std::string& service, bool cipher);
 const Template* find_template(const std::string& id);
 
 // What the station book (ops.h) says a name stands for.

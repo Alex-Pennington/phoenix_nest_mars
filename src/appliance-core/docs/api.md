@@ -518,7 +518,13 @@ greybeard-ale's `tools/services.py` refuses it.
   refused in a service whose `messages.encryption` is false, naming the format and the reason:
   `refused: ACP127_CODRESS is enciphered by definition; the S service is locked to plaintext`.
   Every other format may go in every service. ACP127_CODRESS is the one format enciphered by
-  definition. An enciphered message in a service locked to plaintext is still refused, whatever
+  definition: its whole address is "contained only within the encrypted text" [1, para. 146.a].
+  Plaindress shows its addresses outside the text [1, para. 144.a], and the core builds it
+  unclassified only (ZNR UUUUU) [1, para. 222.a]. The ACP 126 forms are plaindress and
+  abbreviated plaindress [2, paras. 106-107]. An ACP 201 chat line, the QSL receipt among them,
+  is in plaindress or abbreviated plaindress format [3, para. 313]. The 16L forms come from
+  the MARS traffic samples, and no publication on file defines them. EFTO is a security
+  marking, not a format [4]: the core accepts UNCLAS traffic only. An enciphered message in a service locked to plaintext is still refused, whatever
   its format: `refused: the S service carries no enciphered traffic`. No format needs a mode
   that a table may lack, so the mode lock plays no part.
 - **A table's `messages.formats` is ignored.** A table that carries it loads as before, and a
@@ -3059,3 +3065,13 @@ controller ends a held step with its claim, at most 120 s after the prepare.
 
 In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
 "training: the station's steps are not taken in practice", and nothing is sent.
+
+## References
+
+[1] CCEB, *Tape Relay Procedures*, ACP 127(G).
+
+[2] CCEB, *Common Instructions Teletype (Teleprinter) Procedures*, ACP 126(C).
+
+[3] CCEB, *Communication Instructions Internet Protocol (IP) Services*, ACP 201(A).
+
+[4] USMCEB, *ACP 127 US SUP-1(K) Correction 1-1*, addition to para. 203.A.

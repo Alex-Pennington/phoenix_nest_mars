@@ -4,6 +4,7 @@
 
 #include "acp201.h"
 #include "codress.h"
+#include "compose.h"
 #include "crypto.h"
 #include "received.h"
 #include "filemsg.h"
@@ -184,13 +185,15 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     // The one route function: the message's service, or the crossing refused.
     Route rt = route_for(o.service, to, o.channel, o.route_service);
     if (!rt.ok) return fail(rt.refusal);
-    // The service's table: the formats it sends, and whether it carries cipher.
+    // The service's cipher lock: no enciphered traffic, and no format
+    // enciphered by definition, in a service locked to plaintext. The format
+    // is not a service check (docs/api.md, Services, "Format eligibility").
     std::shared_ptr<const Services> tables = std::atomic_load(&services_);
     if (const Service* sv = tables ? tables->find(rt.service) : nullptr) {
         if (o.enciphered && !sv->encryption)
             return fail("refused: the " + rt.service + " service carries no enciphered traffic");
-        if (!o.format.empty() && !sv->offers(o.format))
-            return fail("refused: " + o.format + " is not a format of the " + rt.service + " service");
+        if (std::string why = compose::format_refusal(o.format, rt.service, sv->encryption); !why.empty())
+            return fail("refused: " + why);
     }
     const bool held = o.held;
 

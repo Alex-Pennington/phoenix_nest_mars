@@ -156,9 +156,15 @@ int main() {
           contains(err, "crossing") && contains(err, "drill") && contains(err, "amateur"));
     CHECK(core->submit("TEST-DR1", 'R', "ACROSS", &err, pna::SendOpts::in("mars")).empty() && contains(err, "crossing"));
     CHECK(core->submit("TEST-DR1", 'R', "ON ITS CHANNEL", &err, pna::SendOpts::in("drill", "DR1", "PLAIN")).size() > 0);
-    // Its format list is its table's: no other.
-    CHECK(core->submit("TEST-DR1", 'R', "X", &err, pna::SendOpts::in("drill", "", "ACP127_PLAINDRESS")).empty() &&
-          contains(err, "not a format of the drill service"));
+    // Its formats are not its table's list: every plain format goes, and a
+    // format enciphered by definition does not, its cipher lock being plaintext.
+    CHECK(!core->submit("TEST-DR1", 'R', "X", &err, pna::SendOpts::in("drill", "", "ACP127_PLAINDRESS")).empty());
+    {
+        pna::SendOpts cod = pna::SendOpts::in("drill", "", "ACP127_CODRESS");
+        cod.enciphered = false;
+        CHECK(core->submit("TEST-DR1", 'R', "X", &err, cod).empty() &&
+              contains(err, "ACP127_CODRESS is enciphered by definition; the drill service is locked to plaintext"));
+    }
     // No automatic mode: its table lists none.
     CHECK(contains(core->auto_refusal("TEST-DR1", "drill", "routing"), "allows no automatic mode routing"));
 

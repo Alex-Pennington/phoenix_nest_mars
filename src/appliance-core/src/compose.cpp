@@ -253,16 +253,44 @@ struct ProcInfo {
     bool ri = false;  // 16L RI
 };
 
+// The formats, each with whether it is enciphered by its own definition
+// (Procedure::enciphered; docs/api.md, Services, "Format eligibility"). That
+// one property decides whether a format may go in a service locked to
+// plaintext. Sources: CCEB ACP 127(G) "Tape Relay Procedures"; ACP 126(C)
+// "Common Instructions Teletype (Teleprinter) Procedures"; ACP 201(A)
+// "Communication Instructions Internet Protocol (IP) Services".
+//
+//   ACP127_CODRESS     true   ACP 127(G) 146.a: "the entire address ... is
+//                             contained only within the encrypted text"; also
+//                             ACP 126(C) 108.
+//   ACP127_PLAINDRESS  false  ACP 127(G) 144.a: the designations "are
+//                             indicated externally of the text"; 222.a gives
+//                             an unclassified plaindress (ZNR UUUUU), the only
+//                             form acp127.h builds.
+//   ACP126_PLAINDRESS  false  ACP 126(C) 106.a, plaindress.
+//   ACP126_SIMPLE      false  ACP 126(C) 107, abbreviated plaindress.
+//   ACP201_CHAT        false  ACP 201(A) 313: chat "is conducted using
+//                             plaindress, or abbreviated plaindress message
+//                             format"; the QSL receipt is such a chat line.
+//   16L_*              false  not cited: no 16L publication on file. Drawn
+//                             from the MARS traffic samples, all plain text.
+//   PLAIN              false  this project's own form: "no cipher" (its
+//                             summary below). No publication defines it.
+//
+// EFTO is not a format here: it is a security marking, "UNCLAS EFTO" (ACP
+// 127 US SUP-1(K) Correction 1-1, addition to 203.A), which received.cpp
+// refuses as it refuses every marking but UNCLAS.
 const std::vector<ProcInfo>& proc_table() {
     static const std::vector<ProcInfo> t = [] {
-        auto P = [](const char* id, const char* title, const char* summary, Env env, bool ri = false,
-                    bool available = true, const char* why_not = "") {
+        auto P = [](const char* id, const char* title, const char* summary, Env env, bool enciphered,
+                    bool ri = false, bool available = true, const char* why_not = "") {
             ProcInfo i;
             i.p.id = id;
             i.p.title = title;
             i.p.summary = summary;
             i.p.available = available;
             i.p.why_not = why_not;
+            i.p.enciphered = enciphered;
             i.env = env;
             i.ri = ri;
             return i;
@@ -271,42 +299,41 @@ const std::vector<ProcInfo>& proc_table() {
             P("16L_P2P_FULL", "16L station to station, full",
               "The usual form for a station: one heading line with precedence, addressees, your call sign, serial "
               "and time, then FM and TO lines. Mixed case is allowed.",
-              Env::L16Full),
+              Env::L16Full, false),
             P("16L_P2P_ABBR", "16L station to station, short",
               "As 16L full, without the FM and TO lines. Used for acknowledgements, status strips and monthly "
               "reports.",
-              Env::L16Abbr),
+              Env::L16Abbr, false),
             P("16L_P2P_SIMPLE", "16L station to station, simple",
               "As 16L short, with no precedence prosign at all. Use it only when your instructions ask for it.",
-              Env::L16Simple),
+              Env::L16Simple, false),
             P("16L_RI_FULL", "16L from a routing indicator, full",
               "As 16L full, sent from a routing indicator (UH...) instead of a call sign: region and section "
               "traffic.",
-              Env::L16Full, true),
+              Env::L16Full, false, true),
             P("16L_RI_ABBR", "16L from a routing indicator, short", "As 16L RI full, without the FM and TO lines.",
-              Env::L16Abbr, true),
+              Env::L16Abbr, false, true),
             P("ACP127_PLAINDRESS", "ACP 127 plaindress",
               "Headquarters form: routing line, a DE line, ZNR UUUUU, the date-time group, then FM and TO. "
               "Capitals only, and only A-Z, 0-9, space and - ? : ( ) . , /.",
-              Env::Acp127),
+              Env::Acp127, false),
             P("ACP127_CODRESS", "ACP 127 codress",
               "Enciphered traffic: everything after the date-time group, addresses included, goes inside the "
               "cipher, under your net's key from its key tape.",
-              Env::Codress),
+              Env::Codress, true),
             P("ACP126_PLAINDRESS", "ACP 126 call-up with FM and TO",
-              "\"CALL DE STATION NR 051\", then the date-time group, FM and TO. Capitals only.", Env::Acp126Plain),
+              "\"CALL DE STATION NR 051\", then the date-time group, FM and TO. Capitals only.", Env::Acp126Plain, false),
             P("ACP126_SIMPLE", "ACP 126 call-up",
-              "\"NET DE STATION NR 175\", then the text. Used for net check-ins. Capitals only.", Env::Acp126Simple),
+              "\"NET DE STATION NR 175\", then the text. Used for net check-ins. Capitals only.", Env::Acp126Simple, false),
             P("ACP201_CHAT", "Chat line",
               "One line, \"CALL DE STATION // text // HHMMZ K\". For quick exchanges and strips, not formal "
               "traffic.",
-              Env::Chat),
-            // docs/api.md, "Services": the operator's text alone, for a service
-            // whose table lists PLAIN in its formats.
+              Env::Chat, false),
+            // docs/api.md, "Services": the operator's text alone, in any service.
             P("PLAIN", "Plain text",
               "Your text alone, as you write it: no ACP 127 envelope, no MSC digest, no signature and no cipher. "
               "It is sent as plain text.",
-              Env::Plain),
+              Env::Plain, false),
         };
     }();
     return t;
@@ -1050,7 +1077,7 @@ const std::vector<TemplateDef>& template_table() {
                 return b;
             });
         add("PLAIN", "Plain text",
-            "Your text alone, with no set format, for a service whose table offers plain text.", "PLAIN", 'R',
+            "Your text alone, with no set format.", "PLAIN", 'R',
             {"PLAIN"},
             {F("text", "Text", "lines", true, "", "What you want to send, as it should arrive.", "QRU?")},
             [](const Values& m, const RenderCtx&) {
@@ -1333,6 +1360,16 @@ const std::vector<Template>& templates() {
 const Procedure* find_procedure(const std::string& id) {
     const ProcInfo* i = find_proc(id);
     return i ? &i->p : nullptr;
+}
+
+bool needs_encipherment(const std::string& procedure) {
+    const Procedure* p = find_procedure(procedure);
+    return p && p->enciphered;
+}
+
+std::string format_refusal(const std::string& procedure, const std::string& service, bool cipher) {
+    if (cipher || !needs_encipherment(procedure)) return "";
+    return procedure + " is enciphered by definition; the " + service + " service is locked to plaintext";
 }
 
 const Template* find_template(const std::string& id) {

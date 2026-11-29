@@ -323,13 +323,14 @@ void write_issues(JsonWriter& w, const std::vector<compose::Issue>& issues) {
 std::string compose_templates(Core& core) {
     // Codress can be sent only with a key current now.
     std::string codress_no = compose::codress_why_not(compose_ctx(core));
-    // The services each format may go in: those whose table lists it.
+    // The services each format may go in: every service whose cipher lock
+    // takes it (docs/api.md, Services, "Format eligibility").
     auto services_of = [&](const std::vector<std::string>& procs) {
         std::vector<std::string> out;
         if (core.services())
             for (const Service* sv : core.services()->all())
                 for (auto& p : procs)
-                    if (sv->offers(p)) {
+                    if (compose::format_refusal(p, sv->name, sv->encryption).empty()) {
                         out.push_back(sv->name);
                         break;
                     }
@@ -465,11 +466,12 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
             return error_reply("refused: the stations it goes to are of two services (" + *svcs.begin() + ", " +
                                *std::next(svcs.begin()) + "): send each service its own message");
     }
-    // A service offers only the formats its table lists.
+    // A format enciphered by definition, in a service locked to plaintext, is refused.
     std::string msg_service = service;
     if (msg_service.empty() && !r.to_targets.empty()) msg_service = core.route_for("", r.to_targets[0]).service;
-    if (const Service* sv = core.services() ? core.services()->find(msg_service) : nullptr; sv && !sv->offers(r.procedure))
-        return error_reply("refused: " + r.procedure + " is not a format of the " + msg_service + " service");
+    if (const Service* sv = core.services() ? core.services()->find(msg_service) : nullptr)
+        if (std::string why = compose::format_refusal(r.procedure, msg_service, sv->encryption); !why.empty())
+            return error_reply("refused: " + why);
     compose::Serials s;
     if (!r.channel_counter.empty()) s.channel_serial = static_cast<int>(core.next_counter(r.channel_counter, 999));
     if (!r.serial_counter.empty()) {
@@ -3251,7 +3253,13 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 } else {
                     w.field_null("id");
                 }
-                strs("formats", x->formats);
+                {
+                    // The formats it may send, as worked out (never the table's messages.formats).
+                    std::vector<std::string> fs;
+                    for (auto& p : compose::procedures())
+                        if (compose::format_refusal(p.id, x->name, x->encryption).empty()) fs.push_back(p.id);
+                    strs("formats", fs);
+                }
                 w.field("encryption", x->encryption).field("acks", x->acks);
                 strs("automatic_modes", x->automatic_modes);
                 strs("waveforms", x->waveforms);

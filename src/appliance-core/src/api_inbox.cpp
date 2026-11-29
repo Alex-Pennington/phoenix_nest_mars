@@ -1159,13 +1159,15 @@ std::string reply_draft(Core& core, Db& db, std::map<std::string, std::string>& 
     ctx.station = core.station();
     std::string err;
     if (!proc.empty() && compose::form(tmpl, proc, ctx, &err).empty()) proc.clear();
-    // A reply carries the source message's service. A service that does not
-    // offer the drafted format, and offers PLAIN, is drafted as PLAIN.
+    // A reply carries the source message's service. A drafted format the
+    // service's cipher lock refuses (enciphered by definition, in a service
+    // locked to plaintext) is drafted as PLAIN.
     const std::string service = r->m.world;
     if (const Service* sv = core.services() ? core.services()->find(service) : nullptr) {
         const compose::Template* t = compose::find_template(tmpl);
         const std::string use = proc.empty() && t ? t->procedure : proc;
-        if (!sv->offers(use) && sv->offers("PLAIN")) {
+        if (!compose::format_refusal(use, service, sv->encryption).empty() &&
+            compose::format_refusal("PLAIN", service, sv->encryption).empty()) {
             tmpl = "PLAIN";
             proc = "PLAIN";
             std::map<std::string, std::string> keep;

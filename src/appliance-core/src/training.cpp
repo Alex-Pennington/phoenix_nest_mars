@@ -3,6 +3,7 @@
 #include "api_server.h"
 #include "bbs.h"
 #include "cipher_slot.h"
+#include "compose.h"
 #include "core.h"
 #include "json.h"
 #include "keys.h"
@@ -103,12 +104,15 @@ Training::Training(std::string dir, std::string call, std::shared_ptr<const Serv
 
 Training::~Training() { stop(); }
 
-// The practice net's traffic is ACP 127: it goes in the first service whose
-// table offers that format (docs/api.md, Services), never a name in code.
+// The practice net's traffic is ACP 127 plaindress and codress: it goes in
+// the first service whose cipher lock takes both (docs/api.md, Services,
+// "Format eligibility"), never a name in code.
 std::string Training::practice_service() const {
     if (services_)
         for (const Service* x : services_->all())
-            if (x->offers("ACP127_PLAINDRESS")) return x->name;
+            if (compose::format_refusal("ACP127_PLAINDRESS", x->name, x->encryption).empty() &&
+                compose::format_refusal("ACP127_CODRESS", x->name, x->encryption).empty())
+                return x->name;
     return "";
 }
 
@@ -187,7 +191,7 @@ bool Training::fill(std::string* error) {
     // A practice key tape, sealed to this station and sent over the practice
     // channel, so enciphered traffic opens.
     const std::string svc = practice_service();
-    if (svc.empty()) return fail(error, "no service table offers ACP 127 plaindress: the practice net can't send");
+    if (svc.empty()) return fail(error, "no service takes ACP 127 plaindress and codress: the practice net can't send");
     const std::string made = call_api(*ncs_, {{"cmd", "net_tape"}, {"net", "TRAINING NET"}, {"members", call_}, {"days", "31"}, {"send", "Y"}, {"service", svc}});
     if (!reply_ok(made)) return fail(error, "practice key tape not made");
     std::string opened;
