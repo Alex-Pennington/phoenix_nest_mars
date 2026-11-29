@@ -372,6 +372,11 @@ private:
     void loop();
     void handle_rx(const std::string& bytes);
     void decode_in(const ModemDecode& d);
+    // link = controller: one S_UNIDATA_INDICATION, one decoded bare 110A burst
+    // (docs/api.md, Keying). Read as a capture's decode is: decode_in, then
+    // handle_rx, in the service of the socket it came on. Called from the
+    // link's thread, never under mu_.
+    void sis_in(const SisIndication& in);
     void handle_tx_done(bool ok, const std::string& err);
     // The outbox write-back: gale-key keyed a burst (sent from now) or
     // refused it (failed, with why).
@@ -448,9 +453,10 @@ private:
     // The service the bytes being read now were heard in: what store_in and
     // the answers they make take (caller holds mu_).
     std::string rx_service_;
-    // A decode's service, waiting for its bytes (on_decode, then on_rx).
-    std::string pending_service_;
-    bool pending_decode_ = false;
+    // A decode's service, waiting for its bytes (on_decode, then on_rx), per
+    // thread: the modem's reader and the SIS link each give a decode and then
+    // its bytes on their own thread, and one's never takes the other's.
+    std::map<std::thread::id, std::string> pending_service_;
     // The service of the bare text held in loose_: a capture of another
     // service flushes it first, so two captures' text is never mixed.
     std::string loose_service_;

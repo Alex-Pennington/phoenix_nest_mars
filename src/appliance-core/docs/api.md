@@ -2739,7 +2739,28 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
 - **One answer per request,** a broadcast included: a confirm or a reject. Annex A issues these
   only when confirmation was asked (A.2.1.7 (2)); the controller departs and answers every request.
   The answer carries the U_PDU's first bytes, which name the request it answers (A.2.1.7 (7)).
-  S_KEEP_ALIVE is answered in kind. Receive stays as `link = burst` has it: the modems' captures.
+  S_KEEP_ALIVE is answered in kind.
+- **Received traffic comes up as S_UNIDATA_INDICATION** (A.2.1.9, A.2.2.21) on each service's
+  socket. The station controller, gale-rx, delivers each decoded bare 110A burst as one
+  indication, with the burst's bytes as its U_PDU. A bare burst carries no 5066 header, so the
+  controller fills the indication's fields by convention. This is a departure from Annex A,
+  noted on our side:
+  - destination SAP 13, the operator's bound SAP. An indication for SAP 14 is accepted too;
+  - destination address the all-stations address, 0x0FFFFFFF;
+  - source address 0, meaning unknown;
+  - transmission mode non-ARQ (0010, Figure A-30).
+
+  The indication's service is the service of the socket it arrived on, never a dial. The core
+  reads the burst as it reads a decode from the captures. It makes an UNVERIFIED `DEC-` row of
+  the whole burst, then reads the messages its bytes hold, so ACP 127 plain traffic makes its
+  own `PLAIN-` row. The `DEC-` row's source names the live stream,
+  `SIS sis-<service>.sock SAP <n>`, and its waveform is 110A. The core reads neither the source
+  SAP nor the source address. An indication for any SAP other than 13 or 14 is logged and
+  dropped. So is a malformed one. In both cases the connection stays up and stays bound. Row ids
+  come from the bytes, so a burst that arrives both over SIS and in a captures listing makes one
+  row of each kind.
+- **The captures stay alongside it,** for nets and for debugging: the modems' captures are read
+  as `link = burst` reads them, into the same rows.
 - **Settings that leave.** `tx-mode` and `tx-cmd` leave the core for this link, because the
   controller runs gale-tx. The core writes each frame whole to the outbox as `BURST.frame`, and
   reads no `BURST.key.json`. On the local socket it sends no `key`, no `cancel` and no `prepare`

@@ -31,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -133,6 +134,13 @@ struct FakeController {
     std::vector<std::string> lnames;  // the service of each SIS listener ("" the local socket)
     std::vector<std::thread> threads;
     std::vector<int> conns;
+    // Each bound SIS connection: its service, its SAP and its descriptor.
+    struct Conn {
+        std::string service;
+        uint8_t sap = 0;
+        int fd = -1;
+    };
+    std::vector<Conn> sis_conns;
 
     void start(const std::vector<std::string>& services) {
         run = true;
@@ -345,6 +353,7 @@ struct FakeController {
                     else if (p.sap != 13 && p.sap != 14) out = s5066::bind_rejected(2);  // A.2.1.4: invalid SAP
                     else {
                         bound = p.sap;
+                        sis_conns.push_back(Conn{service, p.sap, c});
                         out = s5066::bind_accepted(p.sap, bind_mtu);
                     }
                     (void)::send(c, out.data(), out.size(), MSG_NOSIGNAL);
@@ -381,6 +390,19 @@ struct FakeController {
     Req req(size_t i) {
         std::lock_guard<std::mutex> g(mu);
         return i < reqs.size() ? reqs[i] : Req{};
+    }
+    // As gale-rx: writes bytes (a whole SIS primitive) up the connection bound
+    // on `sap` for `service`. False when there is none.
+    bool indicate(const std::string& service, uint8_t sap, const std::string& bytes) {
+        std::lock_guard<std::mutex> g(mu);
+        for (auto& c : sis_conns)
+            if (c.service == service && c.sap == sap)
+                return ::send(c.fd, bytes.data(), bytes.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(bytes.size());
+        return false;
+    }
+    size_t bind_count() {
+        std::lock_guard<std::mutex> g(mu);
+        return binds.size();
     }
     bool bound(const std::string& service, uint8_t sap) {
         std::lock_guard<std::mutex> g(mu);
@@ -1013,6 +1035,135 @@ int main() {
                 CHECK(t == s5066::kBindRequest || t == s5066::kUnbindRequest ||
                       t == s5066::kUnidataRequest || t == s5066::kKeepAlive);
         }
+        f.stop();
+    }
+
+    // ---- received traffic over SIS (docs/api.md, Keying): each decoded bare 110A burst comes
+    //      up as S_UNIDATA_INDICATION on its service's socket. As the controller fills it: dest
+    //      SAP 13, the all-stations destination, source address 0 (unknown), non-ARQ.
+    {
+        FakeController f;
+        f.dir = base;
+        f.start({"mars", "amateur"});
+        Station s(base / "RX", base);
+        CHECK(wait_for([&] { return s.link->bound("mars", false) && s.link->bound("mars", true) &&
+                                    s.link->bound("amateur", false); }, 5000));
+        auto ind = [](uint8_t sap, const std::string& data) {
+            return s5066::unidata_indication(0, sap, s5066::kBroadcastAddress, s5066::kNonArqBroadcast, 0, 0, data);
+        };
+        auto dec_id = [](const std::string& data) { return "DEC-" + sha256_hex(data).substr(0, 12); };
+        // The rows whose body holds text, by kind (DEC-, PLAIN-, anything else).
+        auto rows_with = [&](const std::string& text) {
+            std::map<std::string, int> n;
+            for (auto& m : s.core->list(500))
+                if (m.direction == "in" && has(m.body, text))
+                    ++n[m.id.rfind("DEC-", 0) == 0 ? "DEC" : m.id.rfind("PLAIN-", 0) == 0 ? "PLAIN" : "other"];
+            return n;
+        };
+        auto plain_of = [&](const std::string& text) -> std::optional<Message> {
+            for (auto& m : s.core->list(500))
+                if (m.id.rfind("PLAIN-", 0) == 0 && has(m.body, text)) return m;
+            return std::nullopt;
+        };
+
+        // SAP 13 on the MARS socket: an UNVERIFIED decode row in mars, its source the live
+        // stream and its waveform 110A; and plain ACP 127 in it makes a PLAIN- row qsl takes.
+        const std::string t1 = "VZCZC\r\nRR AAA DE FARSTN #0031 3280300\r\nBT\r\nUNCLAS\r\nHEARD OVER SIS\r\nBT\r\nNNNN\r\n";
+        CHECK(f.indicate("mars", 13, ind(13, t1)));
+        CHECK(wait_for([&] { return s.core->get(dec_id(t1)).has_value(); }, 5000));
+        if (auto m = s.core->get(dec_id(t1))) {
+            CHECK(m->direction == "in" && m->state == "unverified" && m->world == "mars");
+            CHECK(has(m->body, "HEARD OVER SIS"));
+        }
+        CHECK(has(s.events_text(), "UNVERIFIED modem decode: 110A, " + std::to_string(t1.size()) +
+                                       " bytes from SIS sis-mars.sock SAP 13, sha256 " + sha256_hex(t1)));
+        CHECK(wait_for([&] { return plain_of("HEARD OVER SIS").has_value(); }, 5000));
+        if (auto p = plain_of("HEARD OVER SIS")) {
+            CHECK(p->state == "received" && p->src == "FARSTN" && p->dst == "AAA" && p->world == "mars");
+            JsonValue q = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", p->id}}));
+            if (!flag(q, "ok")) std::cout << "  qsl: " << str(q, "error") << "\n";
+            CHECK(flag(q, "ok") && str(q, "id") == p->id);
+        }
+
+        // SAP 14 is accepted: on MARS's automatic connection, and on amateur's operator
+        // connection, whose service it takes.
+        const std::string t14 = "FOURTEEN ON THE MARS AUTOMATIC SOCKET";
+        CHECK(f.indicate("mars", 14, ind(14, t14)));
+        CHECK(wait_for([&] { return s.core->get(dec_id(t14)).has_value(); }, 5000));
+        CHECK(s.core->get(dec_id(t14)) && s.core->get(dec_id(t14))->world == "mars");
+        CHECK(has(s.events_text(), "from SIS sis-mars.sock SAP 14"));
+        const std::string ta = "FOURTEEN ON THE AMATEUR SOCKET";
+        CHECK(f.indicate("amateur", 13, ind(14, ta)));
+        CHECK(wait_for([&] { return s.core->get(dec_id(ta)).has_value(); }, 5000));
+        CHECK(s.core->get(dec_id(ta)) && s.core->get(dec_id(ta))->world == "amateur");
+
+        // SAP 5: dropped and said; malformed ones the same. The link stays bound and reading.
+        const size_t binds0 = f.bind_count();
+        const std::string t5 = "FOR SAP FIVE";
+        CHECK(f.indicate("mars", 13, ind(5, t5)));
+        CHECK(wait_for([&] { return has(s.events_text(), "an S_UNIDATA_INDICATION for SAP 5, not 13 or 14; dropped"); },
+                       5000));
+        // Short: no source address or size.
+        CHECK(f.indicate("mars", 13, s5066::wrap(std::string("\x15\x0d\xff\xff", 4))));
+        // A size past its end.
+        std::string over = ind(13, "SHORT");
+        over[5 + 11] = 0x01;  // the U_PDU size field (A.2.2.21), high byte: 256 + 5
+        CHECK(f.indicate("mars", 13, over));
+        // Non-ARQ with errors, never asked for.
+        CHECK(f.indicate("mars", 13, s5066::unidata_indication(0, 13, s5066::kBroadcastAddress, 3, 0, 0, "ERRORED")));
+        CHECK(wait_for([&] { return has(s.events_text(), "a malformed S_UNIDATA_INDICATION (4 bytes); dropped"); }, 5000));
+        CHECK(wait_for([&] {
+            const std::string e = s.events_text();
+            size_t n = 0;
+            for (size_t at = 0; (at = e.find("a malformed S_UNIDATA_INDICATION", at)) != std::string::npos; ++at) ++n;
+            return n == 3;
+        }, 5000));
+        const std::string after = "AFTER THE BAD ONES";
+        CHECK(f.indicate("mars", 13, ind(13, after)));
+        CHECK(wait_for([&] { return s.core->get(dec_id(after)).has_value(); }, 5000));
+        CHECK(!s.core->get(dec_id(t5)) && rows_with("FOR SAP FIVE").empty());
+        CHECK(rows_with("SHORT").empty() && rows_with("ERRORED").empty());
+        CHECK(s.link->bound("mars", false) && f.bind_count() == binds0);  // never dropped, never bound again
+        CHECK(!has(s.events_text(), "the connection to the station controller dropped"));
+
+        // The same burst over SIS and in a captures listing: one DEC- row and one PLAIN- row,
+        // whichever comes first.
+        auto listing = [&](const std::string& base_name, const std::string& data) {
+            const fs::path cap(s.gc.captures_dir);
+            fs::create_directories(cap);
+            {
+                std::ofstream o(cap / (base_name + ".m110a.0.bin"), std::ios::binary);
+                o << data;
+            }
+            std::ofstream o(cap / (base_name + ".modems.json"), std::ios::binary);
+            o << "{\"service\":\"mars\",\"files\":[{\"file\":\"" << base_name << ".m110a.0.bin\",\"bytes\":"
+              << data.size() << ",\"sha256\":\"" << sha256_hex(data) << "\"}]}";
+        };
+        auto read_listing = [&](const std::string& base_name) {
+            std::ifstream in(s.gc.state_file);
+            std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return has(all, base_name + ".modems.json");
+        };
+        const std::string t2 = "VZCZC\r\nRR AAA DE FARSTN #0032 3280310\r\nBT\r\nUNCLAS\r\nSIS THEN CAPTURE\r\nBT\r\nNNNN\r\n";
+        CHECK(f.indicate("mars", 13, ind(13, t2)));
+        CHECK(wait_for([&] { return plain_of("SIS THEN CAPTURE").has_value(); }, 5000));
+        listing("20991231T003000Z_net-1", t2);
+        CHECK(wait_for([&] { return read_listing("20991231T003000Z_net-1"); }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto n2 = rows_with("SIS THEN CAPTURE");
+        CHECK(n2["DEC"] == 1 && n2["PLAIN"] == 1 && n2["other"] == 0);
+        CHECK(has(s.events_text(), "the same modem decode came again (20991231T003000Z_net-1.m110a.0.bin)"));
+        CHECK(has(s.events_text(), "heard the plain traffic from FARSTN again"));
+
+        const std::string t3 = "VZCZC\r\nRR AAA DE FARSTN #0033 3280320\r\nBT\r\nUNCLAS\r\nCAPTURE THEN SIS\r\nBT\r\nNNNN\r\n";
+        listing("20991231T003100Z_net-1", t3);
+        CHECK(wait_for([&] { return plain_of("CAPTURE THEN SIS").has_value(); }, 5000));
+        CHECK(f.indicate("mars", 13, ind(13, t3)));
+        CHECK(wait_for([&] { return has(s.events_text(), "the same modem decode came again (SIS sis-mars.sock SAP 13)"); },
+                       5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto n3 = rows_with("CAPTURE THEN SIS");
+        CHECK(n3["DEC"] == 1 && n3["PLAIN"] == 1 && n3["other"] == 0);
         f.stop();
     }
 

@@ -140,6 +140,13 @@ private:
 //    then against the requests waiting: the answer of a request that ran out
 //    of time is never taken for a later request of the same bytes.
 //  - S_KEEP_ALIVE (A.2.1.17) is answered in kind.
+//  - Received traffic comes up as S_UNIDATA_INDICATION (A.2.1.9, A.2.2.21), one
+//    decoded bare 110A burst per indication, its bytes the U_PDU. A bare burst
+//    has no 5066 header, so the controller fills the fields by convention (a
+//    departure, docs/api.md "Keying"): destination SAP 13 (14 is accepted too),
+//    the all-stations destination, source address 0 (unknown), non-ARQ. The
+//    service is the connection's. An indication for another SAP, or one that
+//    does not parse, is logged and dropped; the connection stays bound.
 // The controller's own bounds (greybeard-ale docs/station-controller.md and
 // tools/gale_rx.py): no claim on the radio is held past claim-max-s, and an
 // order to gale-key is waited on for the order timeout.
@@ -172,6 +179,16 @@ struct SisLinkConfig {
 
 constexpr size_t kSisLateMax = 16;  // requests kept on one connection's late list
 
+// One S_UNIDATA_INDICATION, as it came up on a service's connection (A.2.1.9).
+struct SisIndication {
+    std::string service;     // the connection's: the socket it arrived on
+    bool automatic = false;  // the connection's sender: SAP 14's, else SAP 13's
+    uint8_t sap = 0;         // the indication's destination SAP: 13 or 14
+    uint8_t src_sap = 0, tx_mode = 0, priority = 0;
+    uint32_t dst = 0, src = 0;
+    std::string data;        // the U_PDU: the burst's bytes
+};
+
 // One frame handed down.
 struct SisSend {
     std::string service, burst, msg_id, frame, sha256;
@@ -203,7 +220,11 @@ public:
     // on_bound: called from the link's thread at every S_BIND_ACCEPTED, the
     // first and each one after a dropped connection.
     using Bound = std::function<void(const std::string& service, bool automatic)>;
-    void start(Result on_result, std::function<void(const std::string&)> log, Bound on_bound = {});
+    // on_received: called from the link's thread, without the link's lock, for
+    // each S_UNIDATA_INDICATION on SAP 13 or 14 with a U_PDU.
+    using Received = std::function<void(const SisIndication& in)>;
+    void start(Result on_result, std::function<void(const std::string&)> log, Bound on_bound = {},
+               Received on_received = {});
     void stop();
 
     // Writes one S_UNIDATA_REQUEST. False with *why when it was not written:
@@ -246,9 +267,11 @@ private:
     void run();
     void open(Conn& c, std::vector<std::string>& notes);  // caller holds mu_
     void drop(Conn& c, const std::string& why, std::vector<Done>& done, std::vector<std::string>& notes);
-    void handle(Conn& c, const s5066::Prim& p, std::vector<Done>& done, std::vector<std::string>& notes);
+    void handle(Conn& c, const s5066::Prim& p, std::vector<Done>& done, std::vector<std::string>& notes,
+                std::vector<SisIndication>& received);
     std::vector<std::pair<std::string, bool>> bound_now_;  // binds accepted, not yet told (mu_)
     Bound on_bound_;
+    Received on_received_;
     Conn* find(const std::string& service, bool automatic);
     const Conn* find(const std::string& service, bool automatic) const;
 
