@@ -66,20 +66,20 @@ check `meter.jsonl` has a line, then `draws-send`. Without `setsid` and the oute
 the ssh waits for the meter to finish, and the send starts after it.
 
 FT-857D, measured 2026-11-29, one 20 s 1000 Hz tone (`synth 20 sine 1000 vol 0.5`) on 07DALE in
-DIG, into the dummy load, menus as step 9 left them:
+DIG, into the dummy load, with Alex sweeping DIG gain by hand through the key so the meters would move:
 
-| Reading | Unkeyed | Keyed, settled |
+| Reading | Unkeyed | Keyed, during the gain sweep |
 |---|---|---|
 | F7 byte | `ff` | PO 2 (1 at the ends), HI SWR off |
 | BD reply | 1 byte, `ff` | b0 high 1-2, b0 low 0-6, b1 high 0, b1 low 1-5 |
 
 - **Which layout holds.** b0 high follows F7's PO in every sample: PWR in both layouts. b1 high
   is 0 in every keyed two-byte sample on the dummy load, so it is SWR. That is Hamlib 4.6.2's
-  layout (`rigs/yaesu/ft897.c:969-973`): b0 PWR/ALC, b1 SWR/MOD. Read that way, ALC was 3-6 and
-  MOD 1-5 once settled. KA7OEI's FT-817 layout (b0 PWR/SWR) would put SWR at 4-6 on a dummy load,
-  with HI SWR off.
-- **Odd.** For the first 9 s of the key (PTT on per F7), PO read 0 and BD's first byte read 0.
-  Power then rose to PO 2 over about 2 s and held to the end. The cause is not known.
+  layout (`rigs/yaesu/ft897.c:969-973`): b0 PWR/ALC, b1 SWR/MOD. Read that way, ALC (0-6) and
+  MOD (1-5) moved with the gain while SWR held at 0, as on a dummy load it should. KA7OEI's FT-817
+  layout (b0 PWR/SWR) would have SWR swinging 0-6 with the drive, with HI SWR off.
+- **The first 9 s.** PO and BD's first byte read 0 while the DIG gain was still low at the start
+  of Alex's sweep. Power rose to PO 2 as he brought it up.
 - The numbers are the radio's own bar counts. No watts or SWR ratio is given: no source has a
   table for this radio.
 
