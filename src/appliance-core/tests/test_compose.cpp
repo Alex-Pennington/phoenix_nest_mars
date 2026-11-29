@@ -231,6 +231,15 @@ static void test_common_mistakes() {
         CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
         v["remarks"] = "MEET ON M900 AT 0100Z. TEMP 17.0C, ALTSTG 29.86.";
         CHECK(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()).ready);
+        // The guard on traffic is not the kiosk's: the ISO 8601 time that a
+        // reply from another program may carry is not set aside here. A
+        // frequency is refused, and so is a time with milliseconds.
+        v["remarks"] = "MEET ON 7.0715 MHz";
+        CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
+        v["remarks"] = "SENT 2026-11-29T16:52:07.123Z";
+        CHECK(has(compose::check(draft("GENADMIN_SIMPLE", "16L_P2P_FULL", v), ctx()), "remarks", "error", "frequency"));
+        CHECK(compose::looks_like_frequency("MEET ON 7.0715 MHz") &&
+              compose::looks_like_frequency("SENT 2026-11-29T16:52:07.123Z"));
         // A later part of a sealed tape: its groups follow the part header,
         // with no GR line, and a random one can read as FREQ and a number.
         // They are left out; a clear line in the part is still checked.

@@ -325,6 +325,32 @@ int main() {
         CHECK(okv(parsed(api(*core, R"({"cmd":"training","on":"N"})"))));
     }
 
+    // ---- The controller's text: an ISO 8601 time with milliseconds is shown
+    // as given (a row's use, its label, the table's from); a frequency beside
+    // it still hides the text.
+    {
+        const std::string at = "2026-11-29T16:52:07.123Z";
+        ctl->channels = table(R"({"label":"PRAC-T1","service":"amateur","mode":"USB","tuned":true,"use":"NET )" + at +
+                                  R"("},)"
+                                  R"({"label":"PRAC-T2","service":"amateur","mode":"USB","tuned":true,"use":"NET )" +
+                                  at + R"( 7.0715 MHz"},)"
+                                  R"({"label":"Prac )" + at + R"(","service":"amateur","mode":"USB","tuned":false},)"
+                                  R"({"label":"Prac )" + at + R"( 7.0715 MHz","service":"mars","mode":"USB","tuned":false})",
+                              "file of " + at);
+        std::string r = api(*core, R"({"cmd":"channels_list"})");
+        pna::JsonValue v = parsed(r);
+        CHECK(okv(v) && str(row(v, "PRAC-T1", A), "use") == "NET " + at);
+        CHECK(row(v, "PRAC-T2", A).is_object() && str(row(v, "PRAC-T2", A), "use").empty());
+        CHECK(row(v, "Prac " + at, A).is_object());
+        CHECK(row(v, "(a label shaped like a frequency; not shown)", B).is_object());
+        CHECK(str(sub(v, "record"), "from") == "file of " + at);
+        CHECK(!contains(r, "7.0715"));
+        ctl->channels = table(kRows, "file of " + at + " at 7.0715 MHz");
+        r = api(*core, R"({"cmd":"channels_list"})");
+        v = parsed(r);
+        CHECK(okv(v) && !contains(r, "7.0715") && str(sub(v, "record"), "from") != "file of " + at + " at 7.0715 MHz");
+    }
+
     core->set_gale_key(nullptr);
     core.reset();
     return check::report("test_channels_record");

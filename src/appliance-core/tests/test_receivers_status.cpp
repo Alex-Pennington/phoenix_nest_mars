@@ -13,13 +13,14 @@ class FakeController : public pna::GaleKeyLink {
 public:
     std::string status = R"({"ok":true,"radios":[]})";
     bool answer = true;
+    std::string down = "connect: no such file";  // the reason when it doesn't answer
     std::vector<std::string> got;
     pna::GaleKeyReply call(const std::string& request) override {
         got.push_back(request);
         pna::GaleKeyReply r;
         r.reached = true;
         if (!answer) {
-            r.reason = "connect: no such file";
+            r.reason = down;
             return r;
         }
         r.answered = true;
@@ -205,6 +206,16 @@ int main() {
     // The rows stay the last answered status's, and say so.
     CHECK(sub(v, "radios").arr.size() == 2 && !bl(v, "status_ok") && contains(str(v, "radios_why"), "gave nothing"));
     for (auto& l : ctl->got) CHECK(l == R"({"cmd":"status"})");  // status only: nothing asked of the radio
+    // The controller's reason: an ISO 8601 time with milliseconds is shown as
+    // given; a frequency beside it still hides the text.
+    ctl->down = "no status since 2026-11-29T16:52:07.123Z";
+    gk->refresh_radio();
+    v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
+    CHECK(contains(str(v, "radios_why"), "no status since 2026-11-29T16:52:07.123Z"));
+    ctl->down = "no status since 2026-11-29T16:52:07.123Z on 7.0715 MHz";
+    gk->refresh_radio();
+    r = api(*core, R"({"cmd":"receivers_status"})");
+    CHECK(!contains(r, "7.0715") && contains(str(parsed(r), "radios_why"), "named a frequency"));
 
     {
         // Gone: the socket closes and the last status goes stale.

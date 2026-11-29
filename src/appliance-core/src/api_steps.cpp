@@ -8,7 +8,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <regex>
 
 namespace pna {
 
@@ -40,19 +39,10 @@ bool hidden_key(const std::string& key) {
     return k == "hz" || (k.size() > 3 && k.compare(k.size() - 3, 3, "_hz") == 0);
 }
 
-// An ISO 8601 date-time (gale-key's times: "2026-11-29T16:52:07.123Z") is
-// never a frequency: a date, T, hh:mm, optional :ss with an optional
-// fraction, and an optional Z or +hh:mm / -hh:mm, standing on its own.
-std::string without_times(const std::string& s) {
-    static const std::regex iso(
-        R"((^|[^0-9A-Za-z.])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?![0-9A-Za-z.]))");
-    return std::regex_replace(s, iso, "$1a time");
-}
-
 // Text from the controller for the kiosk: never a frequency, never this
-// station's call. An ISO 8601 date-time and "N Hz tone" (N of at most four
-// digits, an audio tone) are let through; any other frequency in the text
-// hides it whole.
+// station's call. An ISO 8601 date-time (no_frequency sets it aside) and
+// "N Hz tone" (N of at most four digits, an audio tone) are let through; any
+// other frequency in the text hides it whole.
 std::string shown(const std::string& s, const std::string& own_call) {
     if (!own_call.empty()) {
         std::string up = s, call = own_call;
@@ -60,7 +50,7 @@ std::string shown(const std::string& s, const std::string& own_call) {
         for (auto& c : call) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         if (up.find(call) != std::string::npos) return "(the controller's text named a call; not shown)";
     }
-    const std::string t = without_times(s);
+    const std::string t = without_iso_times(s);
     std::string rest;
     for (size_t i = 0; i < t.size();) {
         size_t j = i;

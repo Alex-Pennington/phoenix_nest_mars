@@ -2730,7 +2730,13 @@ never leaves the core: not in a reply, not in the log. `confirm` is gale-key's
 summary for the y, and only the fields the kiosk shows: `kind`, `service`,
 `channel` (the label), `control`, `id` (whether the ID goes out), `ptt`. No
 frequency goes to the kiosk: any text from gale-key that names one is
-replaced by "(gale-key's text named a frequency; not shown)". A refused
+replaced by "(gale-key's text named a frequency; not shown)". The same rule
+holds for every text the core passes on from gale-key, the controller or the
+scanner (reasons, status texts, log lines). An ISO 8601 date-time in that text
+("2026-11-29T16:52:07.123Z", with or without a fraction, with Z or an offset)
+is not a frequency: it is shown as given, and a frequency beside it still
+hides the text. A message's own text is held to the stricter rule of
+`compose`: a time with a fraction there is still refused. A refused
 prepare holds nothing and returns gale-key's reason. A new `key_prepare` for
 the same burst drops the token held before it.
 
