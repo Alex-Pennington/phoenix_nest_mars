@@ -22,7 +22,9 @@ namespace {
 // still carries radio.default_sideband is refused as an unknown key.
 // Ignored: a column the core no longer reads. A table may carry it, of any
 // value, or leave it out; either way it loads.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored };
+// OptStr: an optional column. A table may leave it out (read as ""); when it is
+// there, it is a string.
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr };
 
 struct Col {
     const char* key;
@@ -56,7 +58,17 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"acks", K::Str},
           {"automatic_modes", K::StrList},
           {"reference_old_s", K::PosInt},
-          {"names_private", K::Bool}}},
+          {"names_private", K::Bool},
+          // The service's own identity on a composed message (docs/api.md,
+          // compose_form, "Where the identity defaults come from"). Both optional.
+          // originator_prefix: the plain-language words before this station's call
+          // in the originator's designation, the FM line (ACP 127(G) Annex B,
+          // format line 6, "Prosign FM; originator's designation"; para 133, FM
+          // "Originator's sign"); the MSGID signer takes it too.
+          // channel_designator: the three letters after VZCZC (ACP 127(G) para
+          // 112.a, "Station and Channel Designator"; para 202.c.(1), the TI).
+          {"originator_prefix", K::OptStr},
+          {"channel_designator", K::OptStr}}},
         {"receive",
          {{"scan_plan", K::StrOrNull},
           {"schedule_source", K::StrOrNull},
@@ -113,6 +125,7 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::PosInt: ok = v.type == JsonValue::Type::Number && v.n == std::floor(v.n) && v.n > 0; break;
     case K::Str: ok = v.type == JsonValue::Type::String; break;
     case K::StrOrNull: ok = v.type == JsonValue::Type::String || v.type == JsonValue::Type::Null; break;
+    case K::OptStr: ok = v.type == JsonValue::Type::String; break;
     case K::StrList: ok = is_str_list(v); break;
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
@@ -132,7 +145,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && c.kind == K::Ignored) continue;
+        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -228,6 +241,20 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.acks = msgs.get("acks")->s;
     s.reference_old_s = static_cast<long long>(msgs.get("reference_old_s")->n);
     s.names_private = msgs.get("names_private")->b;
+    s.originator_prefix = str_or_empty(msgs.get("originator_prefix"));
+    s.channel_designator = str_or_empty(msgs.get("channel_designator"));
+    {
+        // Words of A-Z, 0-9 and -, one space between them: the FM line is
+        // capitals only, and a '/' would split the RI from the plain name and
+        // the MSGID line's fields.
+        static const std::regex prefix("^[A-Z0-9-]+( [A-Z0-9-]+)*$");
+        if (!s.originator_prefix.empty() &&
+            (s.originator_prefix.size() > 32 || !std::regex_match(s.originator_prefix, prefix)))
+            return fail("messages.originator_prefix is not capital words of A-Z, 0-9 and - (at most 32)");
+        static const std::regex chan("^[A-Z]{3}$");
+        if (!s.channel_designator.empty() && !std::regex_match(s.channel_designator, chan))
+            return fail("messages.channel_designator is not three capital letters");
+    }
     s.waveforms = strs(*radio.get("waveforms"));
     s.trim = str_or_empty(recv.get("trim"));
     s.park_channel = str_or_empty(recv.get("park_channel"));

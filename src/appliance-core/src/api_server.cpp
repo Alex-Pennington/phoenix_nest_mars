@@ -273,9 +273,17 @@ std::string send_chat(Core& core, std::map<std::string, std::string>& req) {
 
 // ---- compose (see compose.h and docs/api.md) ----
 
-compose::Context compose_ctx(Core& core) {
+// service: the service whose table gives the form's identity defaults (the FM
+// line and MSGID signer's prefix, the channel letters; docs/api.md,
+// compose_form). "" or a name with no table: none, so the call alone and a
+// bare VZCZC.
+compose::Context compose_ctx(Core& core, const std::string& service = "") {
     compose::Context c;
     c.station = core.station();
+    if (const Service* sv = core.services() && !service.empty() ? core.services()->find(service) : nullptr) {
+        c.originator_prefix = sv->originator_prefix;
+        c.channel_designator = sv->channel_designator;
+    }
     if (keys::Keyring* kr = core.keyring())
         for (auto& k : kr->for_sending()) c.codress_keys.push_back({k.indicator, k.net});
     if (Ops* ops = core.ops()) {
@@ -367,7 +375,7 @@ std::string compose_templates(Core& core) {
 
 std::string compose_form(Core& core, std::map<std::string, std::string>& req) {
     std::string err;
-    auto fields = compose::form(req["template"], req["procedure"], compose_ctx(core), &err);
+    auto fields = compose::form(req["template"], req["procedure"], compose_ctx(core, req["service"]), &err);
     if (fields.empty()) return error_reply(err);
     const compose::Template* t = compose::find_template(req["template"]);
     JsonWriter w;
@@ -400,8 +408,18 @@ std::string compose_form(Core& core, std::map<std::string, std::string>& req) {
 
 // compose_check: the issues, and the message as it would go (serials shown
 // as 1; they are taken only when it is sent).
+std::vector<std::string> split_targets(const std::string& s);
+// The service a draft's identity defaults come from: the request's, else the
+// service the route function gives its first station, as compose_send works
+// the message's service out.
+std::string draft_service(Core& core, std::map<std::string, std::string>& req) {
+    if (!req["service"].empty()) return req["service"];
+    auto t = split_targets(req["to_station"]);
+    return t.empty() ? std::string() : core.route_for("", t[0]).service;
+}
+
 std::string compose_check(Core& core, std::map<std::string, std::string>& req) {
-    compose::Result r = compose::check(draft_of(req, {"sign", "hold"}), compose_ctx(core));
+    compose::Result r = compose::check(draft_of(req, {"sign", "hold"}), compose_ctx(core, draft_service(core, req)));
     JsonWriter w;
     w.begin_object().field("ok", true).field("ready", r.ready).field("procedure", r.procedure);
     write_issues(w, r.issues);
@@ -422,7 +440,7 @@ std::string compose_check(Core& core, std::map<std::string, std::string>& req) {
 // compose_send: refused while any error stands; otherwise takes the serials
 // and queues the message.
 // Station calls in a list (space, comma or ; between them).
-static std::vector<std::string> split_targets(const std::string& s) {
+std::vector<std::string> split_targets(const std::string& s) {
     std::vector<std::string> out;
     std::string cur;
     for (char c : s + " ") {
@@ -442,7 +460,7 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
     for (auto& t : split_targets(req["to_station"]))
         if (Route rt = core.route_for(service, t, radio_channel); !rt.ok) return error_reply(rt.refusal);
     compose::Draft d = draft_of(req, {"sign", "hold"});
-    compose::Context ctx = compose_ctx(core);
+    compose::Context ctx = compose_ctx(core, draft_service(core, req));
     ctx.now = std::time(nullptr);
     compose::Result r = compose::check(d, ctx);
     if (!r.ready) {
@@ -561,7 +579,7 @@ std::string compose_advise(Core& core, std::map<std::string, std::string>& req) 
     a.field = req["field"];
     a.question = req["question"];
     a.draft = draft_of(req, {"kind", "field", "question"});
-    compose::Context ctx = compose_ctx(core);
+    compose::Context ctx = compose_ctx(core, draft_service(core, req));
     a.issues = compose::check(a.draft, ctx).issues;
     std::string text, source = "builtin", note;
     if (auto adv = compose::advisor()) {
@@ -764,7 +782,8 @@ std::string send_block(Core& core, const std::string& to, const std::string& tex
                                               {"prec", "R"},
                                               {"routing", to},
                                               {"originator", core.station()},
-                                              {"from", "MARS STATION " + core.station()},
+                                              // No "from": the FM line takes its default, the
+                                              // service's originator (compose_ctx).
                                               {"to", to},
                                               {"to_station", to},
                                               {"text", text}};

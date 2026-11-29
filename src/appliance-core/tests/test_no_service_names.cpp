@@ -8,8 +8,14 @@
 // stay: `mars_import` (the call that reads the MARS member files, its API name),
 // `marsio` (that reader's namespace) and `mars_fl3` (the FL3 line of the MARS
 // edition of ACP 127, a format's field). The upper-case text of the ACP 127
-// and ACP 126 procedures (MARS STATION, ARMY MARS) is format content, not a
-// service name, and is not looked for.
+// and ACP 126 procedures (ARMY MARS) is format content, not a service name,
+// and is not looked for.
+//
+// One service's identity words are looked for too: "MARS STATION" (an
+// originator prefix) and "MMM" (channel letters) never stand in code or a
+// string, so no form default or help text carries them. Those come from the
+// service's table, messages.originator_prefix and messages.channel_designator
+// (docs/api.md, compose_form, "Where the identity defaults come from").
 #include "check.h"
 
 #include <algorithm>
@@ -70,6 +76,7 @@ std::string code_only(const std::string& t) {
 int main() {
     static const std::regex name("(^|[^A-Za-z_])(mars|amateur|shares|cfars)(?![A-Za-z])");
     static const std::regex allowed("mars_import|marsio|mars_fl3");
+    static const std::regex identity("MARS STATION|VZCZCMMM|(^|[^A-Z])MMM([^A-Z]|$)");
     int files = 0;
     for (auto& e : fs::recursive_directory_iterator(std::string(PNA_SOURCE_DIR) + "/src")) {
         const auto ext = e.path().extension();
@@ -89,11 +96,22 @@ int main() {
                             e.path().filename().c_str(), n);
                 CHECK(false);
             }
+            if (std::regex_search(line, identity)) {
+                std::printf("%s:%d carries a service's identity words: take them from the table "
+                            "(messages.originator_prefix, messages.channel_designator)\n",
+                            e.path().filename().c_str(), n);
+                CHECK(false);
+            }
         }
     }
     CHECK(files > 50);
     // The check itself finds a name, and passes over a comment.
     CHECK(std::regex_search(std::regex_replace(code_only("x = \"mars\"; // amateur\n"), allowed, ""), name));
     CHECK(!std::regex_search(std::regex_replace(code_only("// mars\n/* amateur */ mars_import(x);\n"), allowed, ""), name));
+    // The identity words are found in a string, and passed over in a comment.
+    CHECK(std::regex_search(code_only("F(\"from\", \"MARS STATION $CALL\");\n"), identity));
+    CHECK(std::regex_search(code_only("x = \"MMM\";\n"), identity));
+    CHECK(std::regex_search(code_only("x = \"VZCZCMMM001\";\n"), identity));
+    CHECK(!std::regex_search(code_only("// VZCZCMMM001, FM MARS STATION AAR4XX\n"), identity));
     return check::report("test_no_service_names");
 }

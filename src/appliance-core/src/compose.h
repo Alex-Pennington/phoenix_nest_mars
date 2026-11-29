@@ -98,6 +98,17 @@ struct BookHit {
 // What the defaults are filled from.
 struct Context {
     std::string station;    // this station's call (the core's station name)
+    // The service's own identity, from its table (services.h; docs/api.md,
+    // compose_form, "Where the identity defaults come from"). Never a word in
+    // code: with none, the FM line and the MSGID signer default to the call
+    // alone and the channel letters to none (a bare VZCZC).
+    //   originator_prefix   messages.originator_prefix: the words before the
+    //                       call in the originator's designation (ACP 127(G)
+    //                       Annex B, format line 6)
+    //   channel_designator  messages.channel_designator: the three letters
+    //                       after VZCZC (ACP 127(G) para 112.a)
+    std::string originator_prefix;
+    std::string channel_designator;
     std::time_t now = 0;    // UTC; 0 means the clock
     // The station book, when there is one. With it, the operator may write a
     // book name (a tactical call, a PLA, a collective) where the station to
@@ -140,7 +151,7 @@ struct Issue {
 // Serial numbers are taken only when a message is sent; check() shows them
 // as these.
 struct Serials {
-    int channel_serial = 1;   // VZCZCMMM001
+    int channel_serial = 1;   // VZCZCABC001
     int station_serial = 1;   // #0001 and the MSGID serial (kept the same)
     int nr = 1;               // ACP 126 NR
 };
@@ -160,7 +171,7 @@ struct Result {
     std::string message;
     std::string codress_key;         // the key indicator, for ACP127_CODRESS
     // The core counters the serials come from, so the sender can take them:
-    std::string channel_counter;     // "acp127.channel.MMM" (wraps at 999); "" for bare VZCZC or chat
+    std::string channel_counter;     // "acp127.channel.ABC" (wraps at 999); "" for bare VZCZC or chat
     std::string serial_counter;      // "acp127.station.<orig>" (9999) or "acp126.nr.<station>" (999); "" for chat
     int serial_wrap = 9999;
 };

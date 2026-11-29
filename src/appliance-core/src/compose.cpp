@@ -239,6 +239,13 @@ std::string resolve(const std::string& def, const Context& ctx) {
     rep("$NOW_DDHHMM", now_ddhhmm(u));
     rep("$NOW_FULL", now_full(u));
     rep("$LAST_MONTH", kMonths[(u.tm_mon + 11) % 12]);
+    // The originator's designation (ACP 127(G) Annex B, format line 6: "Prosign
+    // FM; originator's designation", by plain language, routing indicator,
+    // address group or call sign): the service table's prefix, if it has one,
+    // and this station's call. The channel letters are the table's station and
+    // channel designator (para 112.a), or none.
+    rep("$ORIGINATOR", ctx.originator_prefix.empty() ? ctx.station : ctx.originator_prefix + " " + ctx.station);
+    rep("$CHANNEL", ctx.channel_designator);
     rep("$CALL", ctx.station);
     return out;
 }
@@ -354,16 +361,18 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
     const std::string p(1, prec);
     const Field fprec =
         F("prec", "Precedence", "prec", true, p,
-          "How urgent it is: R ROUTINE, P PRIORITY, O IMMEDIATE, Z FLASH. The template starts with what MARS "
-          "stations use for this kind of message.",
+          "How urgent it is: R ROUTINE, P PRIORITY, O IMMEDIATE, Z FLASH. The template starts with what the "
+          "traffic samples use for this kind of message.",
           p, {"R", "P", "O", "Z"});
     const Field fto_station =
         F("to_station", "Station to send to over the air", "call", false, "",
           "The station your radio sends this to. Leave it empty to send it to the first addressee.", "AAR4XX");
-    const Field ffrom = F("from", "From (FM line)", "address", true, "MARS STATION $CALL",
+    // ACP 127(G) Annex B, format line 6: the originator, "Prosign FM;
+    // originator's designation". The default is the service's (resolve()).
+    const Field ffrom = F("from", "From (FM line)", "address", true, "$ORIGINATOR",
                           "Who the message is from, as a plain name, or a routing indicator and a plain name with a "
-                          "slash between them.",
-                          "MARS STATION AAR4XX");
+                          "slash between them. It starts as your service's name for this station.",
+                          "AAR4XX");
     const Field fto = F("to", "To (TO lines)", "addresses", true, "",
                         "Who the message is for, one per line: a routing indicator, a slash, and the plain name.",
                         "UHAAAA/REGION FOUR RJMOG");
@@ -387,8 +396,13 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
             f.push_back(ffrom);
             f.push_back(fto);
             f.push_back(finfo);
-            f.push_back(F("channel", "Channel letters", "text", false, "MMM",
-                          "The three letters after VZCZC. MMM is what MARS stations use.", "MMM"));
+            // ACP 127(G) para 131: the TI always carries the channel number, the
+            // station and channel designator (para 112.a) and its serial. So
+            // here the letters are required: the service's, or the operator's.
+            f.push_back(F("channel", "Channel letters", "text", true, "$CHANNEL",
+                          "The three station and channel letters after VZCZC. ACP 127 always sends them. It starts "
+                          "as your service's, when its table names them.",
+                          "ABC"));
             f.push_back(fto_station);
             break;
         case Env::L16Full:
@@ -411,9 +425,9 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
                 f.push_back(finfo);
             }
             f.push_back(F("channel", "Channel letters", "text", false, "",
-                          "Three letters after VZCZC, like MMM. Most 16L traffic leaves this empty and sends a bare "
-                          "VZCZC.",
-                          "MMM"));
+                          "Three station and channel letters after VZCZC. Most 16L traffic leaves this empty and "
+                          "sends a bare VZCZC.",
+                          "ABC"));
             f.push_back(fto_station);
             break;
         case Env::Acp126Plain:
@@ -428,8 +442,10 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
                 f.push_back(ffrom);
                 f.push_back(fto);
             }
-            f.push_back(F("channel", "Channel letters", "text", false, "MMM",
-                          "The three letters after VZCZC. MMM is what MARS stations use.", "MMM"));
+            f.push_back(F("channel", "Channel letters", "text", false, "$CHANNEL",
+                          "The three station and channel letters after VZCZC. It starts as your service's; leave it "
+                          "empty for a bare VZCZC.",
+                          "ABC"));
             f.push_back(fto_station);
             break;
         case Env::Plain:
@@ -448,7 +464,7 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
     }
     if (pi.env != Env::Chat && pi.env != Env::Codress && pi.env != Env::Plain)
         f.push_back(F("wrap", "Break lines at 69 characters", "yn", false, "N",
-                      "N sends each line as you write it, the way MARS stations do. Y breaks long lines at 69 "
+                      "N sends each line as you write it, as the traffic samples do. Y breaks long lines at 69 "
                       "characters, as ACP 127 asks; use it only when a station or net asks for that. A strip is "
                       "never broken, so with Y a strip must fit in 69.",
                       "N"));
@@ -485,9 +501,9 @@ Field f_exer() {
              "COMEX 21-4");
 }
 Field f_msgid_from() {
-    return F("msgid_from", "Your name in the message ID", "text", true, "MARS STATION $CALL",
-             "How you sign the MSGID line: usually MARS STATION and your call sign, or your office.",
-             "MARS STATION AAR4XX");
+    return F("msgid_from", "Your name in the message ID", "text", true, "$ORIGINATOR",
+             "How you sign the MSGID line: your service's name for this station, or your office.",
+             "AAR4XX");
 }
 Field f_subj(const std::string& ex) {
     return F("subj", "Subject", "text", true, "", "What the message is about, in a few words.", ex);
@@ -1637,12 +1653,12 @@ Result check(const Draft& d, const Context& ctx, const Serials& serials) {
     if (val.count("prec") && val["prec"].size() == 1) prec = val["prec"][0];
     if (val.count("prec")) {
         if (prec == 'Z')
-            c.add("prec", "warning", "FLASH is the highest precedence, and no MARS sample uses it.",
+            c.add("prec", "warning", "FLASH is the highest precedence, and no traffic sample uses it.",
                   "Use FLASH only when your instructions call for it; otherwise IMMEDIATE (O) or lower.",
                   std::string(1, def->t.prec));
         else if (prec != def->t.prec && (prec == 'R' || prec == 'P' || prec == 'O'))
             c.add("prec", "tip",
-                  std::string("MARS stations usually send ") + def->t.title + " at " + acp127::prec_name(def->t.prec) +
+                  std::string("The traffic samples send ") + def->t.title + " at " + acp127::prec_name(def->t.prec) +
                       "; this is " + acp127::prec_name(prec) + ".",
                   "Keep it if your instructions say so.", std::string(1, def->t.prec));
     }
@@ -1669,7 +1685,9 @@ Result check(const Draft& d, const Context& ctx, const Serials& serials) {
             !std::isalpha(static_cast<unsigned char>(ch[1])) || !std::isalpha(static_cast<unsigned char>(ch[2])) ||
             has_lower(ch))
             c.add("channel", "error", "Channel letters must be three capital letters.",
-                  "Use MMM unless your instructions give others, or leave it empty for a bare VZCZC.", "MMM");
+                  "Use your service's channel letters unless your instructions give others, or leave it empty for "
+                  "a bare VZCZC.",
+                  ctx.channel_designator.empty() ? "ABC" : ctx.channel_designator);
     }
     if (pi->env == Env::Chat) {
         Body b0 = def->render(val, RenderCtx{"1"});
