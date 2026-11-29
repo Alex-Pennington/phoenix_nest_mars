@@ -1,5 +1,5 @@
 // ACP 127 codress: a plaindress message enciphered whole after its date-time
-// group, so the addresses travel inside the cipher (ACP 127(G) 216, 302).
+// group, so the addresses travel inside the cipher (ACP 127(G) 146.a).
 //
 // On the air a codress message keeps format lines 1 to 4 in the clear, then:
 //
