@@ -86,12 +86,14 @@ unsigned long long KeyConnection::current() { return t_conn; }
 
 GaleKeySocket::GaleKeySocket(std::string path, int timeout_ms) : path_(std::move(path)), timeout_ms_(timeout_ms) {}
 
-GaleKeyReply GaleKeySocket::call(const std::string& request) {
+GaleKeyReply GaleKeySocket::call(const std::string& request) { return call_within(request, timeout_ms_); }
+
+GaleKeyReply GaleKeySocket::call_within(const std::string& request, int timeout_ms) {
     sockaddr_un addr{};
     if (path_.empty() || path_.size() >= sizeof(addr.sun_path)) return not_reached("no usable controller socket path");
     int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return not_reached(std::string("socket: ") + std::strerror(errno));
-    timeval tv{timeout_ms_ / 1000, (timeout_ms_ % 1000) * 1000};
+    timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     addr.sun_family = AF_UNIX;
@@ -121,7 +123,7 @@ GaleKeyReply GaleKeySocket::call(const std::string& request) {
     ::close(fd);
     size_t nl = buf.find('\n');
     if (nl == std::string::npos) {
-        r.reason = "the controller didn't answer within " + std::to_string(timeout_ms_) + " ms (it answers when it accepts a send: stuck?)";
+        r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms (it answers when it accepts a send: stuck?)";
         return r;
     }
     std::string reply = buf.substr(0, nl);
@@ -267,6 +269,10 @@ GaleKeyReply GaleKey::ask(const std::string& request) {
     last_ = r.answered ? "answering" : r.reached ? "busy" : "not answering";
     last_why_ = r.answered ? std::string() : no_frequency(r.reason);
     return r;
+}
+
+GaleKeyReply GaleKey::ask_within(const std::string& request, int timeout_ms) {
+    return link_ ? link_->call_within(request, timeout_ms) : not_reached("no controller socket is set (controller-socket)");
 }
 
 std::string GaleKey::last_state(std::string* why) {

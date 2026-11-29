@@ -114,6 +114,10 @@ public:
     virtual ~GaleKeyLink() = default;
     // request: one JSON object's text, no newline.
     virtual GaleKeyReply call(const std::string& request) = 0;
+    // The same, waiting at most timeout_ms for the reply (a read-only request,
+    // or one bounded otherwise than a key's accept). A link with no timeout of
+    // its own answers as call does.
+    virtual GaleKeyReply call_within(const std::string& request, int /*timeout_ms*/) { return call(request); }
     virtual std::string where() const = 0;
 };
 
@@ -122,6 +126,7 @@ class GaleKeySocket : public GaleKeyLink {
 public:
     GaleKeySocket(std::string path, int timeout_ms);
     GaleKeyReply call(const std::string& request) override;
+    GaleKeyReply call_within(const std::string& request, int timeout_ms) override;
     std::string where() const override { return path_; }
 
 private:
@@ -299,6 +304,11 @@ public:
     // The controller's status.send_channel for a service: the label it would
     // send on now. "" with *why (the controller's) when it names none.
     std::string send_channel(const std::string& service, std::string* why);
+
+    // One request on the controller socket, waiting at most timeout_ms (the
+    // channel table's `channels` and `channels_reload`, Network management).
+    // It changes no state here: neither last_state nor the radio report.
+    GaleKeyReply ask_within(const std::string& request, int timeout_ms);
 
     // `status`, as the controller answers it. Every status read updates radio().
     GaleKeyReply status();
