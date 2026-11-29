@@ -941,8 +941,9 @@ passes a row's `mode` on for the screen only, and decides nothing by it.
   by row:
   - The designator is the upper-cased label. A row whose label is not a
     designator goes in `not_loadable`, by its label. So does a row whose service
-    has no table here, and a row whose designator the table holds in two
-    services (the plan holds a designator once).
+    has no table here, and each row whose designator the table holds twice
+    (in two services, or as two labels that differ only in case): the plan
+    holds a designator once. `channels_list` gives such a row `loadable` false.
   - Otherwise the row's label entry is put: its service from the row (a channel
     the plan held in another service is moved, and listed in `moved` as `{name,
     from, to}`); its label kept when the plan's channel has one, else the
