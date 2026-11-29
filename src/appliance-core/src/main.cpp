@@ -191,7 +191,11 @@ void usage() {
         "                        keying.identity_file under GALE-DIR; identity_set writes it)\n"
         "  --SERVICE-words PREFIX  one service's word log (default: its table's\n"
         "                        data.word_log folder, words-YYYYMMDD.jsonl in it)\n"
-        "  --modem-rx DIR        the receive event log's day files (default GALE-DIR/modem-rx)\n"
+        "  --modem-rx DIR        the receive event log's day files (default GALE-DIR/modem-rx;\n"
+        "                        modem-rx beside each radio's recordings folder is read too)\n"
+        "  --radio-table FILE    the station controller's radio table, read only: which\n"
+        "                        radios receive and which program keys each (default\n"
+        "                        /etc/greybeard-ale/radios.json; empty: none read)\n"
         "  --modem-rx-fallback DIR  its writer's fallback while the store fails (default: not read)\n"
         "  --radio-file FILE     radio.json           (captures: --captures, else GALE-DIR/captures)\n"
         "  --radio-recordings DIR  a radio's recordings folder, as its receive recorder publishes\n"
@@ -240,7 +244,11 @@ std::string g_services_dir = "/etc/greybeard-ale/services";
 bool g_services_unlocked = false;
 std::string g_rx_service;  // the service of a channel-less link's traffic
 std::shared_ptr<GaleKey> g_gale_key;  // for the greybeard-ale station only: its bursts are in the outbox
-sv::Paths g_view;  // the radio side's files (station_view.h)
+sv::Paths g_view = [] {  // the radio side's files (station_view.h)
+    sv::Paths p;
+    p.radio_table = "/etc/greybeard-ale/radios.json";  // the station controller's own default
+    return p;
+}();
 bool g_link_gate = false;
 int g_ack_timeout = 120, g_ack_retries = 2, g_tx_gap = 6;
 bool g_tx_gap_set = false;
@@ -572,6 +580,7 @@ int main(int argc, char** argv) {
                     if (!one.empty()) g_view.radio_recordings.push_back(one);
             }
             else if (a == "--store-root") g_view.store_root = next();
+            else if (a == "--radio-table") g_view.radio_table = next();
             else if (a == "--link-poll-ms") link_poll_ms = std::stoi(next());
             else if (a == "--link-gate") link_gate = true;
             else if (a == "--link") link_kind = next();

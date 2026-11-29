@@ -40,6 +40,10 @@
 //   modem-rx-fallback  where its writer goes while the store fails (no default)
 //   store-root     the data store's mount point; when set, every reply says
 //                  whether it is mounted (no default: not checked)
+//   radio-table    the station controller's radio table, read only, for what
+//                  its status does not carry: which radios receive, and which
+//                  program keys each (the host sets the controller's own,
+//                  /etc/greybeard-ale/radios.json; empty: none read)
 // On Gangleri they point under /srv/greybeard-store/greybeard-ale/gangleri/.
 // A file or folder that isn't there (the store not mounted) makes the call
 // say so ("available": false with why) and never fails the call.
@@ -80,6 +84,9 @@ struct Paths {
     // Besides these, every folder under terminal_dir whose captures/ holds a
     // listing whose `recording` is a file under that folder.
     std::vector<std::string> radio_recordings;
+    // The station controller's radio table (greybeard-ale
+    // docs/station-controller.md, "The radio table"); "" reads none.
+    std::string radio_table;
     // The send queue: the folder the core writes each burst into for the
     // station controller (the greybeard modem's outbox); "" for a link with none.
     std::string outbox;
@@ -89,6 +96,32 @@ struct Paths {
 
 void set_paths(const Paths& p);
 Paths paths();  // resolved
+
+// One row of the station controller's radio table, the columns the core
+// reads: whether it transmits and receives, which program drives it and
+// which keys it ("" for none).
+struct TableRadio {
+    std::string radio, driver, ptt;
+    bool transmit = false, receive = false;
+};
+struct RadioTable {
+    bool read = false;  // the file was read and is a radio table
+    std::string why;    // why not, when not
+    std::vector<TableRadio> radios;
+};
+// The table at paths().radio_table, read on each call (it is small).
+RadioTable radio_table();
+
+// Whether a part of the station is fitted, decided from the controller's
+// radio table and status (and, for the clock, its files), never from a host
+// name. fitted is true unless that says it is not; why says so then.
+struct Fitted {
+    bool fitted = true;
+    std::string why;
+};
+Fitted scanner_fitted(Core& core);  // the controller reports no receiver that scans
+Fitted clock_fitted(Core& core);    // no scanner, and neither WWV's nor GPS's file
+Fitted gale_key_fitted(Core& core); // no radio-table row is keyed by gale-key
 
 // One ALE word from the word log.
 struct Word {

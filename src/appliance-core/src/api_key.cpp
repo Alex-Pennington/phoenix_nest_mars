@@ -5,6 +5,7 @@
 #include "json.h"
 #include "ops.h"
 #include "route.h"
+#include "station_view.h"
 #include "tuner.h"
 
 #include <filesystem>
@@ -43,6 +44,9 @@ void write_keying(JsonWriter& w, Core& core) {
     if (!gk) {
         w.field("controller", "none")
             .field("gale_key", "none")
+            .field("gale_key_fitted", false)
+            .field("fitted", false)
+            .field("gale_key_why", sv::gale_key_fitted(core).why)
             .field("why", "no station controller is set up for this station: nothing is keyed");
         w.begin_array("standing").end_array().field("held", 0);
         w.field("answers_written", static_cast<long long>(core.answer_bursts())).end_object();
@@ -59,7 +63,13 @@ void write_keying(JsonWriter& w, Core& core) {
     } else if (state.empty()) {
         state = "not asked yet";
     }
-    w.field("controller", state).field("gale_key", state).field("socket", where).field("why", no_frequency(why));
+    // gale_key (one release) is the controller's state: the core never reaches
+    // gale-key. Where the radio table keys no radio by gale-key, none is fitted.
+    const sv::Fitted gf = sv::gale_key_fitted(core);
+    w.field("controller", state).field("gale_key", gf.fitted ? state : std::string("none"));
+    w.field("gale_key_fitted", gf.fitted).field("fitted", gf.fitted);
+    if (!gf.fitted) w.field("gale_key_why", gf.why);
+    w.field("socket", where).field("why", no_frequency(why));
     w.begin_array("standing");
     for (auto& m : gk->standing()) w.field("", m);
     w.end_array().field("held", static_cast<long long>(gk->held()));
