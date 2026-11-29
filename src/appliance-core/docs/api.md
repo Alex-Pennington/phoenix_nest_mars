@@ -2215,6 +2215,11 @@ It holds across a restart.
 - After a `release` or a `requeue` the message is the operator's own, even
   when it was an automatic send (machine, routing, auto-QSL): no standing
   grant keys its new burst, only `key_prepare` and the operator's y.
+- A message that `release` or `requeue` took from `held` is held again when
+  its y is answered n (`key_cancel`), expires unanswered, or its connection
+  closes, while it is still written and not handed down: it is `held`, as
+  before the release, and may be released again. On the y it is keyed, as
+  before. A message requeued from any other state stays written after an n.
 
 Each gives `"ok":false` with an `error` when the message can't take that step.
 
@@ -2455,6 +2460,12 @@ with `decoded_note` "No key for this message on this station.") and
   `send=Y` it also queues MSC's receipt line to the originator, for plain
   ACP 127 traffic only (`not_sent` says why not: PNA1 traffic was acked on
   the air). Returns `sent`, `out_id`, and `emcon` when EMCON holds it.
+  The receipt waits written for the operator's y like any send. When its y
+  is answered n (`key_cancel`), expires unanswered, or its connection
+  closes, the receipt is `cancelled` and never keyed, and the QSL mark this
+  call set is cleared: the message is not marked QSL. A QSL mark set before
+  this call stays. On the y the receipt is keyed and the mark stays, as
+  before.
 - `{"cmd":"tag","id","text"}`: one line, 80 characters at most, no
   frequency. Empty clears it.
 - `{"cmd":"correct","id","body"}` keeps a corrected copy beside the
@@ -2787,7 +2798,12 @@ stays `written` and may be prepared again.
 
 `{"cmd":"key_cancel","prepare_id":"KP-..."}` → `{"ok":true,"prepare_id":"KP-...","dropped":true}`
 drops a held token (`dropped` false when none was held). Send it when the
-operator answers No or leaves the dialog.
+operator answers No or leaves the dialog. Nothing is sent, and the n undoes
+what came before the y: a `qsl` receipt is cancelled and the QSL mark its
+`qsl` set is cleared, and a message that `release` or `requeue` took from
+`held` is held again. A dialog that expires unanswered, or whose connection
+closes, undoes the same on the core's next pass (every 100 ms). A newer
+`key_prepare` of the same burst is not an n: it undoes nothing.
 
 **Who may send confirm.** The core has no client check of its own on
 `confirm=Y`, here or on `retransmit`, `settings_set` and `tuner_tune`. That is

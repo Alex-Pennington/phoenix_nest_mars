@@ -412,6 +412,13 @@ void Store::unclaim_key(const std::string& id, const std::string& burst) {
     s.step();
 }
 
+bool Store::clear_qsl(const std::string& msg_id, int64_t at) {
+    Stmt s(db_, "UPDATE inbox_flags SET qsl_at = 0 WHERE msg_id = ? AND qsl_at = ? AND qsl_at <> 0");
+    s.bind(1, msg_id).bind(2, at);
+    s.step();
+    return sqlite3_changes(db_) == 1;
+}
+
 std::optional<std::string> Store::id_by_burst(const std::string& burst) {
     if (burst.empty()) return std::nullopt;
     Stmt s(db_, "SELECT id FROM messages WHERE direction = 'out' AND burst = ? ORDER BY rowid DESC LIMIT 1");

@@ -244,6 +244,27 @@ void GaleKey::set_log(std::function<void(const std::string&, const std::string&)
     log_ = std::move(log);
 }
 
+void GaleKey::set_unanswered(Unanswered f) {
+    std::lock_guard<std::mutex> g(mu_);
+    unanswered_ = std::move(f);
+}
+
+void GaleKey::gone(const Held& h, const char* why) {
+    if (h.kind == "air") gone_.emplace_back(h.item, why);
+}
+
+void GaleKey::tell_gone() {
+    std::vector<std::pair<KeyItem, std::string>> v;
+    Unanswered f;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        v.swap(gone_);
+        f = unanswered_;
+    }
+    if (f)
+        for (auto& [item, why] : v) f(item, why);
+}
+
 void GaleKey::set_around(Around around) {
     std::lock_guard<std::mutex> g(mu_);
     around_ = std::move(around);
@@ -330,18 +351,24 @@ std::string GaleKey::new_id(const char* prefix) {
 void GaleKey::drop_expired() {
     const double now = clock_();
     for (auto it = held_.begin(); it != held_.end();) {
-        if (now > it->second.until) it = held_.erase(it);
-        else ++it;
+        if (now > it->second.until) {
+            gone(it->second, "the y expired unanswered");
+            it = held_.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
 size_t GaleKey::held() {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     return held_.size();
 }
 
 GaleKey::Prepared GaleKey::prepare(const KeyItem& it) {
+    TellGone tg{*this};
     if (sis_) return prepare_sis(it);
     Prepared p;
     // gale-key binds its token to the WAV's bytes, so a prepare is only for a
@@ -427,6 +454,7 @@ GaleKey::Prepared GaleKey::prepare(const KeyItem& it) {
 }
 
 GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::string& service) {
+    TellGone tg{*this};
     Prepared p;
     if (!core_standing_mode(mode)) {
         p.error = "mode is machine, routing or auto_qsl";
@@ -503,6 +531,7 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
 }
 
 bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error, bool step) {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     auto it = held_.find(prepare_id);
     if (it == held_.end()) {
@@ -517,6 +546,7 @@ bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error,
     }
     const double now = clock_();
     if (now > it->second.until) {
+        gone(it->second, "the y expired unanswered");
         held_.erase(it);
         if (error) *error = "that y dialog has expired (gale-key's token lasts 120 s): open it again";
         return false;
@@ -534,11 +564,13 @@ bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error,
     return true;
 }
 
-bool GaleKey::cancel(const std::string& prepare_id) {
+bool GaleKey::cancel(const std::string& prepare_id, bool unanswered) {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     auto it = held_.find(prepare_id);
     if (it == held_.end() || it->second.kind == "step") return false;
+    if (unanswered) gone(it->second, "the operator answered n");
     held_.erase(it);
     return true;
 }
@@ -549,6 +581,7 @@ double GaleKey::now() {
 }
 
 std::string GaleKey::hold_step(Held h, double sent_at, double life_s, int* expires_s) {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     for (auto x = held_.begin(); x != held_.end();) {
@@ -566,6 +599,7 @@ std::string GaleKey::hold_step(Held h, double sent_at, double life_s, int* expir
 }
 
 GaleKey::StepDrop GaleKey::cancel_step(const std::string& prepare_id) {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     auto it = held_.find(prepare_id);
@@ -576,6 +610,7 @@ GaleKey::StepDrop GaleKey::cancel_step(const std::string& prepare_id) {
 }
 
 std::string GaleKey::held_step(const std::string& prepare_id) {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     auto it = held_.find(prepare_id);
@@ -583,6 +618,7 @@ std::string GaleKey::held_step(const std::string& prepare_id) {
 }
 
 bool GaleKey::keying_step_held() {
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     for (auto& [id, h] : held_)
@@ -592,10 +628,12 @@ bool GaleKey::keying_step_held() {
 
 size_t GaleKey::drop_connection(unsigned long long conn) {
     if (conn == 0) return 0;
+    TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     size_t n = 0;
     for (auto it = held_.begin(); it != held_.end();) {
         if (it->second.conn == conn) {
+            gone(it->second, "the y dialog's connection closed");
             it = held_.erase(it);
             ++n;
         } else {
@@ -1090,6 +1128,7 @@ std::string GaleKey::send_channel(const std::string& service, std::string* why) 
 }
 
 GaleKey::Prepared GaleKey::prepare_sis(const KeyItem& it) {
+    TellGone tg{*this};
     Prepared p;
     const std::string path = wav_path(it.burst);
     std::string bytes;

@@ -265,8 +265,18 @@ public:
     // kind's (key_confirm); the other kind is refused and stays held.
     bool take(const std::string& prepare_id, Held& out, std::string* error, bool step = false);
     // Drops a held token, never a step's (step_cancel drops those). False
-    // when there was none (unknown, spent or expired).
-    bool cancel(const std::string& prepare_id);
+    // when there was none (unknown, spent or expired). unanswered: the
+    // operator's n (key_cancel), told as below; false when the core drops a
+    // prepare it made itself and never showed.
+    bool cancel(const std::string& prepare_id, bool unanswered = true);
+
+    // Told of each air y dialog dropped without its y: answered n
+    // (key_cancel), past its life, or its connection closed. Never of one a
+    // newer prepare of the same burst replaced, nor of one taken for its y.
+    // Called with no lock of this object held, on whichever thread dropped
+    // it, which may hold the core's lock: it must not take that lock.
+    using Unanswered = std::function<void(const KeyItem& item, const std::string& why)>;
+    void set_unanswered(Unanswered f);
 
     // The station's steps (docs/api.md, "Steps"; Network management). The
     // core holds the step's token as a y dialog's: bound to this thread's
@@ -394,6 +404,17 @@ private:
     std::string wav_path(const std::string& burst) const;
     std::string new_id(const char* prefix = "KP-");
     void drop_expired();  // caller holds mu_
+    // An air token dropped without its y (caller holds mu_): kept for tell_gone.
+    void gone(const Held& h, const char* why);
+    // Tells unanswered_ of every token gone; takes mu_, so never call it holding mu_.
+    void tell_gone();
+    // Runs tell_gone when it goes: declared before a method's lock, it runs after the lock is released.
+    struct TellGone {
+        GaleKey& k;
+        ~TellGone() { k.tell_gone(); }
+    };
+    Unanswered unanswered_;
+    std::vector<std::pair<KeyItem, std::string>> gone_;
     void note(const std::string& msg_id, const std::string& text);
     void worker();
 

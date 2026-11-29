@@ -120,7 +120,7 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
             parse_json(p.confirm, cf);
             const JsonValue* ch = cf.get("channel");
             if (Route rt = core.route_for(it.service, it.to, ch ? ch->s : std::string()); !rt.ok) {
-                gk->cancel(p.prepare_id);
+                gk->cancel(p.prepare_id, false);  // never shown: no n to undo
                 return err("not keyed: " + rt.refusal);
             }
         }
@@ -152,8 +152,11 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
     if (cmd == "key_cancel") {
         const std::string id = req["prepare_id"];
         if (id.empty()) return err("give prepare_id");
+        const bool dropped = gk->cancel(id);
+        // The operator's n: a qsl receipt is cancelled, a release or requeue from held is held again.
+        core.y_unanswered();
         JsonWriter w;
-        w.begin_object().field("ok", true).field("prepare_id", id).field("dropped", gk->cancel(id)).end_object();
+        w.begin_object().field("ok", true).field("prepare_id", id).field("dropped", dropped).end_object();
         return w.str();
     }
     if (cmd == "key_confirm") {

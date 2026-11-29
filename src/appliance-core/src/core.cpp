@@ -712,6 +712,8 @@ void Core::tick() {
     release_due_parts();
     // Automatic sends already written: gale-key is asked under their standing mode.
     key_automatic();
+    // y dialogs dropped without their y (answered n, expired, closed): undone.
+    undo_unanswered();
     // Handling times, expiry.
     age_queue();
     // Bare text that stopped part-way is taken as it stands.
@@ -928,6 +930,12 @@ void Core::set_gale_key(std::shared_ptr<GaleKey> g) {
         std::lock_guard<std::mutex> lk(mu_);
         log(id, text);
     });
+    // A y dialog dropped without its y: its undo runs under mu_, later
+    // (y_unanswered, or the loop's tick). Never mu_ here (gale_key.h).
+    gk_->set_unanswered([this](const KeyItem& it, const std::string& why) {
+        std::lock_guard<std::mutex> lk(y_mu_);
+        y_gone_.emplace_back(it.msg_id, why);
+    });
     // No tuner sequence here: the controller tells the tuner daemon the
     // channel as part of its own sequence (docs/api.md, Keying).
     // link = controller: the SIS answer is the result (docs/api.md, Transmit).
@@ -1011,6 +1019,55 @@ bool Core::claim_key(const KeyItem& it, std::string* error) {
 void Core::unclaim_key(const KeyItem& it) {
     std::lock_guard<std::mutex> g(mu_);
     store_.unclaim_key(it.msg_id, it.burst);
+}
+
+void Core::undo_on_n(const std::string& out_id, const std::string& qsl_of, int64_t qsl_at) {
+    if (out_id.empty()) return;
+    std::lock_guard<std::mutex> g(mu_);
+    YUndo u;
+    u.qsl_of = qsl_of;
+    u.qsl_at = qsl_at;
+    y_undo_[out_id] = u;
+}
+
+void Core::y_unanswered() {
+    std::lock_guard<std::mutex> g(mu_);
+    undo_unanswered();
+}
+
+// Caller holds mu_.
+void Core::undo_unanswered() {
+    std::vector<std::pair<std::string, std::string>> gone;
+    {
+        std::lock_guard<std::mutex> lk(y_mu_);
+        gone.swap(y_gone_);
+    }
+    for (auto& [id, why] : gone) {
+        auto u = y_undo_.find(id);
+        if (u == y_undo_.end()) continue;
+        const YUndo x = u->second;
+        y_undo_.erase(u);
+        // Only while no y has handed it down: written and not asked, or queued again.
+        auto m = store_.get(id);
+        auto r = store_.key_row(id);
+        if (!m || !(m->state == "queued" || (m->state == "written" && r && !r->asked))) continue;
+        if (!x.qsl_of.empty()) {
+            store_.set_state(id, "cancelled", "cancelled: " + why);
+            log(id, "QSL receipt cancelled: " + why + " (was " + m->state + ")");
+            bool cleared = false;
+            if (x.qsl_at != 0) {
+                try {
+                    cleared = store_.clear_qsl(x.qsl_of, x.qsl_at);
+                } catch (const std::exception& e) {
+                    log(x.qsl_of, std::string("QSL mark not cleared: ") + e.what());
+                }
+            }
+            if (cleared) log(x.qsl_of, "QSL mark cleared: " + why + " to the receipt " + id);
+        } else if (x.held) {
+            store_.set_state(id, "held", "held again: " + why);
+            log(id, "held again: " + why + " (it was released or requeued from held; was " + m->state + ")");
+        }
+    }
 }
 
 void Core::set_key_mode(const std::string& msg_id, const std::string& mode) {
@@ -1186,6 +1243,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
         log("", burst + " " + said + " (an ack, an orderwire or traffic no longer held)");
         return;
     }
+    y_undo_.erase(m->id);  // its result is in: no y of it is answered n now
     // A message failed as "result unknown" is still this burst's, and its
     // result was never known: an answer that comes late for it decides it.
     const bool unknown = m->state == "failed" && m->last_error == kSisResultUnknown;
@@ -1451,6 +1509,7 @@ bool Core::cancel(const std::string& id, std::string* error, const std::string& 
     std::string handed;
     const bool was_handed = handed_down(*m, &handed);
     store_.set_state(id, "cancelled", "cancelled by " + by);
+    y_undo_.erase(id);
     log(id, "cancelled by " + by + " (was " + m->state + ")" +
                 (was_handed ? "; it had been handed to the station controller, whose key may still be under way: "
                               "check the log before requeueing it"
@@ -1464,6 +1523,7 @@ bool Core::hold(const std::string& id, std::string* error) {
     if (!m || m->direction != "out") return refuse(error, "no message " + id + " of ours");
     if (m->state != "queued") return refuse(error, id + " is " + m->state + "; only queued traffic can be held");
     store_.set_state(id, "held", "held by the operator");
+    y_undo_.erase(id);
     log(id, "held by the operator");
     return true;
 }
@@ -1518,6 +1578,9 @@ bool Core::release(const std::string& id, std::string* error) {
     store_.set_state(id, "queued");
     // The operator's own from here: no standing grant keys it, only a y.
     store_.set_key_mode(id, "");
+    // Its y answered n puts it back on hold.
+    y_undo_[id] = YUndo{};
+    y_undo_[id].held = true;
     log(id, "released to the queue");
     return true;
 }
@@ -1540,6 +1603,9 @@ bool Core::requeue(const std::string& id, std::string* error) {
     // The operator's own from here: no standing grant keys it, only a y.
     store_.set_key_mode(id, "");
     key_retry_.erase(id);
+    // Taken from held: its y answered n puts it back on hold.
+    y_undo_.erase(id);
+    if (m->state == "held") y_undo_[id].held = true;
     log(id, "put back in the queue by the operator (was " + m->state + ")");
     return true;
 }
