@@ -1026,7 +1026,10 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
   is `W<window>C<n>` by its place in the reply's `window`, as above). That older form is
   read for one more release only. The scanner's service fields pass
   through as they are: `channel_services` (each window channel's service,
-  null for none), `services`, `cycle_s`, `cycle_long`, `trim_available`,
+  null for none), `services`, `service_channels` and `service_auto_channels`
+  (per service, `{"<service>": N}`: how many channels of it the scan holds,
+  and how many of those allow automatic control; they replace the retired
+  `amateur_channels` and `amateur_auto_channels`), `cycle_s`, `cycle_long`, `trim_available`,
   `trim_channels`, and with an identity file `own`, `listen_only`,
   `own_error`. From a scanner that still sends the retired world fields,
   `channel_worlds` is passed as `channel_services` (for one release), and
