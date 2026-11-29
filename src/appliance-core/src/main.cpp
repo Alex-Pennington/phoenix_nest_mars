@@ -284,6 +284,14 @@ bool parse_handling(const std::string& v, int out[4]) {
     return n == 4;
 }
 
+// Every captures folder the station has, for the greybeard modem's reader:
+// the folders captures_list reads (sv::listing_folders), so the two agree.
+std::vector<ListingDir> station_listing_dirs() {
+    std::vector<ListingDir> out;
+    for (auto& f : sv::listing_folders(g_services.get(), sv::paths())) out.push_back({f.dir, f.pair});
+    return out;
+}
+
 bool start_station(Station& s, CoreConfig cfg, std::unique_ptr<ModemDriver> modem, uint16_t port,
                    uint16_t web_port = 0) {
     std::string name = cfg.station;
@@ -968,6 +976,7 @@ int main(int argc, char** argv) {
                     sv::set_paths(q);
                 }
                 g.state_file = db_dir + "/" + station + "-captures-seen.txt";
+                g.listing_dirs = station_listing_dirs;
                 modem = std::make_unique<GreybeardModem>(g);
                 if (g_gale_key_socket.empty() || g_gale_key_socket == "none") {
                     std::cerr << "--link controller needs the controller's local socket (--controller-socket)\n";
@@ -1004,6 +1013,7 @@ int main(int argc, char** argv) {
                     sv::set_paths(q);
                 }
                 g.state_file = db_dir + "/" + station + "-captures-seen.txt";
+                g.listing_dirs = station_listing_dirs;
                 modem = std::make_unique<GreybeardModem>(g);
                 // The station controller keys the outbox's bursts when handed them (gale_key.h).
                 if (!g_gale_key_socket.empty() && g_gale_key_socket != "none") {

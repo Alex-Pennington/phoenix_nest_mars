@@ -213,6 +213,21 @@ std::string service_lqa(const Paths& p, const Service& s);
 std::string service_captures(const Paths& p, const Service& s);
 std::string service_captures_fallback(const Paths& p, const Service& s);
 
+// Every folder the station's decoded listings (NAME.modems.json) land in,
+// each once: the folders captures_list reads, from the same list, in its
+// order. A scanner capture folder holds its listings itself (--captures,
+// --captures-fallback, each service's data.captures and the captures/ in its
+// data.fallback); a radio's recordings folder (radio-recordings, and each such
+// folder found under terminal-dir) holds them in its captures/. `pair` is the
+// store folder of a store-and-fallback pair, so a listing moved from one to
+// the other is known as one; any other folder's pair is its own folder (a
+// radio's: its recordings folder). The greybeard modem reads them all.
+struct ListingFolder {
+    std::string dir, pair;
+    bool radio = false;
+};
+std::vector<ListingFolder> listing_folders(const Services* services, const Paths& p);
+
 // The calls known to be of a service, each with its service and why: the
 // service's own identity, and every call heard in its word log (as caller or
 // called). Read again only when those files change. A call two services

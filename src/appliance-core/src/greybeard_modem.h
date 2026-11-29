@@ -21,6 +21,22 @@
 // payload files are read from its own folder, else from the other one (a move
 // may be half done).
 //
+// Every captures folder the station has (Data link): besides those two, the
+// folders captures_list reads, given by listing_dirs (in the core, the shared
+// sv::listing_folders): each service's capture folder and its fallback, and
+// each radio recordings folder's captures/. Two radios may write listings
+// with the same name (a name holds only a time and a channel), so a listing
+// in those folders is known by its folder pair and its name; one in --captures
+// or --captures-fallback is known by its name alone, as before, so the state
+// file's old entries still hold. A burst that two radios both decode is
+// stored once by the core (the same bytes make the same row id).
+//
+// Old traffic is not fed in: on the first start (no state file) every listing
+// already in any folder counts as handled. On a later start, a folder the
+// state file does not know yet (one added since, or a radio's folder read for
+// the first time) is taken the same way when it is first seen: its listings
+// written before this start count as handled; later ones are read.
+//
 // The listing is read as greybeard-ale's tools/modem_verdict.py writes it
 // ("verdicts", each decoded data burst with payload_file, payload_bytes and
 // sha256). Tested against greybeard-ale main a5a4cda with the real 110A modem on
@@ -32,6 +48,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -41,6 +59,14 @@
 
 namespace pna {
 
+// A folder of listings besides --captures and --captures-fallback. `pair` is
+// the store folder of its store-and-fallback pair (its own folder when none):
+// a listing is known by its pair and name, so one moved between the two is
+// handled once.
+struct ListingDir {
+    std::string dir, pair;
+};
+
 struct GreybeardConfig {
     std::vector<std::string> tx_cmd = {"gale-tx"};  // program, plus any leading arguments
     std::string waveform = "110a";
@@ -49,7 +75,14 @@ struct GreybeardConfig {
     std::string outbox_dir;      // BURST.wav files go here, for the transmit stage
     std::string captures_dir;    // greybeard-ale's capture directory, watched
     std::string captures_fallback_dir;  // its local fallback, watched too (empty: none)
-    std::string state_file;      // modems.json files already handled, one per line
+    // The station's other listing folders, asked again every dirs_refresh_ms
+    // (none when unset). Folders that are --captures or its fallback are left out.
+    std::function<std::vector<ListingDir>()> listing_dirs;
+    int dirs_refresh_ms = 5000;
+    // modems.json files already handled, one per line: a bare name for one in
+    // --captures or its fallback, PAIR/NAME for any other; and DIR/ for each
+    // other folder already taken in (see "Old traffic" above).
+    std::string state_file;
     int tx_timeout_ms = 60000;
     int poll_ms = 500;
     int settle_ms = 30000;       // how long a listed file may stay missing or short
@@ -90,11 +123,25 @@ private:
     void tx_loop();
     void rx_loop();
     void event(const std::string& text);
+    // A folder the reader reads: `home` for --captures and its fallback,
+    // whose listings are known by their name alone.
+    struct Folder {
+        std::string dir, pair;  // pair: absolute and normal
+        bool home = false;
+    };
     // Returns true when the modems.json is finished with (handled or given up).
-    bool handle_listing(const std::string& name, const std::string& dir);
-    // The capture folders: the store's first, then the fallback (empty ones left out).
-    std::vector<std::string> capture_dirs() const;
-    void mark_seen(const std::string& name);
+    bool handle_listing(const std::string& key, const std::string& name, const Folder& in,
+                        const std::vector<Folder>& all);
+    // The folders: the store's first, then the fallback, then listing_dirs'
+    // (empty ones and repeats left out). Asks listing_dirs at most every
+    // dirs_refresh_ms.
+    std::vector<Folder> capture_dirs();
+    // The key a listing is known by in seen_ and the state file.
+    static std::string key_of(const Folder& f, const std::string& name);
+    // A folder not taken in before: its listings older than this start are handled.
+    void take_in(const Folder& f, bool all);
+    void mark_seen(const std::string& key);
+    void append_state(const std::string& line);
 
     GreybeardConfig cfg_;
     Callbacks cb_;
@@ -105,7 +152,11 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> sending_{false};
     std::set<std::string> seen_;
+    std::set<std::string> known_dirs_;  // other folders already taken in (absolute, normal)
     std::map<std::string, long long> first_seen_ms_;
+    std::vector<ListingDir> more_dirs_;  // listing_dirs' last answer
+    long long more_dirs_ms_ = -1;
+    std::filesystem::file_time_type start_time_{};
     std::string last_burst_;
     unsigned long long seq_ = 0;
 };

@@ -1365,6 +1365,10 @@ struct RecFolder {
     bool fallback = false;
     bool radio = false;  // a radio's recordings folder (its listings in captures/)
     bool there = false;
+    // The store folder of its store-and-fallback pair: a fallback's is the
+    // folder its captures move into when the store is back; any other's is
+    // its own.
+    std::string pair;
 };
 
 struct Recording {
@@ -1415,10 +1419,9 @@ bool is_radio_folder(const fs::path& d) {
     return false;
 }
 
-std::vector<RecFolder> rec_folders(Core& core, const Paths& p) {
+std::vector<RecFolder> rec_folders(const Services* all, const Paths& p) {
     std::vector<RecFolder> out;
     std::set<std::string> seen;
-    const Services* all = core.services();
     auto service_of = [&](const std::string& d, bool fb) -> std::string {
         if (all)
             for (const Service* x : all->all()) {
@@ -1427,20 +1430,21 @@ std::vector<RecFolder> rec_folders(Core& core, const Paths& p) {
             }
         return "";
     };
-    auto add = [&](const std::string& dir, const std::string& svc, bool fb, bool radio) {
+    auto add = [&](const std::string& dir, const std::string& svc, bool fb, bool radio, const std::string& pair) {
         if (dir.empty() || !seen.insert(norm_dir(dir)).second) return;
         std::error_code ec;
-        RecFolder f{dir, svc, fb, radio, fs::is_directory(dir, ec)};
+        RecFolder f{dir, svc, fb, radio, fs::is_directory(dir, ec), pair.empty() ? dir : pair};
         out.push_back(f);
     };
-    add(p.captures, service_of(p.captures, false), false, false);
-    add(p.captures_fallback, service_of(p.captures_fallback, true), true, false);
+    add(p.captures, service_of(p.captures, false), false, false, "");
+    add(p.captures_fallback, service_of(p.captures_fallback, true), true, false, p.captures);
     if (all)
         for (const Service* x : all->all()) {
-            add(service_captures(p, *x), x->name, false, false);
-            add(service_captures_fallback(p, *x), x->name, true, false);
+            const std::string store = service_captures(p, *x);
+            add(store, x->name, false, false, "");
+            add(service_captures_fallback(p, *x), x->name, true, false, store);
         }
-    for (auto& d : p.radio_recordings) add(d, "", false, true);
+    for (auto& d : p.radio_recordings) add(d, "", false, true, "");
     std::error_code ec;
     if (!p.terminal_dir.empty() && fs::is_directory(p.terminal_dir, ec)) {
         std::vector<std::string> found;
@@ -1450,10 +1454,12 @@ std::vector<RecFolder> rec_folders(Core& core, const Paths& p) {
             if (is_radio_folder(e.path())) found.push_back(e.path().string());
         }
         std::sort(found.begin(), found.end());
-        for (auto& d : found) add(d, "", false, true);
+        for (auto& d : found) add(d, "", false, true, "");
     }
     return out;
 }
+
+std::vector<RecFolder> rec_folders(Core& core, const Paths& p) { return rec_folders(core.services(), p); }
 
 // NAME.flac files in `dir` and in the folders below it, two down at most;
 // never in captures/ (the listings) or a hidden folder.
@@ -3288,6 +3294,13 @@ std::string service_captures(const Paths& p, const Service& sv) {
 std::string service_captures_fallback(const Paths& p, const Service& sv) {
     if (sv.fallback.empty()) return "";
     return (data_folder(p, sv.fallback) / "captures").string();
+}
+
+std::vector<ListingFolder> listing_folders(const Services* services, const Paths& p) {
+    std::vector<ListingFolder> out;
+    for (auto& f : rec_folders(services, p))
+        out.push_back({f.radio ? (fs::path(f.dir) / "captures").string() : f.dir, f.radio ? f.dir : f.pair, f.radio});
+    return out;
 }
 
 std::string service_own(const Paths& p, const Service& sv) {
