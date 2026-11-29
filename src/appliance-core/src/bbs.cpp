@@ -265,8 +265,16 @@ Engine::Engine(Core& core) : core_(core), clock_(system_now) {
     // A station that never ran the BBS starts reading after what it holds
     // now: nothing heard before is answered or routed by itself.
     if (meta("scan_after").empty()) {
-        Stmt s(db_, "SELECT COALESCE(MAX(rowid), 0) FROM events");
-        set_meta("scan_after", std::to_string(s.step() ? s.i64(0) : 0));
+        // The read is finished before the write: a statement left on its row
+        // holds a read transaction, and the write's upgrade then gets
+        // SQLITE_BUSY at once, with no busy wait, whenever another
+        // connection (the core's store) is writing.
+        int64_t after = 0;
+        {
+            Stmt s(db_, "SELECT COALESCE(MAX(rowid), 0) FROM events");
+            if (s.step()) after = s.i64(0);
+        }
+        set_meta("scan_after", std::to_string(after));
     }
     guard.done = true;
 }
@@ -574,8 +582,12 @@ bool Engine::set_rule(const Rule& r0, int64_t* id, std::string* error) {
         return fail(error, "no key " + r.key + " to send with on this station (our cipher's keys only: keys_list)");
     std::string ale_s = join(r.ale, ",");
     if (r.id == 0) {
-        Stmt m(db_, "SELECT COALESCE(MAX(pos), 0) FROM bbs_rule");
-        int64_t pos = m.step() ? m.i64(0) + 1 : 1;
+        int64_t pos = 1;
+        {
+            // Finished before the insert (see the constructor's scan_after).
+            Stmt m(db_, "SELECT COALESCE(MAX(pos), 0) FROM bbs_rule");
+            if (m.step()) pos = m.i64(0) + 1;
+        }
         Stmt s(db_, "INSERT INTO bbs_rule (pos, match, route, ale, key, sched, compress, mark_processed, world)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
         s.bind(1, pos).bind(2, r.match).bind(3, r.route).bind(4, ale_s).bind(5, r.key).bind(6, r.sched)

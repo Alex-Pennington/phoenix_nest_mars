@@ -58,7 +58,10 @@ struct QueueCounts {
 
 class Store {
 public:
-    explicit Store(const std::string& path);
+    // durable: each commit waits for the disk (synchronous=FULL), so a
+    // message said to be queued survives a power cut. false (NORMAL, still
+    // safe from a crash) is for tests that run many stores on one disk.
+    explicit Store(const std::string& path, bool durable = true);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;

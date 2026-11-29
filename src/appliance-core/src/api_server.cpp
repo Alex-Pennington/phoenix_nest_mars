@@ -2739,7 +2739,14 @@ std::string ApiServer::handle(Core& core, const std::string& line) {
         w.end_object();
         call_line = w.str();
     }
-    std::string reply = handle_call(core, call_line);
+    std::string reply;
+    try {
+        reply = handle_call(core, call_line);
+    } catch (const std::exception& e) {
+        // A store that stayed locked past its wait, or the like: this call
+        // fails and says so; the connection and the core go on.
+        reply = error_reply(std::string("not done: ") + e.what());
+    }
     // Where it was answered: a call the practice station answered is marked
     // so (mark_training), even if training changed while it ran. The
     // toggle's own reply names the store now in force.

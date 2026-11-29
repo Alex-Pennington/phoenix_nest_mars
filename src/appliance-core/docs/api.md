@@ -5,6 +5,9 @@ One JSON object per line over TCP on 127.0.0.1 (port 4100 unless
 the web port: see "Web port" below. Every reply is one line with `"ok"`; on
 `"ok": false` it also has `"error"`. Request values may be strings, numbers or
 booleans; multi-line values are strings with `\n`.
+A call that fails inside the core (its store stayed locked past its wait,
+say) answers `{"ok":false,"error":"not done: <why>"}`; the connection and the
+core go on, and the call may be sent again.
 
 Every reply also ends with `"store_mode"`: `"real"`, or `"training"` when the
 practice station answered it. Any request may carry `"expect_store"`
@@ -2643,6 +2646,19 @@ stays `written` and may be prepared again.
 `{"cmd":"key_cancel","prepare_id":"KP-..."}` → `{"ok":true,"prepare_id":"KP-...","dropped":true}`
 drops a held token (`dropped` false when none was held). Send it when the
 operator answers No or leaves the dialog.
+
+**Who may send confirm.** The core has no client check of its own on
+`confirm=Y`, here or on `retransmit`, `settings_set` and `tuner_tune`. That is
+decided, not left out. Every port the core opens, the API port, the web
+port's WebSocket and the first-start port, binds 127.0.0.1 only, so nothing on
+the LAN can reach it. The web port also answers only a `Host` of this box's
+own names, and its WebSocket only an `Origin` of this port, or no `Origin`
+from a loopback peer. So only a process on the station itself can send a y,
+and the station's threat model trusts software running as the station user.
+The controller's local socket takes standing grants on the same terms. The
+token still binds to its connection, its burst and its 120 s, so a second
+client can't confirm a dialog another one opened. If any port ever binds
+beyond loopback, this changes first.
 
 **With the controller** (`link = controller`) there is no WAV and no gale-key
 token. The y is the core's own:

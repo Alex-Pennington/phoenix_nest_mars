@@ -6,6 +6,8 @@
 #include "check.h"
 #include "services_fixture.h"
 
+#include <sqlite3.h>
+
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -161,6 +163,42 @@ int main() {
 
         a.stop();
         b.stop();
+    }
+
+    // A store locked past its wait: what throws is said, the call fails, and
+    // the core goes on. Before, the throw ended the process.
+    {
+        auto mc = std::make_unique<LoopbackModem>(0);
+        auto md = std::make_unique<LoopbackModem>(0);
+        LoopbackModem::connect(*mc, *md);
+        const std::string cdb = (dir / "c.db").string();
+        Core c(on_mars_link(CoreConfig{"C", cdb, 3, 1, true}), std::move(mc));
+        c.set_services(test_services());
+        CoreConfig dc = on_mars_link(CoreConfig{"D", (dir / "d.db").string(), 3, 1, true});
+        dc.ack_timeout_s = 2;  // goes again once C's store is free
+        Core d(dc, std::move(md));
+        d.set_services(test_services());
+        c.start();
+        d.start();
+        sqlite3* other = nullptr;
+        CHECK(sqlite3_open(cdb.c_str(), &other) == SQLITE_OK);
+        CHECK(sqlite3_exec(other, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+        // Heard while locked: the receive thread's write throws.
+        std::string e;
+        const std::string id = d.submit("C", 'R', "HEARD WHILE LOCKED", &e, SendOpts::in("mars"));
+        CHECK(!id.empty());
+        // An API call while locked: refused, not thrown.
+        std::string r = ApiServer::handle(c, R"({"cmd":"send","service":"mars","to":"D","prec":"R","body":"LOCKED"})");
+        CHECK(r.find("\"ok\":false") != std::string::npos && r.find("not done") != std::string::npos);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // the loop's tick meets the lock too
+        CHECK(sqlite3_exec(other, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(other);
+        // Still running: the traffic lands once the store is free, both ways.
+        CHECK(wait_for([&] { return state_of(d, id) == "acked"; }, 20000));
+        r = ApiServer::handle(c, R"({"cmd":"send","service":"mars","to":"D","prec":"R","body":"AFTER THE LOCK"})");
+        CHECK(r.find("\"ok\":true") != std::string::npos);
+        c.stop();
+        d.stop();
     }
 
     fs::remove_all(dir);
