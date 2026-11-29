@@ -16,6 +16,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -97,9 +99,16 @@ class FakeSocket {
 public:
     FakeSocket(std::string path, std::function<std::string(const std::string&)> answer)
         : path_(std::move(path)), answer_(std::move(answer)) {
+        sockaddr_un a{};
+        // A longer path is cut short with no error, and every check after it
+        // fails for a reason it doesn't give: say it, and stop.
+        if (path_.size() >= sizeof a.sun_path) {
+            std::fprintf(stderr, "fake socket path is %zu bytes, over the %zu a Unix socket takes: set a shorter TMPDIR (%s)\n",
+                         path_.size(), sizeof a.sun_path - 1, path_.c_str());
+            std::exit(1);
+        }
         ::unlink(path_.c_str());
         fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un a{};
         a.sun_family = AF_UNIX;
         std::strncpy(a.sun_path, path_.c_str(), sizeof a.sun_path - 1);
         ::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a);
