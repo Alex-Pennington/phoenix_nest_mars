@@ -142,12 +142,21 @@ PI_TXWAV=$HERE/bin/draws-txwav
 LOCAL_RX_DIR=$T/up
 UP
 # A fake sudo for the fake Pi: drops -n; chown is logged, not run (no root here).
+# mktemp's file is root's 0600 on the Pi: here it is made unreadable to this user, and only a
+# tee or sha256sum run through this sudo can open it (its mode is put back after), so a
+# redirect by the caller's own shell fails here as it does on the Pi.
 mkdir -p "$T/fakebin" "$T/pi-etc"
 cat > "$T/fakebin/sudo" <<'FAKE'
 #!/bin/bash
 [[ "${1:-}" == -n ]] && shift
 echo "sudo $*" >> "$SSH_LOG"
-[[ "$1" == chown ]] && exit 0
+case "$1" in
+    chown) exit 0 ;;
+    mktemp) f="$("$@")" || exit; chmod 000 "$f"; echo "$f"; exit 0 ;;
+    tee|sha256sum)
+        f="${*: -1}"; m="$(stat -c %a "$f")"; chmod u+rw "$f"
+        "$@"; rc=$?; chmod "$m" "$f"; exit $rc ;;
+esac
 exec "$@"
 FAKE
 chmod +x "$T/fakebin/sudo"

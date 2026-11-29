@@ -68,11 +68,12 @@ SSH_OPTS+=("${EXTRA_SSH_OPTS[@]}")
 q() { printf '%q' "$1"; }
 DEST="$(q "$PI_CHANNELS")"
 DIR="$(q "$(dirname -- "$PI_CHANNELS")")"
-# On the Pi: a root-only temporary file beside the list, its SHA-256 printed.
+# On the Pi: a root-only temporary file beside the list, its SHA-256 printed. The file is
+# root's 0600, so sha256sum reads it under sudo, by path, never by a redirect of this shell.
 # shellcheck disable=SC2016  # $t is for the Pi's shell
-REMOTE_COPY="t=\$(sudo -n mktemp $DIR/.channels.XXXXXX) && sudo -n tee \"\$t\" >/dev/null && echo \"\$t\" && sudo -n sha256sum < \"\$t\""
+REMOTE_COPY="t=\$(sudo -n mktemp $DIR/.channels.XXXXXX) && sudo -n tee \"\$t\" >/dev/null && echo \"\$t\" && sudo -n sha256sum -- \"\$t\""
 REMOTE_DROP() { echo "sudo -n rm -f -- $(q "$1")"; }
-REMOTE_PUT() { echo "sudo -n chown root:audio -- $(q "$1") && sudo -n chmod 0640 -- $(q "$1") && sudo -n mv -f -- $(q "$1") $DEST && sudo -n sha256sum < $DEST"; }
+REMOTE_PUT() { echo "sudo -n chown root:audio -- $(q "$1") && sudo -n chmod 0640 -- $(q "$1") && sudo -n mv -f -- $(q "$1") $DEST && sudo -n sha256sum -- $DEST"; }
 
 if [[ "${DRAWS_DRY_RUN:-0}" == 1 ]]; then
     echo "DRY: list checked: $n channel(s), sha256 $SUM"
