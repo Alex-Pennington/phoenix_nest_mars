@@ -103,6 +103,12 @@ struct Transmission {
 
 };
 std::vector<Transmission> group_words(const std::vector<Word>& words);
+// The same transmission reported twice (by two word logs, or by one): one
+// channel, one caller, no more than the word gap apart. Each is kept once, in
+// first-seen order, spanning both reports, its called addresses both's, its
+// service the first that names one. A transmission with no caller is never
+// taken for another.
+std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs);
 
 // The newest word log for a prefix (see the top of this file); empty if none.
 std::string newest_words_file(const std::string& prefix);

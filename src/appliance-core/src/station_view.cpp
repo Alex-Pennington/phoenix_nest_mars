@@ -419,6 +419,62 @@ int int_arg(std::map<std::string, std::string>& req, const char* k, int def, int
     }
 }
 
+// The same file under two names is one file.
+std::string file_key(const std::string& f) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(f, ec);
+    return ec ? f : c.string();
+}
+
+// One word log as read for a reply: its service ("" for the station's own),
+// its words and their transmissions, put back together on their own.
+struct LogRead {
+    std::string service;
+    WordLog log;
+    std::vector<Transmission> txs;
+};
+
+// The word logs a reply reads (Data link layer): with `only`, that service's
+// own; otherwise the newest log of every service with a table, then the
+// station's `words` log. Each file is read once, and a word already read from
+// one log is dropped from the next, so no word counts twice and no
+// transmission mixes two logs. *why gathers what could not be read.
+std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
+                               std::string* why) {
+    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
+    if (only) {
+        want.emplace_back(service_words(p, *only), only->name);
+    } else {
+        if (const Services* all = core.services())
+            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
+        want.emplace_back(p.words, "");
+    }
+    std::vector<LogRead> out;
+    std::set<std::string> files;
+    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
+    for (auto& [prefix, svc] : want) {
+        Paths q = p;
+        q.words = prefix;
+        LogRead r;
+        r.service = svc;
+        r.log = read_word_log(q);
+        if (!r.log.available) {
+            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
+            continue;
+        }
+        if (!files.insert(file_key(r.log.file)).second) continue;
+        std::vector<Word> kept;
+        for (auto& x : r.log.words)
+            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
+                kept.push_back(x);
+        r.log.words = std::move(kept);
+        r.txs = group_words(r.log.words);
+        set_services(r.txs, names, svc);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
 // ---- the calls --------------------------------------------------------------
 
 std::string scanner_status(Core& core) {
@@ -447,21 +503,12 @@ std::string scanner_status(Core& core) {
     std::string view;
     {
         OwnCalls own = own_calls(core, p, nullptr);
-        // The station's log and every service's own: a call to us in any is incoming.
+        // Every service's log and the station's: a call to us in any is
+        // incoming. read_logs reads each file once and drops a repeated word;
+        // merge_duplicates makes one of a transmission two logs both report.
         std::vector<Transmission> txs;
-        std::set<std::string> read;
-        auto take = [&](const std::string& prefix, const std::string& svc) {
-            Paths q = p;
-            q.words = prefix;
-            WordLog L = read_word_log(q);
-            if (!L.available || !read.insert(L.file).second) return;
-            auto t = group_words(L.words);
-            set_services(t, names, svc);
-            txs.insert(txs.end(), t.begin(), t.end());
-        };
-        take(p.words, "");
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) take(service_words(p, *x), x->name);
+        for (auto& r : read_logs(core, p, nullptr, names, nullptr)) txs.insert(txs.end(), r.txs.begin(), r.txs.end());
+        txs = merge_duplicates(txs);
         if (auto inc = find_incoming(txs, own, now_d(), 60)) {
             view = "incoming";
             w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
@@ -564,62 +611,6 @@ void write_hour_counts(JsonWriter& w, const std::vector<Word>& words, double now
                                                                                                          st + re);
 }
 void write_hour_counts(JsonWriter& w, const WordLog& L, double now) { write_hour_counts(w, L.words, now); }
-
-// The same file under two names is one file.
-std::string file_key(const std::string& f) {
-    std::error_code ec;
-    fs::path c = fs::weakly_canonical(f, ec);
-    return ec ? f : c.string();
-}
-
-// One word log as read for a reply: its service ("" for the station's own),
-// its words and their transmissions, put back together on their own.
-struct LogRead {
-    std::string service;
-    WordLog log;
-    std::vector<Transmission> txs;
-};
-
-// The word logs a reply reads (Data link layer): with `only`, that service's
-// own; otherwise the newest log of every service with a table, then the
-// station's `words` log. Each file is read once, and a word already read from
-// one log is dropped from the next, so no word counts twice and no
-// transmission mixes two logs. *why gathers what could not be read.
-std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
-                               std::string* why) {
-    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
-    if (only) {
-        want.emplace_back(service_words(p, *only), only->name);
-    } else {
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
-        want.emplace_back(p.words, "");
-    }
-    std::vector<LogRead> out;
-    std::set<std::string> files;
-    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
-    for (auto& [prefix, svc] : want) {
-        Paths q = p;
-        q.words = prefix;
-        LogRead r;
-        r.service = svc;
-        r.log = read_word_log(q);
-        if (!r.log.available) {
-            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
-            continue;
-        }
-        if (!files.insert(file_key(r.log.file)).second) continue;
-        std::vector<Word> kept;
-        for (auto& x : r.log.words)
-            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
-                kept.push_back(x);
-        r.log.words = std::move(kept);
-        r.txs = group_words(r.log.words);
-        set_services(r.txs, names, svc);
-        out.push_back(std::move(r));
-    }
-    return out;
-}
 
 void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::string>>& srcs) {
     w.begin_array("sources");
@@ -2124,6 +2115,37 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
     for (auto& [k, v] : open) ks.push_back(k);
     for (auto k : ks) close(k);
     std::stable_sort(out.begin(), out.end(), [](const Transmission& a, const Transmission& b) { return a.start < b.start; });
+    return out;
+}
+
+std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs) {
+    std::vector<Transmission> out;
+    for (auto& t : txs) {
+        Transmission* same = nullptr;
+        if (!t.caller.empty())
+            for (auto& k : out)
+                if (k.caller == t.caller && std::llround(k.khz * 1000) == std::llround(t.khz * 1000) &&
+                    t.start <= k.end + kGapS && k.start <= t.end + kGapS) {
+                    same = &k;
+                    break;
+                }
+        if (!same) {
+            out.push_back(t);
+            continue;
+        }
+        Transmission& k = *same;
+        k.start = std::min(k.start, t.start);
+        k.end = std::max(k.end, t.end);
+        for (auto& c : t.called)
+            if (std::find(k.called.begin(), k.called.end(), c) == k.called.end()) k.called.push_back(c);
+        if (k.kind == "call-partial" && t.kind == "call") k.kind = t.kind;
+        if (k.service.empty()) k.service = t.service;
+        if (t.words > k.words) {  // the fuller report's counts
+            k.words = t.words;
+            k.sinad_sum = t.sinad_sum;
+            k.gaps = t.gaps;
+        }
+    }
     return out;
 }
 

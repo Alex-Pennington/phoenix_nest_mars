@@ -194,6 +194,42 @@ static void units() {
     sv::Paths q;
     CHECK(q.resolved().words == "words" && q.resolved().gale_dir == ".");
 
+    // The same transmission reported twice is one (scanner_status's incoming).
+    {
+        auto tx = [](double khz, double a, double b, const char* caller, std::vector<std::string> called,
+                     const char* kind, const char* svc, int words) {
+            sv::Transmission t;
+            t.khz = khz;
+            t.start = a;
+            t.end = b;
+            t.caller = caller;
+            t.called = std::move(called);
+            t.kind = kind;
+            t.service = svc;
+            t.words = words;
+            return t;
+        };
+        // Two logs, one call: the second log has it whole, the first only its head.
+        auto m = sv::merge_duplicates({tx(7000.0, 100.0, 101.0, "AB1XY", {"CD2ZZ"}, "call-partial", "", 2),
+                                       tx(7000.0, 100.0, 103.0, "AB1XY", {"CD2ZZ", "EF3"}, "call", "amateur", 6),
+                                       // the same caller on another channel, and later on this one: other transmissions
+                                       tx(7100.0, 100.0, 103.0, "AB1XY", {"CD2ZZ"}, "call", "", 4),
+                                       tx(7000.0, 110.0, 112.0, "AB1XY", {"CD2ZZ"}, "call", "", 4),
+                                       // no caller: never taken for another
+                                       tx(7000.0, 100.0, 101.0, "", {"CD2ZZ"}, "call-partial", "", 2),
+                                       tx(7000.0, 100.0, 101.0, "", {"CD2ZZ"}, "call-partial", "", 2)});
+        CHECK(m.size() == 5);
+        if (m.size() == 5) {
+            CHECK(m[0].start == 100.0 && m[0].end == 103.0 && m[0].kind == "call" && m[0].service == "amateur");
+            CHECK(m[0].called.size() == 2 && m[0].words == 6);
+            CHECK(m[1].khz == 7100.0 && m[2].start == 110.0 && m[3].caller.empty() && m[4].caller.empty());
+        }
+        // Reported twice by one log: kept once; the first's service stands.
+        m = sv::merge_duplicates({tx(7000.0, 100.0, 103.0, "AB1XY", {"CD2ZZ"}, "call", "mars", 6),
+                                  tx(7000.0, 100.0, 103.0, "AB1XY", {"CD2ZZ"}, "call", "amateur", 6)});
+        CHECK(m.size() == 1 && m[0].service == "mars");
+    }
+
     // A word is valid only as gale_term.py's valid_word.
     sv::Word w;
     CHECK(sv::parse_word(word(1.8e9, 10000.0, "TIS", "AB1"), &w) && w.type == "TIS" && w.window == 1 && w.engine == "local");
@@ -733,6 +769,28 @@ int main() {
         CHECK(okv(v) && bl(v, "source") && bl(v, "reachable") && no_freq(r));
         // The call to CD2ZZ 20 s ago is ours: incoming wins over hold.
         CHECK(str(v, "view") == "incoming" && str(sub(v, "incoming"), "caller") == "AB1XY");
+        CHECK(str(sub(v, "incoming"), "service").empty());
+        {
+            // The same call reported by a service's log too, and that log
+            // holding its lines twice (a replay): one transmission, in the
+            // service's log's service, ending when the call ended.
+            const double end0 = nm(sub(v, "incoming"), "end");
+            std::ifstream f(gale / "words-20991231.jsonl");
+            std::stringstream ss;
+            ss << f.rdbuf();
+            write(gale / "amateur/words/words-20991231.jsonl", ss.str() + ss.str());
+            // Judged once, in its service: the amateur identity file names no
+            // CD2ZZ, so it is not a call to us there (no second look under the
+            // station's address through the station log's copy).
+            JsonValue d = parsed(api(*core, R"({"cmd":"scanner_status"})"));
+            CHECK(str(d, "view") == "hold");
+            write(gale / "amateur/own_address.txt", "CD2ZZ\n");
+            d = parsed(api(*core, R"({"cmd":"scanner_status"})"));
+            CHECK(str(d, "view") == "incoming" && str(sub(d, "incoming"), "caller") == "AB1XY");
+            CHECK(str(sub(d, "incoming"), "service") == "amateur" && nm(sub(d, "incoming"), "end") == end0);
+            fs::remove_all(gale / "amateur/words");
+            fs::remove(gale / "amateur/own_address.txt");
+        }
         JsonValue s = sub(v, "scanner");
         CHECK(str(s, "state") == "held" && nm(s, "windows") == 2 && bl(s, "engine") && str(s, "clock") == "wwv");
         CHECK(sub(s, "channels").arr.size() == 2 && sub(s, "channels").arr[0].s == "W2C1" && sub(s, "channels").arr[1].s == "NETB");

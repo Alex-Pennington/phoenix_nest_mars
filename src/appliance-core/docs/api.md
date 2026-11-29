@@ -1012,7 +1012,17 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
 
 - `view`: `incoming` (a call to our own address in its service, heard in
   the last 60 s; then `incoming {caller, channel, service, world, end}`,
-  `world` the same value for one release), `scanning`, `hold`, `recording`, `wwv`,
+  `world` the same value for one release). It is looked for in the newest
+  word log of every service with a table and the station's `words` log, each
+  file once, as `word_feed` with no service reads them. The same transmission
+  reported by two logs, or twice by one, is one: a word repeated (the same
+  time to the millisecond, channel, type and characters) counts once, from the
+  service's log before the station's; and two transmissions on one channel
+  from one caller, no more than the word gap (1.2 s) apart, are one
+  transmission, spanning both, its called addresses both's, its service the
+  first log's that names one. So a call heard in a service's log is judged
+  once, against that service's own addresses, never again through the
+  station log's copy. Then `scanning`, `hold`, `recording`, `wwv`,
   `starting`, `stopping`, or `no scanner` (no `link-socket`, or it isn't
   answering).
 - `scanner`: the scanner's whole status reply (greybeard-ale
