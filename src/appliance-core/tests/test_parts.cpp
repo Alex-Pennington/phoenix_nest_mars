@@ -568,6 +568,7 @@ static void rally(const fs::path& dir) {
             std::cout << "  tape for " << str(e, "station") << ": parts " << num(e, "parts") << " checked "
                       << yes(e, "checked") << " error " << str(e, "error") << "\n";
         CHECK(ids.size() >= 2);
+        if (ids.size() < 2) continue;  // failed above; don't read past the end
         std::string st = str(e, "station");
         if (st <= "STA-05") {
             std::string err;
@@ -592,6 +593,7 @@ static void rally(const fs::path& dir) {
         ids_of(e, "ids", ids);
         std::string st = str(e, "station"), err;
         CHECK(ids.size() >= 3 && str(e, "tag") == str(r, "tag"));
+        if (ids.size() < 3) continue;  // failed above; don't read past the end
         if (st >= "STA-06" && st <= "STA-17") CHECK(A.core->cancel(ids[1], &err));
         if (st >= "STA-13" && st <= "STA-20") CHECK(A.core->cancel(ids[2], &err));
     }
