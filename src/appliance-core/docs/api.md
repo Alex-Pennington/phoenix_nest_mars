@@ -2872,6 +2872,8 @@ controller takes `step_prepare`, `step` and `step_cancel` only from the core's u
 check of its SIS sockets. No call and no frequency crosses: any member named for a frequency, a
 dial or a call is left out of every reply, and any text that names a frequency or this station's
 call is replaced. The step's audio tone ("a 1000 Hz tone") is not a radio frequency and is shown.
+Nor is an ISO 8601 date-time ("2026-11-29T16:52:07.123Z", with or without a fraction, with Z or
+an offset): times are shown as the controller gives them.
 Every step call answers the controller in one shape, as channels_reload does:
 
 - **It refuses** (its reply has `ok` false): `{"ok":false,"error":"the station controller: <reason>"}`.
