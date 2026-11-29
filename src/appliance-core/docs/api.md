@@ -2752,7 +2752,7 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   indication, with the burst's bytes as its U_PDU. A bare burst carries no 5066 header, so the
   controller fills the indication's fields by convention. This is a departure from Annex A,
   noted on our side:
-  - destination SAP 13, the operator's bound SAP. An indication for SAP 14 is accepted too;
+  - destination SAP 13, the operator's bound SAP (SAP 14 on a connection bound to 14);
   - destination address the all-stations address, 0x0FFFFFFF;
   - source address 0, meaning unknown;
   - transmission mode non-ARQ (0010, Figure A-30).
@@ -2762,7 +2762,8 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   the whole burst, then reads the messages its bytes hold, so ACP 127 plain traffic makes its
   own `PLAIN-` row. The `DEC-` row's source names the live stream,
   `SIS sis-<service>.sock SAP <n>`, and its waveform is 110A. The core reads neither the source
-  SAP nor the source address. An indication for any SAP other than 13 or 14 is logged and
+  SAP nor the source address. A connection reads only an indication for the SAP it bound
+  (A.2.1.9 (3)): one for any other SAP, 14 on a SAP 13 connection included, is logged and
   dropped. So is a malformed one. In both cases the connection stays up and stays bound. Row ids
   come from the bytes, so a burst that arrives both over SIS and in a captures listing makes one
   row of each kind.

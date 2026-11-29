@@ -612,12 +612,12 @@ void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>&
     }
     case s5066::kUnidataIndication: {
         // A.2.1.9: a received U_PDU, here one decoded bare 110A burst. Its
-        // service is this connection's. Only the core's two SAPs are read.
+        // service is this connection's. A.2.1.9 (3): the destination SAP is
+        // the SAP this connection bound, so only that one is read here.
         const std::string at = "SIS " + c.service + " SAP " + std::to_string(c.sap) + ": ";
-        if (p.sap != cfg_.sap_operator && p.sap != cfg_.sap_automatic) {
-            notes.push_back(at + "an S_UNIDATA_INDICATION for SAP " + std::to_string(p.sap) + ", not " +
-                            std::to_string(cfg_.sap_operator) + " or " + std::to_string(cfg_.sap_automatic) +
-                            "; dropped");
+        if (p.sap != c.sap) {
+            notes.push_back(at + "an S_UNIDATA_INDICATION for SAP " + std::to_string(p.sap) +
+                            ", not this connection's SAP " + std::to_string(c.sap) + "; dropped");
             return;
         }
         if (p.data.empty()) {

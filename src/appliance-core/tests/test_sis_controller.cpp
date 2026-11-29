@@ -1085,24 +1085,41 @@ int main() {
             CHECK(flag(q, "ok") && str(q, "id") == p->id);
         }
 
-        // SAP 14 is accepted: on MARS's automatic connection, and on amateur's operator
-        // connection, whose service it takes.
+        // A.2.1.9 (3): a connection reads only the SAP it bound. SAP 14 on MARS's automatic
+        // connection is accepted, in mars.
         const std::string t14 = "FOURTEEN ON THE MARS AUTOMATIC SOCKET";
         CHECK(f.indicate("mars", 14, ind(14, t14)));
         CHECK(wait_for([&] { return s.core->get(dec_id(t14)).has_value(); }, 5000));
         CHECK(s.core->get(dec_id(t14)) && s.core->get(dec_id(t14))->world == "mars");
         CHECK(has(s.events_text(), "from SIS sis-mars.sock SAP 14"));
+        // SAP 14 on a SAP 13 connection (MARS's operator one, and amateur's) is dropped and said.
+        const std::string tm = "FOURTEEN ON THE MARS OPERATOR SOCKET";
+        CHECK(f.indicate("mars", 13, ind(14, tm)));
+        CHECK(wait_for([&] {
+            return has(s.events_text(),
+                       "SIS mars SAP 13: an S_UNIDATA_INDICATION for SAP 14, not this connection's SAP 13; dropped");
+        }, 5000));
         const std::string ta = "FOURTEEN ON THE AMATEUR SOCKET";
         CHECK(f.indicate("amateur", 13, ind(14, ta)));
-        CHECK(wait_for([&] { return s.core->get(dec_id(ta)).has_value(); }, 5000));
-        CHECK(s.core->get(dec_id(ta)) && s.core->get(dec_id(ta))->world == "amateur");
+        CHECK(wait_for([&] {
+            return has(s.events_text(),
+                       "SIS amateur SAP 13: an S_UNIDATA_INDICATION for SAP 14, not this connection's SAP 13; dropped");
+        }, 5000));
+        // SAP 13 on MARS's automatic (SAP 14) connection: dropped too.
+        const std::string t13a = "THIRTEEN ON THE MARS AUTOMATIC SOCKET";
+        CHECK(f.indicate("mars", 14, ind(13, t13a)));
+        CHECK(wait_for([&] {
+            return has(s.events_text(),
+                       "SIS mars SAP 14: an S_UNIDATA_INDICATION for SAP 13, not this connection's SAP 14; dropped");
+        }, 5000));
 
         // SAP 5: dropped and said; malformed ones the same. The link stays bound and reading.
         const size_t binds0 = f.bind_count();
         const std::string t5 = "FOR SAP FIVE";
         CHECK(f.indicate("mars", 13, ind(5, t5)));
-        CHECK(wait_for([&] { return has(s.events_text(), "an S_UNIDATA_INDICATION for SAP 5, not 13 or 14; dropped"); },
-                       5000));
+        CHECK(wait_for([&] {
+            return has(s.events_text(), "an S_UNIDATA_INDICATION for SAP 5, not this connection's SAP 13; dropped");
+        }, 5000));
         // Short: no source address or size.
         CHECK(f.indicate("mars", 13, s5066::wrap(std::string("\x15\x0d\xff\xff", 4))));
         // A size past its end.
@@ -1122,6 +1139,9 @@ int main() {
         CHECK(f.indicate("mars", 13, ind(13, after)));
         CHECK(wait_for([&] { return s.core->get(dec_id(after)).has_value(); }, 5000));
         CHECK(!s.core->get(dec_id(t5)) && rows_with("FOR SAP FIVE").empty());
+        CHECK(!s.core->get(dec_id(tm)) && rows_with("FOURTEEN ON THE MARS OPERATOR").empty());
+        CHECK(!s.core->get(dec_id(ta)) && rows_with("FOURTEEN ON THE AMATEUR").empty());
+        CHECK(!s.core->get(dec_id(t13a)) && rows_with("THIRTEEN ON THE MARS AUTOMATIC").empty());
         CHECK(rows_with("SHORT").empty() && rows_with("ERRORED").empty());
         CHECK(s.link->bound("mars", false) && f.bind_count() == binds0);  // never dropped, never bound again
         CHECK(!has(s.events_text(), "the connection to the station controller dropped"));
