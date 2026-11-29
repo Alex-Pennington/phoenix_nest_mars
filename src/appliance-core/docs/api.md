@@ -1528,8 +1528,15 @@ doesn't edit it.
   two logs is counted once. `sources[]` is the logs read, `{service, file}`
   (`service` null for the station's own). `available` is false, with `why`,
   only when no log could be read; `why` also names a log that could not be
-  read beside ones that could.
-- `scanner {reachable, state, engine, clock, why?}` or null.
+  read beside ones that could. On a station with no scanner fitted (below)
+  and no log, `why` is "no scanner is fitted: the station controller's radio
+  table has no receiver that scans".
+- `scanner {reachable, state, engine, clock, fitted?, why?}` or null. When the
+  station controller's `scan_status` answers with no receiver that scans (its
+  radio table has no scanner-driven row: Har's controller drives a radio head
+  and nothing scans), `fitted` is false and `why` is "no scanner is fitted: the
+  station controller's radio table has no receiver that scans"; `reachable`
+  stays false. That is the station as built, not a fault.
 - `sources`: the files read, by key, `send_queue` and `scan_plan` among them.
   With a station controller `sources.radio` is "the station controller's
   status", not a file.
@@ -1569,7 +1576,9 @@ modems, payloads}`.
   by `id`, never by `name`.
 - `source`: the radio that made it, by its name in the station controller's
   radio table, from the controller's status (null when the status does not
-  settle it; `source_why` on the reply says why). A scanner capture's radio is
+  settle it; `source_why` on the reply says why, and is there only when a
+  recording has no `source`: a station with no scanner and an empty captures
+  folder, whose one radio names every recording, has none). A scanner capture's radio is
   the receive-only radio its own driver runs (a row with a `services` list),
   when the station has exactly one; a radio recording's is the radio the
   receive schedule drives (a radio the controller drives itself: the one that
