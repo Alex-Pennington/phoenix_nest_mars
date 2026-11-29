@@ -30,7 +30,7 @@
 namespace pna {
 
 Core::Core(CoreConfig cfg, std::unique_ptr<ModemDriver> modem)
-    : cfg_(std::move(cfg)), modem_(std::move(modem)), store_(cfg_.db_path) {
+    : cfg_(std::move(cfg)), modem_(std::move(modem)), store_(cfg_.db_path, cfg_.durable_commits) {
     emcon_ = store_.flag("emcon");
     rx_service_ = loose_service_ = cfg_.rx_service;
 }

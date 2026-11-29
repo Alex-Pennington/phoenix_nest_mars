@@ -198,6 +198,9 @@ static Box out_of_can(const fs::path& dir, const std::string& typed, std::unique
     cfg.rx_service = "mars";  // a channel-less test link: MARS traffic
     cfg.parts_hold_s = hold_s;
     cfg.parts_resend_per_hour = cap;
+    // Thirty-one stores on one disk: without this the resend drain waits on
+    // fsync under a loaded host, not on the core's own pacing.
+    cfg.durable_commits = false;
     b.core = std::make_unique<Core>(cfg, std::move(modem));
     b.core->set_services(test_services());
     b.keys = std::make_shared<keys::Keyring>(base + ".keys");
@@ -592,9 +595,14 @@ static void rally(const fs::path& dir) {
         if (st >= "STA-06" && st <= "STA-17") CHECK(A.core->cancel(ids[1], &err));
         if (st >= "STA-13" && st <= "STA-20") CHECK(A.core->cancel(ids[2], &err));
     }
+    const size_t n_q = A.core->queue(1000).size();
+    auto t0 = std::chrono::steady_clock::now();
     radio_a->hold(false);
     // Everything else lands.
     CHECK(wait_for([&] { return A.core->queue(10).empty(); }, 60000));
+    std::cerr << "  rally: " << n_q << " queued sends drained in "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()
+              << " ms\n";
     CHECK(wait_for([&] {
         for (auto& m : M)
             if (static_cast<int>(arr(call(*m.core, {{"cmd", "parts_list"}, {"all", "Y"}}), "sets").size()) < 2) return false;

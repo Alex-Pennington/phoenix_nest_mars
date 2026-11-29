@@ -47,7 +47,7 @@ Message row(Stmt& s) {
 
 }  // namespace
 
-Store::Store(const std::string& path) {
+Store::Store(const std::string& path, bool durable) {
     if (sqlite3_open(path.c_str(), &db_) != SQLITE_OK) {
         std::string err = db_ ? sqlite3_errmsg(db_) : "out of memory";
         sqlite3_close(db_);
@@ -55,7 +55,7 @@ Store::Store(const std::string& path) {
     }
     sqlite3_busy_timeout(db_, 2000);
     exec("PRAGMA journal_mode=WAL");
-    exec("PRAGMA synchronous=FULL");
+    exec(durable ? "PRAGMA synchronous=FULL" : "PRAGMA synchronous=NORMAL");
     exec(
         "CREATE TABLE IF NOT EXISTS messages ("
         " id TEXT PRIMARY KEY, direction TEXT NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL,"

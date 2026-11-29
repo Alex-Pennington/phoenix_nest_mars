@@ -80,6 +80,9 @@ struct CoreConfig {
     // belongs to. "" leaves such traffic with no service. Never used for a
     // modem decode: that takes its capture's channel's service, or none.
     std::string rx_service{};
+    // Each store commit waits for the disk (store.h). Only tests turn it off:
+    // thirty-odd cores on one busy disk otherwise wait on fsync, not on work.
+    bool durable_commits = true;
 };
 
 // How submit queues a message (docs/api.md, "Services").
