@@ -38,7 +38,7 @@ never VOX, and CAT cannot key (rigctld runs with PTT type None; README, "CAT can
 | 13 | Receive check. Tune to a band with signals. `arecord -D draws_rx -f S16_LE -r 48000 -c 2 -d 20 /tmp/rx.wav` then `sox /tmp/rx.wav -n remix 1 stats` (`remix 2` if step 10 said right). | `Pk lev dB` around -12 on signals. If near 0, lower ADC Level; if below -30, raise it (`alsamixer -c udrc`, 1 dB steps). Send me the stats output; I'll check it for hum. |
 | 14 | PTT check, dummy load on. `sudo touch /etc/draws-station/tx-enabled` then `draws-ptt on`, look at the radio, `draws-ptt off`. PTT uses the port step 10 found. | TX lights on `on`, goes out on `off`. |
 | 15 | TX level. `sox -n -r 8000 -c 1 -b 16 /tmp/tone.wav synth 10 sine 1800 vol 0.5` then `draws-txwav /tmp/tone.wav`. Watch the ALC meter. Repeat, moving DIG MIC on the radio. | ALC just moving, never pinned. Write down the DIG MIC value. |
-| 16 | Passband, both radios, each filter setting. `sox -n -r 8000 -c 1 -b 16 /tmp/sweep.wav synth 20 sine 100-3800 vol 0.5` then `draws-txwav /tmp/sweep.wav`, received on the RSP2 at the same time. On the FT-897D, do it with the Collins filter off, then on. The FT-857D has no optional filter: once, as it is. The FT-897D is keyed the way test 3a keyed it. | One RSP2 recording per radio per filter setting, named for the radio and setting. I read the -6 dB edges and tell you which setting to keep on each radio. |
+| 16 | Passband, both radios, each filter setting. `mkdir -p ~/phoenix_nest_mars/.t` then `sox -n -r 8000 -c 1 -b 16 ~/phoenix_nest_mars/.t/sweep.wav synth 20 sine 100-3800 vol 0.5` then `draws-txwav ~/phoenix_nest_mars/.t/sweep.wav`, received on the RSP2 at the same time. The sweep is exponential, not linear: in sox 14.4.2 a `-` between the two frequencies is an exponential sweep (sox(1), `synth`), so time maps to log frequency. The scratch file stays under the checkout, never in `/tmp`; delete it when the step is done. On the FT-897D, do it with the Collins filter off, then on. The FT-857D has no optional filter: once, as it is. The FT-897D is keyed the way test 3a keyed it. | One RSP2 recording per radio per filter setting, named for the radio and setting. I read the -6 dB edges and tell you which setting to keep on each radio. |
 | 17 | Turn keying off when done: `sudo rm /etc/draws-station/tx-enabled` | `draws-ptt on` now says keying is off. |
 | 18 | Update the Pi to the RF-end helpers. On the Pi: `cd ~/phoenix_nest_mars && git fetch --depth 1 origin feat/draws-station && git checkout -B feat/draws-station FETCH_HEAD` then `cd stations/draws-pi && sudo install -m 0755 bin/draws-ptt bin/draws-txwav bin/draws-rxrec bin/draws-findcat bin/draws-findport bin/draws-setfreq /usr/local/bin/ && sudo install -m 0644 systemd/rigctld-draws.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart rigctld-draws` then `rigctld --version` and `rigctl -m 2 -r 127.0.0.1:4532 f`, then the CAT PTT check, one read-only query (`t`, read PTT) sent straight to rigctld: `python3 -I -c 'import socket; s = socket.create_connection(("127.0.0.1", 4532)); s.sendall(b"t\n"); print(s.makefile().readline().strip())'`. That last one only reads PTT; nothing is keyed. It leaves `/etc/draws-station/station.env` as the bench left it. | No errors. `rigctl ... f` prints a banner line first, `rigctld: Hamlib 4.6.2 ...` (the `rigctl -m 2` client prints it while it connects, Hamlib 4.6.2 `rigs/dummy/netrigctl.c:893-895`), then the radio's frequency. The CAT PTT check prints `RPRT -11`: CAT PTT is off (README, "CAT cannot key"). If it prints `0` or `1` instead, CAT PTT is still on: stop, do no keying step, and tell me. Send me the `rigctld --version` line. |
 | 19 | Frequency read-back, no keying. Radio in DIG, as step 9 left it. On the Pi: `draws-setfreq "$(python3 -I -c 'import socket; s = socket.create_connection(("127.0.0.1", 4532)); s.sendall(b"f\n"); print(s.makefile().readline().strip())')"`. The inner command sends one read-only `f` (read frequency) straight to rigctld, the way step 18's check sends `t`; rigctld answers with the frequency alone, on one line (Hamlib 4.6.2 `tests/rigctl_parse.c:2209`). Not `rigctl -m 2 ... f`: that prints a banner line first (step 18). It sets the frequency the radio is already on, so the dial does not move. | One line ending `"mode":"PKTUSB","ok":true}`, exit 0. If it says the mode is not PKTUSB, put the radio in DIG on its panel; the helper never sets the mode. If it prints a usage line, the inner command did not return a frequency: run it alone and send me what it prints. |
@@ -53,8 +53,35 @@ never VOX, and CAT cannot key (rigctld runs with PTT type None; README, "CAT can
 
 | Radio | Optional filter menu shows (step 1) | -6 dB edges, filter off (step 16) | -6 dB edges, filter on (step 16) |
 |---|---|---|---|
-| FT-857D | No optional filter (Alex, 2026-11-28) | not measured: RSP2 not available | no filter to turn on |
+| FT-857D | No optional filter (Alex, 2026-11-28) | 105 Hz to 2690 Hz audio (the lower edge is the sweep start, not resolved: the RX chain rolls off below 300 Hz); flat within 0.2 dB from 500 to 2000 Hz. Measured 2026-11-29 from Gangleri's RSP2 (greybeard-ale `docs/har-dev-host.md`, "857Draws passband (step 16)") | no filter to turn on |
 | FT-897D | Collins 2.8 kHz filter (Alex, 2026-11-28) | not measured: RSP2 not available | not measured: RSP2 not available |
+
+## TX meters (step 16)
+
+`draws-txmeter` on the Pi reads the radio's TX meters through rigctld while a burst goes out:
+F7 (Read TX Status: PO bars, HI SWR) and BD (undocumented TX metering: two bytes of nibbles).
+Start it detached, then send, on the upstream host:
+`ssh ... 'cd ~/phoenix_nest_mars/.t || exit 1; (setsid draws-txmeter -n 30 -i 1 > meter.jsonl 2> meter.err < /dev/null &)'`,
+check `meter.jsonl` has a line, then `draws-send`. Without `setsid` and the outer parentheses
+the ssh waits for the meter to finish, and the send starts after it.
+
+FT-857D, measured 2026-11-29, one 20 s 1000 Hz tone (`synth 20 sine 1000 vol 0.5`) on 07DALE in
+DIG, into the dummy load, menus as step 9 left them:
+
+| Reading | Unkeyed | Keyed, settled |
+|---|---|---|
+| F7 byte | `ff` | PO 2 (1 at the ends), HI SWR off |
+| BD reply | 1 byte, `ff` | b0 high 1-2, b0 low 0-6, b1 high 0, b1 low 1-5 |
+
+- **Which layout holds.** b0 high follows F7's PO in every sample: PWR in both layouts. b1 high
+  is 0 in every keyed two-byte sample on the dummy load, so it is SWR. That is Hamlib 4.6.2's
+  layout (`rigs/yaesu/ft897.c:969-973`): b0 PWR/ALC, b1 SWR/MOD. Read that way, ALC was 3-6 and
+  MOD 1-5 once settled. KA7OEI's FT-817 layout (b0 PWR/SWR) would put SWR at 4-6 on a dummy load,
+  with HI SWR off.
+- **Odd.** For the first 9 s of the key (PTT on per F7), PO read 0 and BD's first byte read 0.
+  Power then rose to PO 2 over about 2 s and held to the end. The cause is not known.
+- The numbers are the radio's own bar counts. No watts or SWR ratio is given: no source has a
+  table for this radio.
 
 ## Install block for step 4
 

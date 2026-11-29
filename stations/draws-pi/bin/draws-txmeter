@@ -1,0 +1,342 @@
+#!/usr/bin/python3 -I
+"""draws-txmeter: read the radio's TX meters through rigctld. Read-only.
+
+    draws-txmeter [-n SAMPLES] [-i SECONDS] [--bd auto|1|off]
+
+Takes SAMPLES readings (default 5, at most 600), SECONDS apart (default 1.0,
+0.2 to 60), and prints one JSON line per reading. It is for the DRAWS
+checklist step-16 record: run it alongside one key into the dummy load and it
+reads power, ALC and SWR as the radio's own numbers. It is safe to run
+unkeyed: then it reports what the radio answers when it is not transmitting.
+
+The two CAT frames. It sends these two frames and nothing else, ever. Both
+are reads:
+
+    00 00 00 00 F7    Read TX Status (FT-857D Operating Manual p.117, Note 4
+                      p.118): one byte. Bits 0-3 PO meter, bit 4 dummy,
+                      bit 5 SPLIT, bit 6 HI SWR (1 = on), bit 7 PTT (0 = TX).
+    00 00 00 00 BD    Read TX metering, undocumented: not among the manual's
+                      17 opcodes (p.116). Hamlib 4.6.2 sends it to the FT-817
+                      (rigs/yaesu/ft817.c:215) and the FT-897
+                      (rigs/yaesu/ft897.c:223), not to the FT-857
+                      (rigs/yaesu/ft857.c has no 0xBD). KA7OEI, "FT-817
+                      undocumented commands" (ka7oei.com/ft817_meow.html),
+                      "Command BD": one byte when not transmitting, two bytes
+                      of packed nibbles when transmitting.
+
+frame() makes a frame only for those two opcodes. check() refuses any frame
+that is not one of the two, or that holds 0xBE anywhere, and every send goes
+through it before anything is written to rigctld. On this radio family 0xBE
+is the factory reset (KA7OEI, "Command BE"), and the station design says never
+0xBE (greybeard-ale ROADMAP.md, section 1). 0xBB (EEPROM read) and 0xBC
+(EEPROM write) are refused the same way. It never keys and never writes the
+radio: no T, no F, no M, no menu, no EEPROM.
+
+Each reading is F7 first, then, unless --bd off, BD. BD answers 1 byte when
+the radio is not transmitting and 2 when it is, and the reply count has to be
+given in advance (below), so with --bd auto (the default) the count comes
+from F7's PTT bit, the way Hamlib reads the FT-817 (ft817.c:1225-1244): PTT
+off gives 1, PTT on gives 2. --bd 1 always waits for 1 byte: that is the
+unkeyed probe. If F7 gets no reply, BD is not sent in auto.
+
+How it reaches the radio. Through rigctld on localhost (rigctld-draws.service),
+so the serial port keeps one owner, with Hamlib's raw send, in rigctld's
+extended response form, so every answer ends in an RPRT line:
+
+    +W \\0x00\\0x00\\0x00\\0x00\\0xF7\\ 1
+
+The last number is the reply count. Hamlib 4.6.2's read returns a timeout, and
+drops what it read, whenever fewer bytes come than that (src/iofunc.c
+read_string_generic, "a timeout is a timeout no matter how many bytes"). The
+lower-case `w` is not used: it waits for a timeout and then drops the reply
+(tests/rigctl_parse.c, send_cmd).
+
+The backslash after the last byte is deliberate. Hamlib's parse loop reads one
+character past each byte it converts (tests/rigctl_parse.c, send_cmd:
+"strtol(p + 1, ...)"). Without the backslash, that read runs past the end of
+the argument into whatever the buffer held before.
+
+rigctld writes the reply in one of two forms (tests/rigctl_parse.c, send_cmd
+and hasbinary): "\\0xNN\\0xNN 2" when any byte is 0x80 or above, and otherwise
+the bytes themselves as text, which stops at the first 0x00. Both forms are
+decoded. A text reply shorter than the count means the next byte was 0x00 and
+any after it are unknown; the record says so ("complete": false).
+
+What it prints for each reading, under "f7" and "bd":
+
+    hex          the reply bytes, e.g. "52 13", or null when none came
+    f7           po (0-15), hi_swr, ptt_tx, split_bit, from the manual's Note 4.
+                 meters_valid is ptt_tx: po and hi_swr count only while transmitting.
+                 split_bit is printed raw: the manual reads 0 as SPLIT ON and
+                 Hamlib reads 1 as on (ft857.c:834).
+    bd nibbles   b0_hi, b0_lo, b1_hi, b1_lo: the radio's own numbers, 0-15
+    bd ka7oei    the nibbles as KA7OEI names them: b0 PWR/SWR, b1 MOD/ALC
+    bd hamlib_ft897  the nibbles as Hamlib's ft897.c names them (:969-973):
+                 b0 PWR/ALC, b1 SWR/MOD
+
+The two sources disagree on which nibble is ALC and which is SWR, so both are
+printed and neither is chosen. A one-byte BD reply is the answer when not
+transmitting; it is printed raw and not decoded. No conversion to watts or to
+an SWR ratio is made: the only tables found (Hamlib ft817.c FT817_PWR_CAL,
+FT817_SWR_CAL) are for the 5 W FT-817, not this radio.
+
+It does not take the transmit lock: it has to run while a transmission holds
+it. Exit codes: 0 every frame sent got a reply, 1 rigctld error or not
+reachable, 2 usage, 3 one or more frames got no reply.
+
+Environment: DRAWS_DRY_RUN=1 prints the lines it would send and connects to
+nothing. DRAWS_RIGCTLD_PORT is for tests.
+"""
+
+import json
+import os
+import re
+import socket
+import sys
+import time
+
+HOST = "127.0.0.1"  # rigctld-draws.service listens here only
+PORT = int(os.environ.get("DRAWS_RIGCTLD_PORT", "4532"))
+DRY = os.environ.get("DRAWS_DRY_RUN", "0") == "1"
+TIMEOUT = 5.0
+MAX_ANSWER = 4096
+
+# The only opcodes this program can send. Both are reads.
+TX_STATUS = 0xF7
+TX_METER = 0xBD
+FORBIDDEN = 0xBE  # factory reset on this radio family; never on the wire
+FRAMES = {op: bytes((0x00, 0x00, 0x00, 0x00, op)) for op in (TX_STATUS, TX_METER)}
+
+RPRT_RE = re.compile(rb"RPRT (-?\d+)\n\Z")
+HEX_RE = re.compile(r"\A((?:\\0x[0-9A-Fa-f]{2})+) (\d+)\n\Z")
+
+
+class Refused(ValueError):
+    """A frame or opcode this program will not send."""
+
+
+def frame(opcode):
+    """The 5-byte frame for opcode. Only F7 and BD are made."""
+    if opcode not in FRAMES:
+        raise Refused(f"refusing opcode 0x{opcode:02X}: draws-txmeter sends only F7 and BD")
+    return FRAMES[opcode]
+
+
+def check(frm):
+    """Return frm if it is one of the two read frames; raise Refused otherwise. Sends nothing."""
+    frm = bytes(frm)
+    if FORBIDDEN in frm:
+        raise Refused("refusing a frame that holds 0xBE")
+    if frm not in FRAMES.values():
+        raise Refused("refusing a frame that is not 00 00 00 00 F7 or 00 00 00 00 BD")
+    return frm
+
+
+def command_line(frm, nbytes):
+    """The rigctld line for frm, after check()."""
+    frm = check(frm)
+    if nbytes not in (1, 2) or (frm[4] == TX_STATUS and nbytes != 1):
+        raise Refused(f"refusing a reply count of {nbytes!r}")
+    arg = "".join(f"\\0x{b:02X}" for b in frm) + "\\"
+    return f"+W {arg} {nbytes}\n"
+
+
+def parse_answer(raw, nbytes):
+    """rigctld's extended answer to +W, as (rprt, reply bytes or None, complete).
+
+    raw is everything up to and including the RPRT line: a header line
+    "send_cmd_rx: ...", then "Reply: " and the reply, then "RPRT n"."""
+    m = RPRT_RE.search(raw)
+    if not m:
+        raise ValueError("no RPRT line")
+    rprt = int(m.group(1))
+    body = raw[:m.start()].decode("latin-1")
+    nl = body.find("\n")
+    if nl < 0 or not body.startswith("send_cmd_rx:"):
+        raise ValueError("no send_cmd_rx header")
+    body = body[nl + 1:]
+    if body == "":
+        return rprt, None, False
+    if not body.startswith("Reply: "):
+        raise ValueError("no Reply field")
+    body = body[len("Reply: "):]
+    if body == "":
+        return rprt, None, False  # nothing came before the read timed out
+    h = HEX_RE.match(body)
+    if h:
+        got = bytes(int(x, 16) for x in h.group(1).split("\\0x")[1:])
+        if len(got) != int(h.group(2)) or len(got) > nbytes:
+            raise ValueError("hex reply length does not match its count")
+        return rprt, got, len(got) == nbytes
+    if not body.endswith("\n"):
+        raise ValueError("text reply without its newline")
+    text = body[:-1].encode("latin-1")
+    if len(text) > nbytes or any(b >= 0x80 for b in text):
+        raise ValueError("text reply does not fit the count")
+    if len(text) < nbytes:
+        # rigctld printed it with %s, which stops at 0x00: the next byte was 0x00.
+        text += b"\x00"
+    return rprt, text, len(text) == nbytes
+
+
+def decode_f7(b):
+    # PO and HI SWR mean something only while the radio transmits: Hamlib reads them "only if
+    # PTT is on" (ft857.c:877-878, ft897.c:898). Unkeyed the byte is 0xFF, and they are printed
+    # raw with meters_valid false.
+    ptt_tx = not (b & 0x80)
+    return {"po": b & 0x0F, "hi_swr": bool(b & 0x40), "ptt_tx": ptt_tx,
+            "meters_valid": ptt_tx, "split_bit": (b >> 5) & 1}
+
+
+def decode_bd(reply):
+    b0, b1 = reply
+    nib = {"b0_hi": b0 >> 4, "b0_lo": b0 & 0x0F, "b1_hi": b1 >> 4, "b1_lo": b1 & 0x0F}
+    return {
+        "nibbles": nib,
+        "ka7oei": {"pwr": nib["b0_hi"], "swr": nib["b0_lo"], "mod": nib["b1_hi"], "alc": nib["b1_lo"]},
+        "hamlib_ft897": {"pwr": nib["b0_hi"], "alc": nib["b0_lo"], "swr": nib["b1_hi"], "mod": nib["b1_lo"]},
+    }
+
+
+class RigError(Exception):
+    def __init__(self, rprt):
+        super().__init__(f"rigctld answered RPRT {rprt}")
+        self.rprt = rprt
+
+
+class Rigctld:
+    def __init__(self):
+        self.sock = socket.create_connection((HOST, PORT), timeout=TIMEOUT)
+
+    def send_frame(self, frm, nbytes):
+        """Send frm through +W and return (reply or None, complete). check() runs first."""
+        line = command_line(frm, nbytes)
+        self.sock.sendall(line.encode("ascii"))
+        raw = b""
+        while not RPRT_RE.search(raw):
+            chunk = self.sock.recv(256)
+            if not chunk:
+                raise OSError("rigctld closed the connection")
+            raw += chunk
+            if len(raw) > MAX_ANSWER:
+                raise OSError("rigctld's answer is too long")
+        rprt, reply, complete = parse_answer(raw, nbytes)
+        if rprt != 0:
+            raise RigError(rprt)
+        return reply, complete
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def fail(msg, code):
+    print(f"draws-txmeter: {msg}", file=sys.stderr)
+    return code
+
+
+def now():
+    t = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t * 1000) % 1000:03d}Z"
+
+
+def parse_args(argv):
+    n, interval, bd = 5, 1.0, "auto"
+    a = argv[1:]
+    while a:
+        opt = a.pop(0)
+        if not a:
+            raise ValueError(opt)
+        val = a.pop(0)
+        if opt == "-n" and val.isascii() and val.isdigit() and 1 <= int(val) <= 600:
+            n = int(val)
+        elif opt == "-i" and re.fullmatch(r"\d+(\.\d+)?", val) and 0.2 <= float(val) <= 60:
+            interval = float(val)
+        elif opt == "--bd" and val in ("auto", "1", "off"):
+            bd = val
+        else:
+            raise ValueError(opt)
+    return n, interval, bd
+
+
+def reading(rig, bd):
+    """One reading: F7, then BD as --bd says. Returns (record, frames with no reply)."""
+    missed = 0
+    reply, complete = rig.send_frame(frame(TX_STATUS), 1)
+    f7 = {"hex": None if reply is None else reply.hex(" ")}
+    if reply is None:
+        missed += 1
+    else:
+        f7.update(decode_f7(reply[0]))
+    rec = {"f7": f7}
+    if bd == "off":
+        return rec, missed
+    if bd == "auto":
+        if reply is None:
+            rec["bd"] = {"sent": False, "why": "F7 got no reply, so the BD reply count is unknown"}
+            return rec, missed
+        nbytes = 2 if f7["ptt_tx"] else 1
+    else:
+        nbytes = 1
+    reply, complete = rig.send_frame(frame(TX_METER), nbytes)
+    b = {"sent": True, "expect_bytes": nbytes,
+         "hex": None if reply is None else reply.hex(" "), "complete": complete}
+    if reply is None:
+        missed += 1
+    elif complete and len(reply) == 2:
+        b.update(decode_bd(reply))
+    elif len(reply) == 1:
+        b["note"] = "one byte: the answer when not transmitting; not decoded"
+    rec["bd"] = b
+    return rec, missed
+
+
+def main(argv):
+    try:
+        n, interval, bd = parse_args(argv)
+    except ValueError:
+        return fail("usage: draws-txmeter [-n SAMPLES 1-600] [-i SECONDS 0.2-60] "
+                    "[--bd auto|1|off]", 2)
+
+    if DRY:
+        lines = [command_line(frame(TX_STATUS), 1)]
+        if bd != "off":
+            lines += [command_line(frame(TX_METER), c) for c in ((1,) if bd == "1" else (1, 2))]
+        for line in lines:
+            print(f"DRY: rigctld {HOST}:{PORT} <- {line}", end="")
+        return 0
+
+    try:
+        rig = Rigctld()
+    except OSError as e:
+        return fail(f"rigctld is not answering on {HOST}:{PORT} ({e}); "
+                    "is rigctld-draws running?", 1)
+    missed = 0
+    try:
+        for seq in range(1, n + 1):
+            t0 = time.monotonic()
+            rec = {"event": "txmeter", "seq": seq, "time": now()}
+            r, m = reading(rig, bd)
+            rec.update(r)
+            rec["ok"] = m == 0
+            missed += m
+            print(json.dumps(rec, separators=(",", ":")), flush=True)
+            if seq < n:
+                time.sleep(max(0.0, interval - (time.monotonic() - t0)))
+    except RigError as e:
+        return fail(str(e), 1)
+    except Refused as e:
+        return fail(str(e), 1)
+    except ValueError as e:
+        return fail(f"rigctld's answer did not parse: {e}", 1)
+    except OSError as e:
+        return fail(f"rigctld: {e}", 1)
+    finally:
+        rig.close()
+    return 3 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
