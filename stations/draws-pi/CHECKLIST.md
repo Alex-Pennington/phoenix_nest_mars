@@ -56,6 +56,33 @@ never VOX, and CAT cannot key (rigctld runs with PTT type None; README, "CAT can
 | FT-857D | No optional filter (Alex, 2026-11-28) | 105 Hz to 2690 Hz audio (the lower edge is the sweep start, not resolved: the RX chain rolls off below 300 Hz); flat within 0.2 dB from 500 to 2000 Hz. Measured 2026-11-29 from Gangleri's RSP2 (greybeard-ale `docs/har-dev-host.md`, "857Draws passband (step 16)") | no filter to turn on |
 | FT-897D | Collins 2.8 kHz filter (Alex, 2026-11-28) | not measured: RSP2 not available | not measured: RSP2 not available |
 
+## TX meters (step 16)
+
+`draws-txmeter` on the Pi reads the radio's TX meters through rigctld while a burst goes out:
+F7 (Read TX Status: PO bars, HI SWR) and BD (undocumented TX metering: two bytes of nibbles).
+Start it detached, then send, on the upstream host:
+`ssh ... 'cd ~/phoenix_nest_mars/.t || exit 1; (setsid draws-txmeter -n 30 -i 1 > meter.jsonl 2> meter.err < /dev/null &)'`,
+check `meter.jsonl` has a line, then `draws-send`. Without `setsid` and the outer parentheses
+the ssh waits for the meter to finish, and the send starts after it.
+
+FT-857D, measured 2026-11-29, one 20 s 1000 Hz tone (`synth 20 sine 1000 vol 0.5`) on 07DALE in
+DIG, into the dummy load, menus as step 9 left them:
+
+| Reading | Unkeyed | Keyed, settled |
+|---|---|---|
+| F7 byte | `ff` | PO 2 (1 at the ends), HI SWR off |
+| BD reply | 1 byte, `ff` | b0 high 1-2, b0 low 0-6, b1 high 0, b1 low 1-5 |
+
+- **Which layout holds.** b0 high follows F7's PO in every sample: PWR in both layouts. b1 high
+  is 0 in every keyed two-byte sample on the dummy load, so it is SWR. That is Hamlib 4.6.2's
+  layout (`rigs/yaesu/ft897.c:969-973`): b0 PWR/ALC, b1 SWR/MOD. Read that way, ALC was 3-6 and
+  MOD 1-5 once settled. KA7OEI's FT-817 layout (b0 PWR/SWR) would put SWR at 4-6 on a dummy load,
+  with HI SWR off.
+- **Odd.** For the first 9 s of the key (PTT on per F7), PO read 0 and BD's first byte read 0.
+  Power then rose to PO 2 over about 2 s and held to the end. The cause is not known.
+- The numbers are the radio's own bar counts. No watts or SWR ratio is given: no source has a
+  table for this radio.
+
 ## Install block for step 4
 
 Run on the Pi, as your user:
