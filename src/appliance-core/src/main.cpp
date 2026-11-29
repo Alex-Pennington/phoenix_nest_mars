@@ -23,6 +23,7 @@
 #include "ops.h"
 #include "loopback_modem.h"
 #include "s5066.h"
+#include <algorithm>
 #include <sstream>
 #include "s5066_client.h"
 #include "appa_modem.h"
@@ -420,7 +421,8 @@ int main(int argc, char** argv) {
         // operator's settings: the services worked are checked against them.
         // A refused file is said and skipped; the other services still load.
         g_services_dir = from("services-dir", g_services_dir);
-        g_services_unlocked = from("services-unlocked", "") == "yes";
+        // A flag, not a settings row: read from the arguments themselves.
+        g_services_unlocked = std::find(args.begin(), args.end(), "--services-unlocked") != args.end();
         Services::Options so;
         so.require_root = !g_services_unlocked;
         std::vector<std::string> refused;

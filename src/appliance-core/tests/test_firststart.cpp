@@ -128,6 +128,8 @@ static std::string cli(uint16_t port, const std::string& args) {
 }
 
 static pid_t start_core(const fs::path& dir, uint16_t port, const std::vector<std::string>& extra, const fs::path& log) {
+    // The fixture's service tables (made here, before the fork): valid means "has a table".
+    const std::string tables = test_services_dir();
     pid_t pid = ::fork();
     if (pid == 0) {
         int lf = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -135,7 +137,8 @@ static pid_t start_core(const fs::path& dir, uint16_t port, const std::vector<st
         ::dup2(lf, 2);
         std::string exe = kBuild + "/appliance-core";
         std::vector<std::string> a = {exe, "--db-dir", dir.string(), "--api-port", std::to_string(port),
-                                      "--link", "appa", "--appa-port", std::to_string(free_port())};
+                                      "--link", "appa", "--appa-port", std::to_string(free_port()),
+                                      "--services-dir", tables, "--services-unlocked"};
         a.insert(a.end(), extra.begin(), extra.end());
         std::vector<char*> av;
         for (auto& s : a) av.push_back(const_cast<char*>(s.c_str()));
@@ -225,7 +228,7 @@ static void first_start_service(const fs::path& dir) {
     all += cli(port, "channels add P2 10 --unit mhz --mode USB --use SECONDARY --service mars");
     all += cli(port, "channels add S1 2500000 --unit hz --mode ALE --use SCAN --service mars");
     // And by the channel form: the CHU time signal, 3330 kHz.
-    std::string shown = cli(port, "form fill CHANNEL name=t1 frequency=3330 use=TIME world=MARS");
+    std::string shown = cli(port, "form fill CHANNEL name=t1 frequency=3330 use=TIME service=mars");
     r = parse(cli(port, "form show CHANNEL name=T1"));
     CHECK(ok(r) && yes(r, "prefilled"));
     shown += cli(port, "form show CHANNEL name=T1");  // lists the units, so no MHZ check
@@ -365,11 +368,11 @@ static void hand_entered_into_bundle(const fs::path& dir) {
     CHECK(ok(api(*A.core, {{"cmd", "card_check"}, {"station", "STA-B"}, {"fingerprint", B.fp}})));
     CHECK(ok(api(*B.core, {{"cmd", "card_import"}, {"text", station::format_card(*A.core->identity())}})));
     CHECK(ok(api(*B.core, {{"cmd", "card_check"}, {"station", "NCS-A"}, {"fingerprint", A.fp}})));
-    r = api(*A.core, {{"cmd", "bundle_make"}, {"for", "STA-B"}});
+    r = api(*A.core, {{"cmd", "bundle_make"}, {"service", "mars"}, {"for", "STA-B"}});
     CHECK(ok(r) && str(r, "frequencies") == "sealed" && num(r, "frequencies_sealed") == 2);
     std::string text = str(r, "text");
     CHECK(!leaks(text, "5000") && !leaks(text, "10000"));
-    r = api(*B.core, {{"cmd", "bundle_load"}, {"text", text}});
+    r = api(*B.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"text", text}});
     CHECK(ok(r) && str(r, "frequencies") == "opened" && num(r, "frequencies_added") == 2);
     CHECK(B.ops->channels().get("P1") && B.ops->channels().get("P1")->hz == 5000000);
     CHECK(B.ops->channels().get("P2") && B.ops->channels().get("P2")->hz == 10000000);

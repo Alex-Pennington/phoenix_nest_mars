@@ -658,7 +658,7 @@ static void rally(const fs::path& dir) {
         if (!(ok(r) && num(r, "added") == 31))
             std::cout << "  " << m.call << " key_open " << tape << ": " << ApiServer::handle(*m.core, line_of({{"cmd", "key_open"}, {"id", tape}})).substr(0, 300) << "\n";
         CHECK(ok(r) && num(r, "added") == 31);
-        r = call(*m.core, {{"cmd", "bundle_load"}, {"id", bundle}});
+        r = call(*m.core, {{"cmd", "bundle_load"}, {"service", "mars"}, {"id", bundle}});
         CHECK(ok(r) && yes(r, "loaded"));
         CHECK(m.ops->book_get("PRACTICE-001") && m.ops->book_get("PRACTICE-260"));
     }
