@@ -414,11 +414,15 @@ int main() {
 
     // ---- purge: old processed/discarded and finished outgoing; dry run first ----
     CHECK(ok(call(a, {{"cmd", "mark"}, {"id", s21}, {"state", "processed"}})));  // QSL'd above
+    // Every outgoing one settled, its ack in: one still "sent" is acked
+    // while the counts below are taken, which moves its state and its
+    // updated_at past the backdating, so the counts would race the purge.
     CHECK(wait_for([&] {
         for (auto& m : a.list(100))
-            if (m.direction == "out" && (m.state == "queued" || m.state == "sending")) return false;
+            if (m.direction == "out" && (m.state == "queued" || m.state == "sending" || m.state == "sent"))
+                return false;
         return true;
-    }, 15000));
+    }, 60000));
     {
         sqlite3* db = nullptr;
         CHECK(sqlite3_open((dir / "a.db").string().c_str(), &db) == SQLITE_OK);
