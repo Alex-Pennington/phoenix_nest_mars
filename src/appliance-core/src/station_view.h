@@ -30,7 +30,10 @@
 //   own-address    our own ALE address(es) (default GALE/own_address.txt)
 //   scan-plan      the scanner's plan, for channel labels (default GALE/plans/scan.plan)
 //   radio-file     the launcher's radio.json (default GALE/radio.json)
-//   captures       the engine's capture folder (the core's --captures, else GALE/captures)
+//   captures       the engine's capture folder (the core's --captures, else GALE/captures);
+//                  each service's own is its table's data.captures
+//   radio-recordings  a radio's recordings folder, any number (no default; each
+//                  such folder under terminal-dir is read too: see Paths)
 //   captures-fallback  where the engine writes captures while the store fails
 //                  (the core's --captures-fallback; no default: not read)
 //   modem-rx       the receive event log's day files (default GALE/modem-rx)
@@ -70,6 +73,16 @@ struct Paths {
     // rx-YYYYMMDD.jsonl day files, default modem-rx; and its writer's
     // fallback folder (no default: not read).
     std::string modem_rx, modem_rx_fallback;
+    // The radios' recordings folders (radio-recordings, any number), each in
+    // the layout a receive recorder publishes (greybeard-ale
+    // docs/rx-scheduler.md 7a): its recordings, NAME.flac with NAME.json, in
+    // folders below it, and their listings, NAME.modems.json, in captures/.
+    // Besides these, every folder under terminal_dir whose captures/ holds a
+    // listing whose `recording` is a file under that folder.
+    std::vector<std::string> radio_recordings;
+    // The send queue: the folder the core writes each burst into for the
+    // station controller (the greybeard modem's outbox); "" for a link with none.
+    std::string outbox;
     // Each empty one filled with its default under gale_dir ("." when empty).
     Paths resolved() const;
 };
@@ -103,6 +116,12 @@ struct Transmission {
 
 };
 std::vector<Transmission> group_words(const std::vector<Word>& words);
+// The same transmission reported twice (by two word logs, or by one): one
+// channel, one caller, no more than the word gap apart. Each is kept once, in
+// first-seen order, spanning both reports, its called addresses both's, its
+// service the first that names one. A transmission with no caller is never
+// taken for another.
+std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs);
 
 // The newest word log for a prefix (see the top of this file); empty if none.
 std::string newest_words_file(const std::string& prefix);
@@ -128,6 +147,8 @@ public:
     // The service of a channel: the channel plan's channel on that dial, else
     // the scanner plan's "chan" line, else "" when neither says.
     std::string service(double khz) const;
+    // How many channels the scanner plan labels (record/voice HZ:LABEL and chan lines).
+    size_t label_count() const { return labels_.size(); }
 
 private:
     Core& core_;
@@ -142,6 +163,11 @@ std::string service_own(const Paths& p, const Service& s);
 // A service's own LQA database: lqa/lqa.sqlite in its table's data.store
 // folder, resolved as data.word_log is ("" when the table names no folder).
 std::string service_lqa(const Paths& p, const Service& s);
+// A service's capture folder (data.captures) and the one its captures go to
+// while the store fails (captures/ in data.fallback), resolved as
+// data.word_log is ("" when the table names none).
+std::string service_captures(const Paths& p, const Service& s);
+std::string service_captures_fallback(const Paths& p, const Service& s);
 
 // The calls known to be of a service, each with its service and why: the
 // service's own identity, and every call heard in its word log (as caller or

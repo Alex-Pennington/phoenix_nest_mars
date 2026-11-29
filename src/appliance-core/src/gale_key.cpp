@@ -86,12 +86,14 @@ unsigned long long KeyConnection::current() { return t_conn; }
 
 GaleKeySocket::GaleKeySocket(std::string path, int timeout_ms) : path_(std::move(path)), timeout_ms_(timeout_ms) {}
 
-GaleKeyReply GaleKeySocket::call(const std::string& request) {
+GaleKeyReply GaleKeySocket::call(const std::string& request) { return call_within(request, timeout_ms_); }
+
+GaleKeyReply GaleKeySocket::call_within(const std::string& request, int timeout_ms) {
     sockaddr_un addr{};
     if (path_.empty() || path_.size() >= sizeof(addr.sun_path)) return not_reached("no usable controller socket path");
     int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return not_reached(std::string("socket: ") + std::strerror(errno));
-    timeval tv{timeout_ms_ / 1000, (timeout_ms_ % 1000) * 1000};
+    timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     addr.sun_family = AF_UNIX;
@@ -121,7 +123,7 @@ GaleKeyReply GaleKeySocket::call(const std::string& request) {
     ::close(fd);
     size_t nl = buf.find('\n');
     if (nl == std::string::npos) {
-        r.reason = "the controller didn't answer within " + std::to_string(timeout_ms_) + " ms (it answers when it accepts a send: stuck?)";
+        r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms (it answers when it accepts a send: stuck?)";
         return r;
     }
     std::string reply = buf.substr(0, nl);
@@ -267,6 +269,10 @@ GaleKeyReply GaleKey::ask(const std::string& request) {
     last_ = r.answered ? "answering" : r.reached ? "busy" : "not answering";
     last_why_ = r.answered ? std::string() : no_frequency(r.reason);
     return r;
+}
+
+GaleKeyReply GaleKey::ask_within(const std::string& request, int timeout_ms) {
+    return link_ ? link_->call_within(request, timeout_ms) : not_reached("no controller socket is set (controller-socket)");
 }
 
 std::string GaleKey::last_state(std::string* why) {
@@ -764,8 +770,79 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
             rr.source = text_of(*x, "source");
         }
     }
+    // Every radio-table row, for receivers_status. A read that gives nothing
+    // keeps the last answered rows, so their age says how old they are.
+    std::vector<ControllerRadio> rows;
+    bool got = false;
+    if (r.answered && r.ok) {
+        const JsonValue* x = member(r.body, "radios");
+        if (x && x->is_array()) {
+            got = true;
+            for (auto& e : x->arr) {
+                if (!e.is_object()) continue;
+                ControllerRadio c;
+                c.radio = no_frequency(text_of(e, "radio"));
+                const JsonValue* tx = member(e, "transmit");
+                c.transmit = tx && tx->type == JsonValue::Type::Bool && tx->b;
+                c.driver = no_frequency(text_of(e, "driver"));
+                c.channel = no_frequency(text_of(e, "radioChannel"));
+                c.service = text_of(e, "service");
+                c.since = text_of(e, "since");
+                c.source = no_frequency(text_of(e, "source"));
+                if (const JsonValue* m = member(e, "radioMode")) {
+                    c.mode_key = true;
+                    if (m->type == JsonValue::Type::String && !m->s.empty()) {
+                        c.has_mode = true;
+                        c.mode = no_frequency(m->s);
+                    }
+                }
+                const JsonValue* sl = member(e, "services");
+                c.no_cat = sl && sl->is_array();
+                c.driver_key = member(e, "driver") != nullptr;
+                const JsonValue* k = member(e, "radioKeyed");
+                c.keyed = k && k->type == JsonValue::Type::Bool && k->b;
+                if (const JsonValue* cl = member(e, "claim"); cl && cl->is_object()) {
+                    c.has_claim = true;
+                    c.claim = no_frequency(text_of(*cl, "claim"));
+                    c.claim_owner = no_frequency(text_of(*cl, "owner"));
+                    c.claim_service = text_of(*cl, "service");
+                    c.claim_kind = no_frequency(text_of(*cl, "kind"));
+                    c.claim_since = text_of(*cl, "since");
+                    if (const JsonValue* pr = member(*cl, "priority"); pr && pr->type == JsonValue::Type::Number) {
+                        c.has_claim_priority = true;
+                        c.claim_priority = pr->n;
+                    }
+                    const JsonValue* ck = member(*cl, "keyed");
+                    c.claim_keyed = ck && ck->type == JsonValue::Type::Bool && ck->b;
+                }
+                c.why = no_frequency(text_of(e, "why"));
+                rows.push_back(std::move(c));
+            }
+        }
+    }
+    const double wall = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> g(mu_);
     radio_ = rr;
+    if (got) {
+        ctl_.answered = true;
+        ctl_.last_ok = true;
+        ctl_.at_unix = wall;
+        ctl_.why.clear();
+        ctl_.radios = std::move(rows);
+        ctl_at_ = clock_();
+    } else {
+        ctl_.last_ok = false;
+        ctl_.why = no_frequency(!r.answered ? r.reason
+                                : !r.ok    ? (r.reason.empty() ? std::string("the station controller refused status") : r.reason)
+                                           : std::string("the station controller's status has no radios"));
+    }
+}
+
+ControllerStatus GaleKey::controller_status() {
+    std::lock_guard<std::mutex> g(mu_);
+    ControllerStatus s = ctl_;
+    s.age_s = s.answered ? std::max(0.0, clock_() - ctl_at_) : 0;
+    return s;
 }
 
 RadioReport GaleKey::radio() {

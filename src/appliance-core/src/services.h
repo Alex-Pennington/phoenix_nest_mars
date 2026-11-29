@@ -15,7 +15,7 @@
 //    "no table for service `NAME`", never read as MARS or any default.
 //  - nothing here logs a range or a frequency.
 //
-// The core reads only the columns it uses (identity, messages, the ID rule, the
+// The core reads only the columns it uses (identity, messages, the ID rule, the hourly key cap, the
 // waveforms, trim and park, the word log and the store); it checks the rest only for their shape.
 #pragma once
 
@@ -39,6 +39,7 @@ struct Service {
     std::string call_pattern;                  // keying.call_pattern, "" for null
     bool listen_only_without_call = false;     // keying.listen_only_without_call
     double id_interval_s = 0, id_margin_s = 0, id_wpm = 0;  // keying.station_id, when set
+    int keys_per_hour = 0;                     // keying.keys_per_hour: the controller's hourly key cap
     std::string id_form;
     std::string acks;                          // messages.acks: "none", or how the core ACKs
     long long reference_old_s = 0;             // messages.reference_old_s
@@ -48,6 +49,8 @@ struct Service {
     std::string park_channel;                  // receive.park_channel, "" for null (a label)
     std::string word_log;                      // data.word_log (a folder; "<terminal>/" leads a store path)
     std::string store;                         // data.store (a folder; its LQA database is lqa/lqa.sqlite)
+    std::string captures;                      // data.captures (a folder: the scanner's captures of its channels)
+    std::string fallback;                      // data.fallback (a folder: captures/ in it while the store fails)
     bool offers(const std::string& format) const;
     bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
     bool acks_traffic() const { return acks != "none"; }

@@ -191,7 +191,7 @@ struct Row {
 };
 
 const char* kRowCols =
-    "rowid, id, direction, src, dst, prec, body, state, created_at, updated_at, last_error, world";
+    "rowid, id, direction, src, dst, prec, body, state, created_at, updated_at, last_error, world, sends";
 
 Row read_row(Stmt& s) {
     Row r;
@@ -208,6 +208,7 @@ Row read_row(Stmt& s) {
     r.m.updated_at = s.i64(9);
     r.m.last_error = s.text(10);
     r.m.world = s.text(11);  // as stored: "" is no service, never MARS
+    r.m.sends = static_cast<int>(s.i64(12));
     return r;
 }
 
@@ -1404,7 +1405,9 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
         int out = 0;
         each_row(db, "out", 0, [&](const Row& r) {
             const auto& st = r.m.state;
-            if (st == "queued" || st == "sending" || st == "held" || st == "failed" || st == "sent" || st == "expired") {
+            // written: in the outbox, not keyed yet (it waits for the controller's key).
+            if (st == "queued" || st == "sending" || st == "held" || st == "written" || st == "failed" ||
+                st == "sent" || st == "expired") {
                 wrap_into(lines, "  " + dtg_of_time(r.m.created_at) + " " + std::string(1, r.m.prec) + " TO " + r.m.dst +
                                      " " + upper(st) + " " + r.m.id);
                 ++out;
@@ -1428,7 +1431,10 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
         each_row(db, "out", 0, [&](const Row& r) {
             if (r.m.created_at < from || r.m.created_at >= end) return true;
             if (r.m.state == "cancelled") return true;
-            ++out_by[pi(r.m.prec)];
+            // SENT is what went on the air: a key recorded, or the state says it
+            // went. Written (not keyed yet), queued and held messages have not.
+            const bool went = r.m.sends > 0 || r.m.state == "sent" || r.m.state == "acked";
+            if (went) ++out_by[pi(r.m.prec)];
             if (r.m.state == "acked") ++acked;
             if (r.m.state == "failed" || r.m.state == "expired") ++failed;
             return true;

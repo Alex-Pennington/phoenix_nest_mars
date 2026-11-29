@@ -2,6 +2,7 @@
 
 #include "channels.h"
 #include "filemsg.h"
+#include "flac.h"
 #include "gale_key.h"
 #include "core.h"
 #include "json.h"
@@ -144,6 +145,11 @@ std::string printable(const std::string& s) {
     std::string o;
     for (unsigned char c : s) o += (c >= 0x20 && c <= 0x7E) ? static_cast<char>(c) : '?';
     return o;
+}
+
+void text_or_null(JsonWriter& w, const char* k, const std::string& v) {
+    if (v.empty()) w.field_null(k);
+    else w.field(k, printable(v));
 }
 
 std::string num_text(double d) {
@@ -419,6 +425,62 @@ int int_arg(std::map<std::string, std::string>& req, const char* k, int def, int
     }
 }
 
+// The same file under two names is one file.
+std::string file_key(const std::string& f) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(f, ec);
+    return ec ? f : c.string();
+}
+
+// One word log as read for a reply: its service ("" for the station's own),
+// its words and their transmissions, put back together on their own.
+struct LogRead {
+    std::string service;
+    WordLog log;
+    std::vector<Transmission> txs;
+};
+
+// The word logs a reply reads (Data link layer): with `only`, that service's
+// own; otherwise the newest log of every service with a table, then the
+// station's `words` log. Each file is read once, and a word already read from
+// one log is dropped from the next, so no word counts twice and no
+// transmission mixes two logs. *why gathers what could not be read.
+std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
+                               std::string* why) {
+    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
+    if (only) {
+        want.emplace_back(service_words(p, *only), only->name);
+    } else {
+        if (const Services* all = core.services())
+            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
+        want.emplace_back(p.words, "");
+    }
+    std::vector<LogRead> out;
+    std::set<std::string> files;
+    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
+    for (auto& [prefix, svc] : want) {
+        Paths q = p;
+        q.words = prefix;
+        LogRead r;
+        r.service = svc;
+        r.log = read_word_log(q);
+        if (!r.log.available) {
+            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
+            continue;
+        }
+        if (!files.insert(file_key(r.log.file)).second) continue;
+        std::vector<Word> kept;
+        for (auto& x : r.log.words)
+            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
+                kept.push_back(x);
+        r.log.words = std::move(kept);
+        r.txs = group_words(r.log.words);
+        set_services(r.txs, names, svc);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
 // ---- the calls --------------------------------------------------------------
 
 std::string scanner_status(Core& core) {
@@ -447,21 +509,12 @@ std::string scanner_status(Core& core) {
     std::string view;
     {
         OwnCalls own = own_calls(core, p, nullptr);
-        // The station's log and every service's own: a call to us in any is incoming.
+        // Every service's log and the station's: a call to us in any is
+        // incoming. read_logs reads each file once and drops a repeated word;
+        // merge_duplicates makes one of a transmission two logs both report.
         std::vector<Transmission> txs;
-        std::set<std::string> read;
-        auto take = [&](const std::string& prefix, const std::string& svc) {
-            Paths q = p;
-            q.words = prefix;
-            WordLog L = read_word_log(q);
-            if (!L.available || !read.insert(L.file).second) return;
-            auto t = group_words(L.words);
-            set_services(t, names, svc);
-            txs.insert(txs.end(), t.begin(), t.end());
-        };
-        take(p.words, "");
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) take(service_words(p, *x), x->name);
+        for (auto& r : read_logs(core, p, nullptr, names, nullptr)) txs.insert(txs.end(), r.txs.begin(), r.txs.end());
+        txs = merge_duplicates(txs);
         if (auto inc = find_incoming(txs, own, now_d(), 60)) {
             view = "incoming";
             w.begin_object("incoming").field("caller", inc->caller).field("channel", names.name(inc->khz));
@@ -565,62 +618,6 @@ void write_hour_counts(JsonWriter& w, const std::vector<Word>& words, double now
 }
 void write_hour_counts(JsonWriter& w, const WordLog& L, double now) { write_hour_counts(w, L.words, now); }
 
-// The same file under two names is one file.
-std::string file_key(const std::string& f) {
-    std::error_code ec;
-    fs::path c = fs::weakly_canonical(f, ec);
-    return ec ? f : c.string();
-}
-
-// One word log as read for a reply: its service ("" for the station's own),
-// its words and their transmissions, put back together on their own.
-struct LogRead {
-    std::string service;
-    WordLog log;
-    std::vector<Transmission> txs;
-};
-
-// The word logs a reply reads (Data link layer): with `only`, that service's
-// own; otherwise the newest log of every service with a table, then the
-// station's `words` log. Each file is read once, and a word already read from
-// one log is dropped from the next, so no word counts twice and no
-// transmission mixes two logs. *why gathers what could not be read.
-std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
-                               std::string* why) {
-    std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
-    if (only) {
-        want.emplace_back(service_words(p, *only), only->name);
-    } else {
-        if (const Services* all = core.services())
-            for (const Service* x : all->all()) want.emplace_back(service_words(p, *x), x->name);
-        want.emplace_back(p.words, "");
-    }
-    std::vector<LogRead> out;
-    std::set<std::string> files;
-    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
-    for (auto& [prefix, svc] : want) {
-        Paths q = p;
-        q.words = prefix;
-        LogRead r;
-        r.service = svc;
-        r.log = read_word_log(q);
-        if (!r.log.available) {
-            if (why) *why += (why->empty() ? "" : "; ") + r.log.why;
-            continue;
-        }
-        if (!files.insert(file_key(r.log.file)).second) continue;
-        std::vector<Word> kept;
-        for (auto& x : r.log.words)
-            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
-                kept.push_back(x);
-        r.log.words = std::move(kept);
-        r.txs = group_words(r.log.words);
-        set_services(r.txs, names, svc);
-        out.push_back(std::move(r));
-    }
-    return out;
-}
-
 void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::string>>& srcs) {
     w.begin_array("sources");
     for (auto& [svc, file] : srcs) {
@@ -629,6 +626,27 @@ void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::
         else w.field("service", svc);
         w.field("file", file).end_object();
     }
+    w.end_array();
+}
+
+// Our own addresses (SETTINGS: Own addresses; MAIN's Scanning panel): the
+// station's own (service null), then each service's whose table names an
+// identity file. A call to one of them is INCOMING in its service.
+void write_own_addresses(JsonWriter& w, Core& core, const Paths& p) {
+    auto one = [&](const std::string& svc, const std::string& file) {
+        bool found = false;
+        auto a = load_addresses(file, &found);
+        w.begin_object();
+        text_or_null(w, "service", svc);
+        w.field("file", found).begin_array("addresses");
+        for (auto& kv : a) w.field("", kv.first);
+        w.end_array().end_object();
+    };
+    w.begin_array("own_addresses");
+    one("", p.own);
+    if (const Services* all = core.services())
+        for (const Service* x : all->all())
+            if (const std::string f = service_own(p, *x); !f.empty()) one(x->name, f);
     w.end_array();
 }
 
@@ -657,6 +675,7 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     if (logs.empty()) {
         w.field("why", why).begin_array("transmissions").end_array().field_null("incoming").field_null("last_word");
         write_sources(w, {});
+        write_own_addresses(w, core, p);
         write_store(w, p);
         w.end_object();
         return w.str();
@@ -689,6 +708,7 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     }
     write_sources(w, srcs);
     w.field("own_address_file", f);
+    write_own_addresses(w, core, p);
     if (sv && !service_own(p, *sv).empty()) {
         std::error_code ec;
         w.field("identity_file", fs::exists(service_own(p, *sv), ec));
@@ -976,6 +996,9 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
     return w.str();
 }
 
+std::string radio_state(const std::string& source);
+void write_radios(JsonWriter& w, Core& core);
+
 std::string station_health(Core& core) {
     Paths p = paths();
     double now = now_d();
@@ -1144,8 +1167,33 @@ std::string station_health(Core& core) {
         }
         w.end_object();
     }
-    // Radio (the launcher's radio.json): why there's no radio, when there isn't.
-    {
+    // Radio: the station controller's radios (Network management), one row
+    // per row of its radio table, as receivers_status gives them, in
+    // `radio_table`. `radio` keeps its older shape for one release, made from
+    // the same rows. With no station controller, the launcher's radio.json.
+    if (GaleKey* gk = core.gale_key()) {
+        ControllerStatus cs = gk->controller_status();
+        w.begin_object("radio");
+        if (cs.answered && !cs.radios.empty()) {
+            std::string names, why;
+            for (auto& r : cs.radios) {
+                const std::string n = printable(r.radio);
+                names += (names.empty() ? "" : ", ") + n;
+                std::string line = n + ": " + (r.transmit ? "transmit" : "receive only");
+                if (!r.source.empty()) line += ", " + radio_state(r.source);
+                if (!r.channel.empty()) line += " on " + printable(r.channel);
+                if (!r.service.empty()) line += " (" + printable(r.service) + ")";
+                if (r.source.empty() && !r.why.empty()) line += ", " + no_frequency(printable(r.why));
+                why += (why.empty() ? "" : "; ") + line;
+            }
+            w.field("available", true).field("radio", names).field("why", why).field("t", rounded(cs.at_unix));
+        } else {
+            w.field("available", false)
+                .field("why", !cs.answered ? std::string("the station controller hasn't reported its radios yet")
+                                           : std::string("the station controller's radio table has no radio"));
+        }
+        w.end_object();
+    } else {
         JsonValue r;
         double mt = 0;
         std::string why;
@@ -1158,16 +1206,60 @@ std::string station_health(Core& core) {
         }
         w.end_object();
     }
-    // Words in the last hour, from the word log.
+    w.begin_object("radio_table");
+    write_radios(w, core);
+    w.end_object();
+    // The limits the stale marks above are judged by (SETTINGS: Stale after).
+    w.begin_object("stale_after")
+        .raw("clock_s", num_text(kClockMaxH * 3600))
+        .raw("gps_s", num_text(kGpsStaleS))
+        .raw("health_s", num_text(kHealthStaleS))
+        .raw("engine_s", num_text(kEngineStaleS))
+        .raw("scanner_s", num_text(kScanStaleS))
+        .end_object();
+    // The send queue: the folder the core writes each burst into.
     {
-        WordLog L = read_word_log(p);
-        w.begin_object("words_last_hour").field("available", L.available);
-        if (L.available) {
-            write_hour_counts(w, L, now);
-            w.field("partial", L.cut && !L.words.empty() && now - L.words.front().unix < 3600);
-        } else {
-            w.field("why", L.why);
+        std::error_code ec;
+        w.begin_object("send_queue");
+        if (p.outbox.empty()) w.field("available", false).field("why", "this station's link has no send queue folder");
+        else if (fs::is_directory(p.outbox, ec)) w.field("available", true);
+        else w.field("available", false).field("why", "no folder at " + p.outbox + " yet");
+        w.end_object();
+    }
+    // The scanner plan the channel labels are read from.
+    {
+        std::error_code ec;
+        ChannelNames names(core);
+        w.begin_object("scan_plan").field("available", fs::is_regular_file(p.scan_plan, ec));
+        if (fs::is_regular_file(p.scan_plan, ec)) w.field("labels", static_cast<long long>(names.label_count()));
+        else w.field("why", "no file");
+        w.end_object();
+    }
+    // Words in the last hour, across every service the station works: each
+    // service's newest word log and the station's, a word in two counted once
+    // (read_logs, as word_feed with no service).
+    {
+        ChannelNames names(core);
+        std::string why;
+        std::vector<LogRead> logs = read_logs(core, p, nullptr, names, &why);
+        std::vector<Word> words;
+        std::vector<std::pair<std::string, std::string>> srcs;
+        bool partial = false;
+        for (auto& r : logs) {
+            words.insert(words.end(), r.log.words.begin(), r.log.words.end());
+            srcs.emplace_back(r.service, r.log.file);
+            partial = partial || (r.log.cut && !r.log.words.empty() && now - r.log.words.front().unix < 3600);
         }
+        w.begin_object("words_last_hour").field("available", !logs.empty());
+        if (!logs.empty()) {
+            write_hour_counts(w, words, now);
+            w.field("partial", partial);
+        }
+        write_sources(w, srcs);
+        // No scanner fitted: no word log is no fault (the controller's radio table says so).
+        const bool none_fitted = core.link_monitor() && core.link_monitor()->state().no_scanner;
+        if (logs.empty() && none_fitted) w.field("why", kNoScannerFitted);
+        else if (logs.empty() || !why.empty()) w.field("why", why);
         w.end_object();
     }
     // The scanner's own word on its state, when there is a scanner socket.
@@ -1175,7 +1267,8 @@ std::string station_health(Core& core) {
         LinkState s = lm->state();
         w.begin_object("scanner").field("reachable", s.reachable).field("state", s.scanner).field("engine", s.engine).field(
             "clock", s.clock);
-        if (!s.reachable) w.field("why", s.error);
+        if (s.no_scanner) w.field("fitted", false).field("why", kNoScannerFitted);
+        else if (!s.reachable) w.field("why", s.error);
         w.end_object();
     } else {
         w.field_null("scanner");
@@ -1187,7 +1280,9 @@ std::string station_health(Core& core) {
         .field("engine_status", p.engine_status)
         .field("scan_log", p.scan_log)
         .field("words", p.words)
-        .field("radio", p.radio)
+        .field("radio", core.gale_key() ? std::string("the station controller's status") : p.radio)
+        .field("send_queue", p.outbox)
+        .field("scan_plan", p.scan_plan)
         .end_object();
     write_store(w, p);
     w.end_object();
@@ -1212,42 +1307,261 @@ bool voice_decode(const std::string& n) {
     return v >= 1 && v <= 11;
 }
 
+// A number then Hz, kHz or MHz (the writer refuses one; a line holding one is
+// not sent on).
+bool rx_freq(const std::string& s) {
+    std::string l;
+    for (char c : s) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (size_t i = l.find("hz"); i != std::string::npos; i = l.find("hz", i + 1)) {
+        size_t j = i;
+        if (j > 0 && (l[j - 1] == 'k' || l[j - 1] == 'm')) --j;
+        while (j > 0 && l[j - 1] == ' ') --j;
+        if (j > 0 && std::isdigit(static_cast<unsigned char>(l[j - 1]))) return true;
+    }
+    return false;
+}
+
+
 // A capture's opaque id (docs/api.md, captures_list): "c" and 16 hex digits of
-// the sha256 of its name. The name holds the dial; the id holds none of it.
+// the sha256 of its name. The name holds the dial; the id holds none of it. A
+// radio's FLAC recording hashes its name with ".flac", so it never takes a
+// scanner capture's id.
 std::string capture_id(const std::string& base) { return "c" + sha256_hex(base).substr(0, 16); }
 
-// One recording in the capture folders: its folder and its name (no .wav).
-struct CaptureFile {
-    std::string dir, base;
+// ---- Where recordings are read (captures_list, capture_audio, rx_log's ref) --
+//
+// The scanner's capture folders: --captures and --captures-fallback, then each
+// service's (data.captures, and captures/ in data.fallback). Each radio's
+// recordings folders (Paths::radio_recordings, and those found under the
+// terminal dir). No folder, radio or receiver is named here: the radios' names
+// are the station controller's.
+
+struct RecFolder {
+    std::string dir;
+    std::string service;  // the service whose folder it is; "" for none
+    bool fallback = false;
+    bool radio = false;  // a radio's recordings folder (its listings in captures/)
+    bool there = false;
 };
 
-// Every recording in captures, then captures-fallback (a name in both, once,
-// from the store's folder), as captures_list lists them.
-std::vector<CaptureFile> capture_files(const Paths& p) {
-    std::vector<CaptureFile> out;
-    std::set<std::string> seen;
+struct Recording {
+    std::string dir, base;  // the sound file's folder, its name with no extension
+    bool flac = false;
+    size_t folder = 0;  // index into the folder list
+    std::string id() const { return capture_id(flac ? base + ".flac" : base); }
+    fs::path sound() const { return fs::path(dir) / (base + (flac ? ".flac" : ".wav")); }
+    fs::path sidecar() const { return fs::path(dir) / (base + ".json"); }
+};
+
+std::string norm_dir(const std::string& d) {
+    std::string s = fs::path(d).lexically_normal().string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+bool has_suffix(const std::string& s, const std::string& t) {
+    return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
+}
+
+// A recording's path in a listing: relative, inside the folder, and there.
+bool listed_recording(const fs::path& folder, const std::string& rel) {
+    if (rel.empty() || rel[0] == '/' || !has_suffix(rel, ".flac")) return false;
+    for (auto& part : fs::path(rel))
+        if (part == "..") return false;
     std::error_code ec;
-    for (const std::string* d : {&p.captures, &p.captures_fallback}) {
-        if (d->empty() || (d == &p.captures_fallback && *d == p.captures)) continue;
-        if (!fs::is_directory(*d, ec)) continue;
-        std::vector<std::string> here;
-        for (auto& e : fs::directory_iterator(*d, ec)) {
-            std::string n = e.path().filename().string();
-            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".wav") == 0 && !voice_decode(n) && e.is_regular_file(ec))
-                here.push_back(n.substr(0, n.size() - 4));
+    return fs::is_regular_file(folder / rel, ec);
+}
+
+// A radio's recordings folder: captures/ in it holds a listing
+// (NAME.modems.json) whose `recording` is a file under the folder. A few
+// listings are read; the first that names one settles it.
+bool is_radio_folder(const fs::path& d) {
+    std::error_code ec;
+    const fs::path c = d / "captures";
+    if (!fs::is_directory(c, ec)) return false;
+    int read = 0;
+    for (auto& e : fs::directory_iterator(c, ec)) {
+        const std::string n = e.path().filename().string();
+        if (n.empty() || n[0] == '.' || !has_suffix(n, ".modems.json")) continue;
+        JsonValue v;
+        double mt = 0;
+        std::string why;
+        if (read_json_file(e.path().string(), &v, &mt, &why) && listed_recording(d, str(v, "recording"))) return true;
+        if (++read >= 20) break;
+    }
+    return false;
+}
+
+std::vector<RecFolder> rec_folders(Core& core, const Paths& p) {
+    std::vector<RecFolder> out;
+    std::set<std::string> seen;
+    const Services* all = core.services();
+    auto service_of = [&](const std::string& d, bool fb) -> std::string {
+        if (all)
+            for (const Service* x : all->all()) {
+                const std::string f = fb ? service_captures_fallback(p, *x) : service_captures(p, *x);
+                if (!f.empty() && norm_dir(f) == norm_dir(d)) return x->name;
+            }
+        return "";
+    };
+    auto add = [&](const std::string& dir, const std::string& svc, bool fb, bool radio) {
+        if (dir.empty() || !seen.insert(norm_dir(dir)).second) return;
+        std::error_code ec;
+        RecFolder f{dir, svc, fb, radio, fs::is_directory(dir, ec)};
+        out.push_back(f);
+    };
+    add(p.captures, service_of(p.captures, false), false, false);
+    add(p.captures_fallback, service_of(p.captures_fallback, true), true, false);
+    if (all)
+        for (const Service* x : all->all()) {
+            add(service_captures(p, *x), x->name, false, false);
+            add(service_captures_fallback(p, *x), x->name, true, false);
         }
-        std::sort(here.begin(), here.end());
-        for (auto& b : here)
-            if (seen.insert(b).second) out.push_back({*d, b});
+    for (auto& d : p.radio_recordings) add(d, "", false, true);
+    std::error_code ec;
+    if (!p.terminal_dir.empty() && fs::is_directory(p.terminal_dir, ec)) {
+        std::vector<std::string> found;
+        for (auto& e : fs::directory_iterator(p.terminal_dir, ec)) {
+            const std::string n = e.path().filename().string();
+            if (n.empty() || n[0] == '.' || !e.is_directory(ec) || seen.count(norm_dir(e.path().string()))) continue;
+            if (is_radio_folder(e.path())) found.push_back(e.path().string());
+        }
+        std::sort(found.begin(), found.end());
+        for (auto& d : found) add(d, "", false, true);
     }
     return out;
 }
 
-std::optional<CaptureFile> capture_by_id(const Paths& p, const std::string& id) {
+// NAME.flac files in `dir` and in the folders below it, two down at most;
+// never in captures/ (the listings) or a hidden folder.
+void scan_flac(const std::string& dir, int depth, size_t folder, std::vector<Recording>* out) {
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(dir, ec)) {
+        const std::string n = e.path().filename().string();
+        if (n.empty() || n[0] == '.') continue;
+        if (e.is_directory(ec)) {
+            if (depth < 2 && !(depth == 0 && n == "captures")) scan_flac(e.path().string(), depth + 1, folder, out);
+        } else if (n.size() > 5 && has_suffix(n, ".flac") && e.is_regular_file(ec)) {
+            out->push_back({dir, n.substr(0, n.size() - 5), true, folder});
+        }
+    }
+}
+
+// Every recording in the folders, in folder order. A scanner capture is
+// NAME.wav (not a voice decode); a radio's is NAME.flac anywhere below its
+// folder but captures/, two folders down at most. A name already listed is
+// listed once, from the first folder that has it (the store before its fallback).
+std::vector<Recording> recordings(const std::vector<RecFolder>& folders) {
+    std::vector<Recording> out;
+    std::set<std::string> seen;
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const RecFolder& f = folders[i];
+        if (!f.there) continue;
+        std::vector<Recording> here;
+        std::error_code ec;
+        if (!f.radio) {
+            for (auto& e : fs::directory_iterator(f.dir, ec)) {
+                std::string n = e.path().filename().string();
+                if (n.size() > 4 && has_suffix(n, ".wav") && !voice_decode(n) && e.is_regular_file(ec))
+                    here.push_back({f.dir, n.substr(0, n.size() - 4), false, i});
+            }
+        } else {
+            scan_flac(f.dir, 0, i, &here);
+        }
+        std::sort(here.begin(), here.end(), [](const Recording& a, const Recording& b) { return a.base < b.base; });
+        for (auto& r : here)
+            if (seen.insert(r.id()).second) out.push_back(r);
+    }
+    return out;
+}
+
+std::optional<Recording> recording_by_id(const std::vector<RecFolder>& folders, const std::string& id) {
     if (id.size() != 17 || id[0] != 'c') return std::nullopt;
-    for (auto& c : capture_files(p))
-        if (capture_id(c.base) == id) return c;
+    for (auto& r : recordings(folders))
+        if (r.id() == id) return r;
     return std::nullopt;
+}
+
+// The listing of a radio's recording: captures/NAME.modems.json, else its
+// newest republished one (NAME.rN.modems.json). "" for none.
+std::string radio_listing(const RecFolder& f, const std::string& base) {
+    std::error_code ec;
+    const fs::path c = fs::path(f.dir) / "captures";
+    if (fs::is_regular_file(c / (base + ".modems.json"), ec)) return (c / (base + ".modems.json")).string();
+    std::string best;
+    long best_n = -1;
+    for (auto& e : fs::directory_iterator(c, ec)) {
+        const std::string n = e.path().filename().string();
+        if (n.rfind(base + ".r", 0) != 0 || !has_suffix(n, ".modems.json")) continue;
+        const std::string k = n.substr(base.size() + 2, n.size() - base.size() - 2 - 12);
+        if (k.empty() || k.find_first_not_of("0123456789") != std::string::npos || k.size() > 6) continue;
+        if (std::stol(k) > best_n) {
+            best_n = std::stol(k);
+            best = e.path().string();
+        }
+    }
+    return best;
+}
+
+// The listing beside a recording: a scanner capture's NAME.modems.json, a
+// radio recording's as above. "" for none.
+std::string listing_of(const std::vector<RecFolder>& folders, const Recording& r) {
+    if (r.flac) return radio_listing(folders[r.folder], r.base);
+    std::error_code ec;
+    const fs::path l = fs::path(r.dir) / (r.base + ".modems.json");
+    return fs::is_regular_file(l, ec) ? l.string() : "";
+}
+
+// The radios the folders' recordings came from, by the station controller's
+// status (station-controller.md, the radio table): the scanner's captures from
+// the receive-only radio its own driver runs (a row with a `services` list),
+// when there is one such; a radio recordings folder's from the radio the
+// receive schedule drives (a radio the controller drives itself: the one that
+// transmits, else the first by name), when the station has one such folder.
+// "" when the status does not settle it.
+struct RecRadios {
+    std::string scanner, recorder;
+    std::string why;  // why one is "", when it is
+};
+RecRadios rec_radios(Core& core, const std::vector<RecFolder>& folders) {
+    RecRadios out;
+    GaleKey* gk = core.gale_key();
+    if (!gk) {
+        out.why = "no station controller is set up for this station (controller-socket)";
+        return out;
+    }
+    ControllerStatus cs = gk->controller_status();
+    if (!cs.answered) {
+        out.why = "the station controller hasn't reported its radios yet";
+        return out;
+    }
+    std::vector<std::string> own_driver, driven, sends;
+    for (auto& r : cs.radios) {
+        if (r.no_cat && !r.transmit) own_driver.push_back(printable(r.radio));
+        if (!r.no_cat) {
+            driven.push_back(printable(r.radio));
+            if (r.transmit) sends.push_back(printable(r.radio));
+        }
+    }
+    std::sort(driven.begin(), driven.end());
+    std::sort(sends.begin(), sends.end());
+    if (own_driver.size() == 1) out.scanner = own_driver[0];
+    int radio_folders = 0;
+    for (auto& f : folders) radio_folders += f.radio;
+    if (radio_folders == 1) out.recorder = !sends.empty() ? sends[0] : !driven.empty() ? driven[0] : "";
+    if (out.scanner.empty() || out.recorder.empty())
+        out.why = radio_folders > 1 ? "the station has more than one radio recordings folder: the station controller's "
+                                      "status does not say which radio made which"
+                                    : "the station controller's status names no single radio for these recordings";
+    return out;
+}
+
+// An ISO UTC time (2026-11-29T00:34:13.837Z) as Unix seconds, or -1.
+long long iso_unix(const std::string& s) {
+    struct tm tm {};
+    const char* e = strptime(s.c_str(), "%Y-%m-%dT%H:%M:%S", &tm);
+    if (!e) return -1;
+    return static_cast<long long>(timegm(&tm));
 }
 
 uint32_t le32(const unsigned char* b) {
@@ -1313,7 +1627,7 @@ constexpr double kAudioMaxS = 60;           // max_s at most
 constexpr double kAudioDefaultS = 30;
 constexpr uint64_t kAudioMaxBytes = 720 * 1024;  // base64 of it stays under the 1 MiB frame
 
-std::string capture_audio(std::map<std::string, std::string>& req) {
+std::string capture_audio(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     const std::string id = req["id"];
     if (id.empty()) return error_reply("id: the recording's id, as captures_list gives it");
@@ -1323,47 +1637,79 @@ std::string capture_audio(std::map<std::string, std::string>& req) {
     if (!req["max_s"].empty() && (!plain_decimal(req["max_s"], &max_s) || max_s <= 0 || !std::isfinite(max_s)))
         return error_reply("max_s: above 0 (at most 60 are sent)");
     max_s = std::min(max_s, kAudioMaxS);
-    auto c = capture_by_id(p, id);
+    const std::vector<RecFolder> folders = rec_folders(core, p);
+    auto c = recording_by_id(folders, id);
     if (!c) return error_reply("id: no recording with that id");
     std::error_code ec;
-    // No sidecar yet: the engine is still writing it (or it was cut off).
-    if (!fs::is_regular_file(fs::path(c->dir) / (c->base + ".json"), ec))
-        return error_reply("that recording is still being written");
-    const fs::path wav = fs::path(c->dir) / (c->base + ".wav");
-    uint64_t size = fs::file_size(wav, ec);
-    if (ec) return error_reply("that recording can't be read now");
-    std::ifstream f(wav, std::ios::binary);  // read only
-    if (!f) return error_reply("that recording can't be read now");
-    WavInfo w;
+    // No sidecar yet (or, for a radio's recording, one not closed): its
+    // recorder is still writing it, or it was cut off.
+    JsonValue side;
+    double mt = 0;
     std::string why;
-    if (!read_wav_info(f, size, &w, &why)) return error_reply(why);
-    const uint64_t frame = static_cast<uint64_t>(w.channels) * 2;
-    const uint64_t frames = w.data_bytes / frame;
-    const uint64_t first = std::min<uint64_t>(frames, static_cast<uint64_t>(std::floor(from * w.rate)));
-    uint64_t want = static_cast<uint64_t>(std::floor(max_s * w.rate));
-    want = std::min<uint64_t>(want, kAudioMaxBytes / frame);
-    want = std::min<uint64_t>(want, frames - first);
-    std::string pcm(static_cast<size_t>(want * frame), '\0');
-    if (want) {
-        f.seekg(static_cast<std::streamoff>(w.data_at + first * frame));
-        if (!f.read(pcm.data(), static_cast<std::streamsize>(pcm.size())))
-            return error_reply("that recording can't be read now");
+    if (!fs::is_regular_file(c->sidecar(), ec)) return error_reply("that recording is still being written");
+    if (c->flac && read_json_file(c->sidecar().string(), &side, &mt, &why) && is_false(side, "closed"))
+        return error_reply("that recording is still being written");
+    int rate = 0, channels = 0;
+    uint64_t frames = 0, first = 0, want = 0;
+    std::string pcm;
+    if (c->flac) {
+        flac::Reader r;
+        if (!r.open(c->sound().string(), &why)) return error_reply(why);
+        rate = r.info().rate;
+        channels = r.info().channels;
+        frames = r.info().frames;
+        if (frames == 0)
+            if (auto n = num(side, "frames"); n && n->n > 0) frames = static_cast<uint64_t>(n->n);
+        if (frames == 0) return error_reply("not playable: the recording does not say its length");
+        const uint64_t frame = static_cast<uint64_t>(channels) * 2;
+        first = std::min<uint64_t>(frames, static_cast<uint64_t>(std::floor(from * rate)));
+        want = std::min<uint64_t>(static_cast<uint64_t>(std::floor(max_s * rate)), kAudioMaxBytes / frame);
+        want = std::min<uint64_t>(want, frames - first);
+        if (want && !r.read(first, want, &pcm, &why)) return error_reply(why);
+        want = pcm.size() / frame;
+        // A recording whose frames stop short of its length ends there.
+        if (want == 0 && first < frames) frames = first;
+    } else {
+        const fs::path wav = c->sound();
+        uint64_t size = fs::file_size(wav, ec);
+        if (ec) return error_reply("that recording can't be read now");
+        std::ifstream f(wav, std::ios::binary);  // read only
+        if (!f) return error_reply("that recording can't be read now");
+        WavInfo w;
+        if (!read_wav_info(f, size, &w, &why)) return error_reply(why);
+        rate = w.rate;
+        channels = w.channels;
+        const uint64_t frame = static_cast<uint64_t>(w.channels) * 2;
+        frames = w.data_bytes / frame;
+        first = std::min<uint64_t>(frames, static_cast<uint64_t>(std::floor(from * w.rate)));
+        want = static_cast<uint64_t>(std::floor(max_s * w.rate));
+        want = std::min<uint64_t>(want, kAudioMaxBytes / frame);
+        want = std::min<uint64_t>(want, frames - first);
+        pcm.assign(static_cast<size_t>(want * frame), '\0');
+        if (want) {
+            f.seekg(static_cast<std::streamoff>(w.data_at + first * frame));
+            if (!f.read(pcm.data(), static_cast<std::streamsize>(pcm.size())))
+                return error_reply("that recording can't be read now");
+        }
     }
     JsonWriter o;
     o.begin_object()
         .field("ok", true)
         .field("id", id)
-        .field("rate", w.rate)
-        .field("channels", w.channels)
-        .raw("from_s", num_text(static_cast<double>(first) / w.rate))
-        .raw("seconds", num_text(static_cast<double>(want) / w.rate))
-        .raw("total_s", num_text(static_cast<double>(frames) / w.rate))
+        .field("rate", rate)
+        .field("channels", channels)
+        .raw("from_s", num_text(static_cast<double>(first) / rate))
+        .raw("seconds", num_text(static_cast<double>(want) / rate))
+        .raw("total_s", num_text(static_cast<double>(frames) / rate))
         .field("done", first + want >= frames)
         .field("pcm", filemsg::base64(pcm));
     write_store(o, p);
     o.end_object();
     return o.str();
 }
+
+// A text from a recorder's file, passed on only when it names no dial.
+std::string no_dial_text(const std::string& s) { return rx_freq(s) ? "" : printable(s); }
 
 std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
@@ -1372,70 +1718,121 @@ std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
     JsonWriter w;
     w.begin_object().field("ok", true);
     std::error_code ec;
-    // The store's folder, then the fallback the engine writes to while the
-    // store fails (phoenix_nest_mars#3, ask 11). A capture is listed once, by
-    // name, from the store's folder when it is in both.
-    const bool store_there = fs::is_directory(p.captures, ec);
-    const bool fb_set = !p.captures_fallback.empty() && p.captures_fallback != p.captures;
-    const bool fb_there = fb_set && fs::is_directory(p.captures_fallback, ec);
-    if (!store_there && !fb_there) {
-        w.field("available", false).field("why", "no capture folder at " + p.captures).begin_array("captures").end_array();
+    const std::vector<RecFolder> folders = rec_folders(core, p);
+    const RecRadios radios = rec_radios(core, folders);
+    bool any = false, any_fb = false;
+    for (auto& f : folders) {
+        any = any || f.there;
+        any_fb = any_fb || (f.fallback && f.there);
+    }
+    auto write_folders = [&] {
+        w.begin_array("folders");
+        for (auto& f : folders) {
+            w.begin_object().field("kind", f.radio ? "radio" : "scanner");
+            text_or_null(w, "service", f.service);
+            text_or_null(w, "source", f.radio ? radios.recorder : radios.scanner);
+            w.field("fallback", f.fallback).field("there", f.there).end_object();
+        }
+        w.end_array();
+    };
+    if (!any) {
+        w.field("available", false)
+            .field("why", "no capture or recording folder is there (captures: " + p.captures + ")")
+            .begin_array("captures")
+            .end_array();
+        write_folders();
         write_store(w, p);
         w.end_object();
         return w.str();
     }
-    std::map<std::string, std::string> wav_dir;           // capture file -> its folder
-    std::map<std::string, std::set<std::string>> files;   // folder -> its files
-    for (auto* d : {&p.captures, &p.captures_fallback}) {
-        if (d == &p.captures ? !store_there : !fb_there) continue;
-        auto& here = files[*d];
-        for (auto& e : fs::directory_iterator(*d, ec)) {
-            std::string n = e.path().filename().string();
-            here.insert(n);
-            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".wav") == 0 && !voice_decode(n) && e.is_regular_file(ec))
-                wav_dir.emplace(n, *d);
-        }
+    std::vector<Recording> all = recordings(folders);
+    std::stable_sort(all.begin(), all.end(), [](const Recording& a, const Recording& b) { return a.base > b.base; });
+    w.field("available", true).field("total", static_cast<long long>(all.size()));
+    // The station's own two folders, as before.
+    const bool fb_set = !p.captures_fallback.empty() && p.captures_fallback != p.captures;
+    if (fb_set)
+        w.field("store_folder", fs::is_directory(p.captures, ec)).field("fallback_folder",
+                                                                         fs::is_directory(p.captures_fallback, ec));
+    // source_why only when a recording has no radio named: a name missing for
+    // folders with no recording in them (a station with no scanner, its
+    // captures folder empty) leaves every row with a source.
+    {
+        bool unnamed = false;
+        for (auto& r : all)
+            if ((folders[r.folder].radio ? radios.recorder : radios.scanner).empty()) unnamed = true;
+        if (unnamed) w.field("source_why", radios.why);
     }
-    std::vector<std::string> wavs;
-    for (auto& kv : wav_dir) wavs.push_back(kv.first);
-    std::sort(wavs.rbegin(), wavs.rend());
-    w.field("available", true).field("total", static_cast<long long>(wavs.size()));
-    if (fb_set) w.field("store_folder", store_there).field("fallback_folder", fb_there);
+    write_folders();
+    std::map<std::string, std::set<std::string>> files;  // folder -> its files, read once each
+    auto files_of = [&](const std::string& d) -> const std::set<std::string>& {
+        auto it = files.find(d);
+        if (it != files.end()) return it->second;
+        auto& here = files[d];
+        for (auto& e : fs::directory_iterator(d, ec)) here.insert(e.path().filename().string());
+        return here;
+    };
     w.begin_array("captures");
-    for (size_t i = 0; i < wavs.size() && static_cast<int>(i) < limit; ++i) {
-        const std::string& n = wavs[i];
-        const std::string& dir = wav_dir[n];
-        const std::set<std::string>& here = files[dir];
-        std::string base = n.substr(0, n.size() - 4);
+    for (size_t i = 0; i < all.size() && static_cast<int>(i) < limit; ++i) {
+        const Recording& r = all[i];
+        const RecFolder& f = folders[r.folder];
         // The id is of the file's own name; the name shown has its dial named.
-        w.begin_object().field("id", capture_id(base)).field("name", name_dials(base, names));
-        if (fb_set) w.field("fallback", dir == p.captures_fallback);
-        auto sz = fs::file_size(fs::path(dir) / n, ec);
+        w.begin_object().field("id", r.id()).field("name", name_dials(r.base, names));
+        const std::string source = f.radio ? radios.recorder : radios.scanner;
+        text_or_null(w, "source", source);
+        if (fb_set || any_fb) w.field("fallback", f.fallback);
+        auto sz = fs::file_size(r.sound(), ec);
         if (ec) w.field_null("size");
         else w.field("size", static_cast<long long>(sz));
         JsonValue d;
         double mt = 0;
-        std::string why;
-        if (read_json_file((fs::path(dir) / (base + ".json")).string(), &d, &mt, &why)) {
-            w.field("open", false);
-            if (auto t = num(d, "utc_start_unix")) w.field("start", rounded(t->n));
-            if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
-            w.field("trigger", printable(str(d, "trigger")));
-            std::string label = str(d, "label");
-            if (label.empty())
-                if (auto k = num(d, "khz")) label = names.name(k->n);
-            w.field("channel", printable(label));
-            if (auto x = d.get("window"); x && x->type == JsonValue::Type::Number) w.field("window", rounded(x->n));
-            std::string ck = str(d, "clock");
-            if (ck == "wwv" || ck == "host") w.field("clock", ck);
-            if (auto x = num(d, "lost_s")) w.raw("lost_s", one_decimal(x->n));
-        } else {
-            w.field("open", true);  // no sidecar yet: still being written, or cut off
+        std::string why, service;
+        const bool side = read_json_file(r.sidecar().string(), &d, &mt, &why);
+        if (side) service = str(d, "service");
+        JsonValue lst;
+        const std::string lpath = r.flac ? radio_listing(f, r.base) : "";
+        const bool listed = !lpath.empty() && read_json_file(lpath, &lst, &mt, &why);
+        if (service.empty() && listed) service = str(lst, "service");
+        if (service.empty()) service = f.service;
+        svc_fields(w, valid_service_name(service) ? service : "");
+        if (r.flac) {
+            const std::string stream = listed ? no_dial_text(str(lst, "stream")) : "";
+            text_or_null(w, "stream", stream);
         }
-        w.field("modems", here.count(base + ".modems.json") > 0);
+        if (side && !(r.flac && is_false(d, "closed"))) {
+            w.field("open", false);
+            if (r.flac) {
+                if (long long t = iso_unix(str(d, "start_utc")); t > 0) w.field("start", t);
+                if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
+                w.field("trigger", no_dial_text(str(d, "kind")));
+                if (std::string label = no_dial_text(str(d, "label")); !label.empty()) w.field("channel", label);
+            } else {
+                if (auto t = num(d, "utc_start_unix")) w.field("start", rounded(t->n));
+                if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
+                w.field("trigger", printable(str(d, "trigger")));
+                std::string label = str(d, "label");
+                if (label.empty())
+                    if (auto k = num(d, "khz")) label = names.name(k->n);
+                w.field("channel", printable(label));
+                if (auto x = d.get("window"); x && x->type == JsonValue::Type::Number) w.field("window", rounded(x->n));
+                std::string ck = str(d, "clock");
+                if (ck == "wwv" || ck == "host") w.field("clock", ck);
+                if (auto x = num(d, "lost_s")) w.raw("lost_s", one_decimal(x->n));
+            }
+        } else {
+            w.field("open", true);  // no sidecar yet (or not closed): still being written, or cut off
+        }
         int payloads = 0;
-        for (auto it = here.lower_bound(base + "."); it != here.end() && it->rfind(base + ".", 0) == 0; ++it)
-            if (it->size() > 4 && it->compare(it->size() - 4, 4, ".bin") == 0) ++payloads;
+        if (r.flac) {
+            w.field("modems", listed);
+            const std::set<std::string>& here = files_of((fs::path(f.dir) / "captures").string());
+            for (auto it = here.lower_bound(r.base + "."); it != here.end() && it->rfind(r.base + ".", 0) == 0; ++it)
+                if (has_suffix(*it, ".bin")) ++payloads;
+        } else {
+            const std::set<std::string>& here = files_of(r.dir);
+            w.field("modems", here.count(r.base + ".modems.json") > 0);
+            for (auto it = here.lower_bound(r.base + "."); it != here.end() && it->rfind(r.base + ".", 0) == 0; ++it)
+                if (has_suffix(*it, ".bin")) ++payloads;
+        }
         w.field("payloads", payloads).end_object();
     }
     w.end_array();
@@ -1455,20 +1852,6 @@ constexpr int kRxMaxLimit = 500;
 // The schema's fields, in the writer's order. Nothing else is passed on.
 const char* const kRxFields[] = {"t",     "stream", "src",    "event",  "waveform", "mode", "quality_db",
                                  "eom",   "bytes",  "sha256", "result", "why",      "ref",  "decoder"};
-
-// A number then Hz, kHz or MHz (the writer refuses one; a line holding one is
-// not sent on).
-bool rx_freq(const std::string& s) {
-    std::string l;
-    for (char c : s) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    for (size_t i = l.find("hz"); i != std::string::npos; i = l.find("hz", i + 1)) {
-        size_t j = i;
-        if (j > 0 && (l[j - 1] == 'k' || l[j - 1] == 'm')) --j;
-        while (j > 0 && l[j - 1] == ' ') --j;
-        if (j > 0 && std::isdigit(static_cast<unsigned char>(l[j - 1]))) return true;
-    }
-    return false;
-}
 
 struct RxLine {
     std::string t, stream, result, ref, json;
@@ -1630,40 +2013,90 @@ std::string rx_lines_json(const std::vector<const RxLine*>& lines) {
     return s + "]";
 }
 
-// The recording a burst came from: a capture whose name starts with the ref's
-// UTC start (the engine names a capture by its start, then a tag).
+// The recording a burst came from: a recording whose name starts with the
+// ref's UTC start (a recorder names a recording by its start, then a tag). Of
+// those, the first whose listing's stream is the burst's stream, else the
+// first. The burst's place in it is from that listing: the Nth verdict of the
+// ref's waveform (rx-events.md: the burst's index among that waveform's).
 void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::string& ref, const std::string& source) {
-    const std::string start = ref.substr(0, ref.find('#'));
-    std::optional<CaptureFile> hit;
+    const size_t hash = ref.find('#');
+    const std::string start = ref.substr(0, hash);
+    const std::vector<RecFolder> folders = rec_folders(core, p);
+    std::optional<Recording> hit;
+    JsonValue listing;
+    bool listed = false;
     if (start.size() == 16 && start[8] == 'T' && start[15] == 'Z')
-        for (auto& c : capture_files(p))
-            if (c.base.rfind(start + "_", 0) == 0) {
-                hit = c;
+        for (auto& r : recordings(folders)) {
+            if (r.base.rfind(start + "_", 0) != 0) continue;
+            const std::string l = listing_of(folders, r);
+            JsonValue v;
+            double mt = 0;
+            std::string why;
+            const bool ok = !l.empty() && read_json_file(l, &v, &mt, &why);
+            const std::string stream = ok ? str(v, "stream") : "";
+            if (ok && !source.empty() && stream.substr(0, stream.find(':')) == source) {
+                hit = r;
+                listing = v;
+                listed = true;
                 break;
             }
+            if (!hit) {
+                hit = r;
+                listing = v;
+                listed = ok;
+            }
+        }
     if (!hit) {
-        w.field_null("capture").field("why", "the recording it came from is not in the capture folders the core reads");
+        w.field_null("capture").field("why", "the recording it came from is not in the capture or recording folders the "
+                                             "core reads");
         return;
     }
     ChannelNames names(core);
-    w.begin_object("capture").field("id", capture_id(hit->base)).field("source", printable(source));
+    const RecRadios radios = rec_radios(core, folders);
+    w.begin_object("capture").field("id", hit->id()).field("source", printable(source));
+    text_or_null(w, "radio", folders[hit->folder].radio ? radios.recorder : radios.scanner);
     JsonValue d;
     double mt = 0;
     std::string why;
-    bool side = read_json_file((fs::path(hit->dir) / (hit->base + ".json")).string(), &d, &mt, &why);
-    if (side && num(d, "utc_start_unix")) {
-        w.field("start", rounded(num(d, "utc_start_unix")->n));
-    } else {
+    const bool side = read_json_file(hit->sidecar().string(), &d, &mt, &why);
+    long long t0 = -1;
+    if (side && hit->flac) t0 = iso_unix(str(d, "start_utc"));
+    else if (side && num(d, "utc_start_unix")) t0 = rounded(num(d, "utc_start_unix")->n);
+    if (t0 <= 0) {
         struct tm tm {};
-        if (strptime(start.c_str(), "%Y%m%dT%H%M%SZ", &tm)) w.field("start", static_cast<long long>(timegm(&tm)));
+        if (strptime(start.c_str(), "%Y%m%dT%H%M%SZ", &tm)) t0 = static_cast<long long>(timegm(&tm));
     }
+    if (t0 > 0) w.field("start", t0);
     if (side) {
         if (auto s = num(d, "seconds")) w.raw("seconds", one_decimal(s->n));
-        std::string label = str(d, "label");
-        if (label.empty())
+        std::string label = no_dial_text(str(d, "label"));
+        if (label.empty() && !hit->flac)
             if (auto k = num(d, "khz")) label = names.name(k->n);
         if (!label.empty()) w.field("channel", printable(label));
     }
+    // Where in the recording the burst is.
+    const std::string burst = hash == std::string::npos ? "" : ref.substr(hash + 1);
+    const size_t dot = burst.rfind('.');
+    const JsonValue* vs = listed ? listing.get("verdicts") : nullptr;
+    bool placed = false;
+    if (vs && vs->is_array() && dot != std::string::npos && dot + 1 < burst.size() && burst.size() - dot <= 4 &&
+        burst.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
+        const std::string wf = burst.substr(0, dot);
+        const int nth = std::atoi(burst.c_str() + dot + 1);
+        int k = 0;
+        for (auto& v : vs->arr) {
+            if (!v.is_object() || str(v, "waveform") != wf || ++k != nth) continue;
+            const JsonValue* a = num(v, "start_s");
+            const JsonValue* b = num(v, "end_s");
+            if (a && a->n >= 0) {
+                w.raw("burst_start_s", one_decimal(a->n));
+                if (b && b->n >= a->n) w.raw("burst_end_s", one_decimal(b->n));
+                placed = true;
+            }
+            break;
+        }
+    }
+    if (!placed) w.field_null("burst_start_s").field_null("burst_end_s");
     w.end_object();
 }
 
@@ -1756,6 +2189,15 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
 // ft897 the station controller's (controller-socket); both are polled already.
 // The receiver words are the receive event log's stream heads (rx-events.md).
 
+// The controller's source in the station's words: net, parked, claimed, else as it is.
+std::string radio_state(const std::string& source) {
+    static const std::map<std::string, std::string> kStates = {
+        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
+    auto st = kStates.find(source);
+    return st != kStates.end() ? st->second : printable(source);
+}
+
+
 void write_rsp2(JsonWriter& w, Core& core) {
     w.begin_object().field("receiver", "rsp2");
     LinkMonitor* lm = core.link_monitor();
@@ -1815,10 +2257,7 @@ void write_ft897(JsonWriter& w, Core& core) {
         w.field("available", false).field("why", why).end_object();
         return;
     }
-    static const std::map<std::string, std::string> kStates = {
-        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
-    auto st = kStates.find(r.source);
-    std::string state = st != kStates.end() ? st->second : printable(r.source);
+    std::string state = radio_state(r.source);
     std::string label = printable(r.label);
     w.field("available", true);
     if (!r.radio.empty()) w.field("radio", printable(r.radio));
@@ -1835,10 +2274,78 @@ void write_ft897(JsonWriter& w, Core& core) {
     w.end_object();
 }
 
+// Why a row has no mode, as far as the row lets the core tell
+// (station-controller.md: radioMode is null for a row with no CAT, a CAT radio
+// before its first tune, and one whose CAT stopped after CAT-DESYNC).
+std::string mode_why(const ControllerRadio& r) {
+    if (!r.mode_key) return "the station controller's status does not report a mode";
+    if (r.no_cat) return "no mode is read: the station controller has no CAT on this radio, its driver runs it";
+    if (r.why.find("CAT-DESYNC") != std::string::npos)
+        return "no mode: CAT stopped after CAT-DESYNC, until the station controller restarts and tunes it";
+    if (r.driver_key && r.channel.empty()) return "no mode yet: the station controller has not tuned this radio yet";
+    return "no mode: the station controller has not tuned this radio yet, or its CAT stopped (CAT-DESYNC)";
+}
+
+// One row per row of the controller's status.radios (Network management):
+// what it reports, nothing decided here. No row assumes a single radio.
+void write_radios(JsonWriter& w, Core& core) {
+    GaleKey* gk = core.gale_key();
+    ControllerStatus cs;
+    if (gk) cs = gk->controller_status();
+    w.begin_array("radios");
+    for (auto& r : cs.radios) {
+        w.begin_object().field("radio", printable(r.radio)).field("role", r.transmit ? "transmit" : "receive");
+        w.field("transmit", r.transmit);
+        text_or_null(w, "driver", r.driver);
+        text_or_null(w, "channel", r.channel);
+        text_or_null(w, "service", r.service);
+        text_or_null(w, "state", r.source.empty() ? "" : radio_state(r.source));
+        text_or_null(w, "since", r.since);
+        if (r.has_mode) {
+            w.field("mode", printable(r.mode));
+        } else {
+            w.field_null("mode").field("mode_why", mode_why(r));
+        }
+        if (r.has_claim) {
+            w.begin_object("claim");
+            text_or_null(w, "claim", r.claim);
+            text_or_null(w, "owner", r.claim_owner);
+            text_or_null(w, "service", r.claim_service);
+            text_or_null(w, "kind", r.claim_kind);
+            if (r.has_claim_priority) w.field("priority", rounded(r.claim_priority));
+            else w.field_null("priority");
+            text_or_null(w, "since", r.claim_since);
+            w.field("keyed", r.claim_keyed).end_object();
+        } else {
+            w.field_null("claim");
+        }
+        w.field("keyed", r.keyed).field("why", printable(r.why)).field("age_s", rounded(cs.age_s));
+        w.end_object();
+    }
+    w.end_array();
+    if (cs.answered) {
+        w.field("status_at", rounded(cs.at_unix)).field("status_age_s", rounded(cs.age_s));
+    } else {
+        w.field_null("status_at").field_null("status_age_s");
+    }
+    w.field("status_ok", cs.last_ok);
+    if (!gk) {
+        w.field("radios_why", "no station controller is set up for this station (controller-socket)");
+    } else if (!cs.answered) {
+        w.field("radios_why", cs.why.empty() ? std::string("the station controller hasn't answered yet")
+                                             : "the station controller hasn't reported its radios: " +
+                                                   no_frequency(printable(cs.why)));
+    } else if (!cs.last_ok && !cs.why.empty()) {
+        w.field("radios_why", "the last status read gave nothing: " + no_frequency(printable(cs.why)));
+    }
+}
+
 std::string receivers_status(Core& core) {
     Paths p = paths();
     JsonWriter w;
-    w.begin_object().field("ok", true).begin_array("receivers");
+    w.begin_object().field("ok", true);
+    write_radios(w, core);
+    w.begin_array("receivers");
     write_rsp2(w, core);
     write_ft897(w, core);
     w.end_array();
@@ -2034,6 +2541,37 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
     for (auto& [k, v] : open) ks.push_back(k);
     for (auto k : ks) close(k);
     std::stable_sort(out.begin(), out.end(), [](const Transmission& a, const Transmission& b) { return a.start < b.start; });
+    return out;
+}
+
+std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs) {
+    std::vector<Transmission> out;
+    for (auto& t : txs) {
+        Transmission* same = nullptr;
+        if (!t.caller.empty())
+            for (auto& k : out)
+                if (k.caller == t.caller && std::llround(k.khz * 1000) == std::llround(t.khz * 1000) &&
+                    t.start <= k.end + kGapS && k.start <= t.end + kGapS) {
+                    same = &k;
+                    break;
+                }
+        if (!same) {
+            out.push_back(t);
+            continue;
+        }
+        Transmission& k = *same;
+        k.start = std::min(k.start, t.start);
+        k.end = std::max(k.end, t.end);
+        for (auto& c : t.called)
+            if (std::find(k.called.begin(), k.called.end(), c) == k.called.end()) k.called.push_back(c);
+        if (k.kind == "call-partial" && t.kind == "call") k.kind = t.kind;
+        if (k.service.empty()) k.service = t.service;
+        if (t.words > k.words) {  // the fuller report's counts
+            k.words = t.words;
+            k.sinad_sum = t.sinad_sum;
+            k.gaps = t.gaps;
+        }
+    }
     return out;
 }
 
@@ -2271,6 +2809,16 @@ std::string service_lqa(const Paths& p, const Service& sv) {
     // database in lqa/ there (greybeard-ale docs/services.md, Data).
     if (sv.store.empty()) return "";
     return (data_folder(p, sv.store) / "lqa" / "lqa.sqlite").string();
+}
+
+std::string service_captures(const Paths& p, const Service& sv) {
+    if (sv.captures.empty()) return "";
+    return data_folder(p, sv.captures).string();
+}
+
+std::string service_captures_fallback(const Paths& p, const Service& sv) {
+    if (sv.fallback.empty()) return "";
+    return (data_folder(p, sv.fallback) / "captures").string();
 }
 
 std::string service_own(const Paths& p, const Service& sv) {
@@ -2709,7 +3257,7 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
     if (cmd == "word_feed") return word_feed(core, req);
     if (cmd == "station_health") return station_health(core);
     if (cmd == "captures_list") return captures_list(core, req);
-    if (cmd == "capture_audio") return capture_audio(req);
+    if (cmd == "capture_audio") return capture_audio(core, req);
     if (cmd == "rx_log") return rx_log(core, req);
     if (cmd == "receivers_status") return receivers_status(core);
     if (cmd == "heard_stations") return heard_stations(core, req);

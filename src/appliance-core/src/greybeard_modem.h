@@ -74,6 +74,9 @@ public:
     bool busy() const override { return sending_; }
     bool send(const std::string& bytes) override;
     std::string describe() const override;
+    // Removes BURST.frame or BURST.wav from the outbox (its own file; never
+    // a path, a dot file or another name).
+    void drop_burst(const std::string& burst) override;
 
     // One pass over the capture folders; the watcher thread calls it, tests may too.
     void scan_captures();

@@ -121,7 +121,8 @@ The practice station:
   practice key with our own cipher.
 
 The real station keeps running underneath: it receives and acknowledges as
-always, and `training_status` shows its counts in `real`.
+always, and `training_status` shows its counts in `real`, with its messages
+written to the outbox and not keyed yet. The scanner shown is the real one.
 
 Resending in training stays in training: `retransmit`, `requeue`,
 `parts_queue_send` and every other resend reach the practice store and

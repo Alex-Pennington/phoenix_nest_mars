@@ -502,6 +502,34 @@ int main() {
         CHECK(c.list(1000).size() + a.list(1000).size() == out_before + 2);  // only the one C sent, at each end
     }
 
+    // ---- reports: a message written to the outbox and not keyed yet is not SENT,
+    //      and COMTRAFSTAT lists it as not yet delivered
+    {
+        Core d(on_mars_link(CoreConfig{"AAM496", (dir / "d.db").string(), 3, 1, true}),
+               std::make_unique<LoopbackModem>(0));
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open((dir / "d.db").string().c_str(), &db) == SQLITE_OK);
+        const std::string now = std::to_string(static_cast<long long>(std::time(nullptr)));
+        const std::string row = "INSERT INTO messages(id, direction, src, dst, prec, body, state, created_at, updated_at,"
+                                " sends, world) VALUES(";
+        CHECK(sqlite3_exec(db, (row + "'AAM496-W1','out','AAM496','AAR9AA','P','WRITTEN','written'," + now + "," + now +
+                                ",0,'mars');" + row + "'AAM496-S1','out','AAM496','AAR9AA','R','SENT','sent'," + now +
+                                "," + now + ",1,'mars');" + row + "'AAM496-Q1','out','AAM496','AAR9AA','O','QUEUED','held'," +
+                                now + "," + now + ",0,'mars')")
+                                   .c_str(),
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+        JsonValue sum = call(d, {{"cmd", "report"}, {"kind", "comtrafsum"}});
+        const std::string t = str(sum, "text");
+        if (t.find("SENT      Z 0    O 0    P 0    R 1    TOTAL 1") == std::string::npos) std::cout << t;
+        CHECK(t.find("SENT      Z 0    O 0    P 0    R 1    TOTAL 1") != std::string::npos);
+        JsonValue st = call(d, {{"cmd", "report"}, {"kind", "comtrafstat"}});
+        const std::string u = str(st, "text");
+        const size_t nd = u.find("OUTGOING NOT YET DELIVERED");
+        CHECK(nd != std::string::npos && u.find("WRITTEN AAM496-W1", nd) != std::string::npos);
+        CHECK(u.find("SENT AAM496-S1", nd) != std::string::npos && u.find("HELD AAM496-Q1", nd) != std::string::npos);
+    }
+
     a.stop();
     b.stop();
     c.stop();

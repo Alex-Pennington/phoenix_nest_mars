@@ -183,7 +183,9 @@ void channels(const fs::path& dir) {
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "A1"}, {"label", "HFL-X1"}})));
 
     // channels_list and the retired channels_get_full: the same rows, with no
-    // frequency and no mode; `service`, and `world` for one release.
+    // frequency and none of the plan's mode; `service`, and `world` for one
+    // release. `mode` is only ever the table of record's (docs/api.md, "The
+    // channel table of record"): null here, with no station controller.
     for (const char* cmd : {"channels_list", "channels_get_full"}) {
         r = api(c, {{"cmd", cmd}}, &raw);
         all += raw;
@@ -192,7 +194,7 @@ void channels(const fs::path& dir) {
             auto held = A.ops->channels().get(str(ch, "name"));
             CHECK(held && ch.get("service") && str(ch, "service") == held->world);
             CHECK(ch.get("world") && str(ch, "world") == str(ch, "service"));
-            CHECK(!ch.get("frequency_hz") && !ch.get("mode"));
+            CHECK(!ch.get("frequency_hz") && ch.get("mode") && ch.get("mode")->type == JsonValue::Type::Null);
         }
     }
     CHECK(contains(str(api(c, {{"cmd", "channels_get_full"}}), "note"), "station controller"));

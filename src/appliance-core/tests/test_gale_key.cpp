@@ -448,6 +448,8 @@ int main() {
               !sub(*key, "control").get("standing"));
         CHECK(wait_for([&] { return s.state(id) == "sent"; }, 5000));
         CHECK(has(s.events_text(), "keyed by gale-key"));
+        // Keyed is final: the core's WAV is gone from the outbox (gale-key removes only its own copy).
+        CHECK(!wav.empty() && !fs::exists(wav));
         // The token is in no log line.
         CHECK(no_secret(s.events_text(), f));
         // The same dialog can't key twice, and the burst can't be prepared again.

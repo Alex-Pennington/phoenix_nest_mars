@@ -1058,6 +1058,7 @@ void Core::key_answers(bool machine_on) {
                     log(x->second.about, x->second.what + " (" + it.burst + ") not accepted by the controller: " +
                                              no_frequency(rep.reason));
                     answer_bursts_.erase(x);
+                    modem_->drop_burst(it.burst);  // final: its file is done with
                     return;
                 }
                 x->second.asked = false;
@@ -1108,6 +1109,7 @@ void Core::key_automatic() {
                                             no_frequency(rep.reason.empty() ? "no reason given" : rep.reason);
                     store_.set_state(it.msg_id, "failed", why);
                     log(it.msg_id, it.burst + " " + why + "; failed (requeue to try again)");
+                    modem_->drop_burst(it.burst);  // final: a requeue writes a new one
                     return;
                 }
                 store_.unclaim_key(it.msg_id, it.burst);
@@ -1129,10 +1131,29 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     std::lock_guard<std::mutex> g(mu_);
     auto id = store_.id_by_burst(burst);
     auto m = id ? store_.get(*id) : std::nullopt;
+    // A result, keyed or refused, is final for this burst: the core's outbox
+    // file (BURST.frame, or BURST.wav on link = burst) is removed, as nothing
+    // else does. A requeue writes a new one. Only a burst the core knows of.
+    struct Drop {
+        ModemDriver* modem;
+        std::string burst;
+        bool known;
+        ~Drop() {
+            if (known) modem->drop_burst(burst);
+        }
+    } drop{modem_.get(), burst, m.has_value() || answer_bursts_.count(burst) > 0};
     // From the station controller a keyed result's why names the channel it keyed on.
     const bool sis = by != "gale-key";
     const std::string kd = "keyed by " + by + (sis && keyed && !why.empty() ? " on " + why : std::string());
     const std::string said = keyed ? kd : "not keyed by " + by + ": " + (why.empty() ? "no reason given" : why);
+    // Every key the core is told of counts toward the hourly room (docs/api.md,
+    // status `cap`, source `keyed`), whatever state its message is in now.
+    if (keyed) {
+        auto a = answer_bursts_.find(burst);
+        store_.add_keyed(Store::Keyed{burst, m ? m->id : std::string(),
+                                      m ? m->world : a != answer_bursts_.end() ? a->second.world : std::string(),
+                                      now_utc()});
+    }
     if (auto a = answer_bursts_.find(burst); a != answer_bursts_.end() && !m) {
         // An ACK or orderwire: its result is logged only.
         log(a->second.about, a->second.what + " (" + burst + ") " + said);
@@ -1443,6 +1464,11 @@ std::vector<Store::PartAsk> Core::part_asks() {
     return store_.part_asks();
 }
 
+std::vector<Store::Keyed> Core::keyed_last_hour() {
+    std::lock_guard<std::mutex> g(mu_);
+    return store_.keyed_since(now_utc() - 3600);
+}
+
 // Caller holds mu_.
 void Core::release_due_parts() {
     const int64_t now = now_utc();
@@ -1552,6 +1578,7 @@ void Core::heard(const std::string& who) {
     // service is a crossing, refused, never sent again.
     size_t again = 0;
     for (auto& m : un) {
+        if (waits_for_y(m.id)) continue;  // the operator's requeue sends it, never the core by itself
         Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
         if (!rt.ok && !rt.no_table) {
             store_.set_state(m.id, "failed", rt.refusal);
@@ -1565,7 +1592,23 @@ void Core::heard(const std::string& who) {
     log("", "heard " + src + ": sending its " + std::to_string(again) + " unacked message(s) again");
 }
 
+bool Core::waits_for_y(const std::string& id) {
+    if (!gk_) return false;
+    auto r = store_.key_row(id);
+    return r && r->mode.empty();
+}
+
 void Core::no_ack(const Message& m, const std::string& why) {
+    if (waits_for_y(m.id)) {
+        // Written again it would only wait for a y nobody was asked for, and
+        // show as written though it went (ROADMAP Later 7). It was sent and no
+        // ack came: that is unacked, and the operator's requeue sends it again.
+        store_.set_state(m.id, "unacked", why);
+        log(m.id, why + ", after " + std::to_string(m.sends) +
+                      " send(s): unacked. The station controller keys it only on your y, so it is not written again "
+                      "by itself: requeue it to send it again");
+        return;
+    }
     if (m.sends <= cfg_.ack_retries) {
         store_.requeue(m.id, true);
         log(m.id, why + ", sending again (" + std::to_string(m.sends + 1) + " of " +

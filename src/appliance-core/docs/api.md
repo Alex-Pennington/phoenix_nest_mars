@@ -168,11 +168,23 @@ Every guide reply has `training`.
 
 - `training {on:Y|N, reload:Y}` and `training_status`: `on`, `since`,
   `samples` (sample messages played in), `practice_station` (TRAIN-NCS) and
-  `real` (`received`, `queued`, `unacked`, `emcon` of the real station).
+  `real` (`received`, `queued`, `written`, `unacked`, `emcon` of the real
+  station; `written` is its messages in the outbox not keyed yet).
   These two are always answered by the real station.
 
 While training is on, every other call is answered by the practice station
-and its reply has `"training":true`. See docs/guide.md, Training mode.
+and its reply has `"training":true`. See docs/guide.md, Training mode. One
+exception: `scanner_status` is read from the real station's scanner, because
+the practice station has none (it answers with `"training":true` too). The
+scanner's orders (`scanner_hold` and the rest) still go to the practice
+station.
+
+The channel table of record is the real station's (Station files, "The channel
+table of record"): in training `channels_list` reads it from the real station's
+controller, read only, beside the practice station's plan, and `channel_put` and
+`channel_remove` are checked against it. `channels_reload` is refused: "training:
+the station's channels are not reloaded in practice", and nothing is sent to the
+controller.
 
 ## status
 
@@ -197,16 +209,40 @@ its own cap over a rolling hour (not a clock hour):
 - `bbs_auto`: machine mode's automatic sends, answers and routed traffic
   (`auto_per_hour` in bbs_set, default 12; see BBS). Active only while
   machine mode is on.
+- `keyed`: every burst the station controller (or gale-key, on `link = burst`)
+  reported keyed in the hour: the operator's sends, automatic sends, ACKs and
+  orderwires alike, each burst once. Its `per_hour` is the `keys_per_hour` of
+  every service on this station that transmits, added up, and its `room` is what
+  is left of each service's count, added up, because the controller counts each
+  service on its own. A key of a service not on this station counts in `used`
+  only. Listed only on a station with a controller (`--link controller`, or
+  gale-key); always active there. The count is kept in the store, so it holds
+  across a restart.
 
-The top-level numbers add up the active sources:
-- `per_hour`: the total cap. 0 when a source has no cap
-  (`--parts-resend-per-hour 0`); `room` is then -1.
-- `used`: sends counted in the last hour. `room`: how many more may go now.
+The top-level numbers are for the automatic sources (`parts_resend`, and
+`bbs_auto` while active), bounded by `keyed` where it is listed, because no
+automatic send goes once the controller's hourly count is used up:
+- `per_hour`: the automatic sources' caps added up; with `keyed`, the smaller of
+  that and `keyed`'s. 0 when a source has no cap (`--parts-resend-per-hour 0`)
+  and there is no `keyed`; `room` is then -1. With `keyed`, an automatic source
+  with no cap leaves `keyed`'s numbers.
+- `used`: sends counted in the last hour, each once, whichever sources count it
+  (a machine answer the controller keyed counts in both `bbs_auto` and `keyed`).
+- `room`: how many more automatic sends may go now; with `keyed`, never more
+  than `keyed`'s room.
 - `resets_at`: Unix time the oldest counted send ages out of its hour and
   room opens again; 0 when nothing counts against the cap.
 
-`sources` gives the same for each source, with `active`. Ordinary traffic
-the operator sends, ACKs and orderwire have no per-hour cap.
+`sources` gives the same for each source, with `active`. Ordinary traffic the
+operator sends, ACKs and orderwire have no per-hour cap of the core's own, but
+their keys use up `keyed`'s room as the controller counts them.
+
+`keyed` counts only the keys the core is told of: a result on the SIS socket
+(confirm) or in `BURST.key.json`. A key the controller makes on its own (a
+sounding, a link call, anything not handed down by the core) never reaches the
+core, and the 5066 interface carries no count of it, so `keyed` leaves it out
+and can show more room than the controller has. The controller's own count, and
+its refusal ("the hourly cap"), decide.
 
 `advisor` names the helper plugged in with `--advisor`, or is empty.
 
@@ -856,8 +892,94 @@ available to copy.
 - `channels_list`: the channel plan as `channels`, each with `name` (the
   designator), `label` (its everyday label, such as an HFLink label, or
   ""), `service` (see Services), `world` (the same value, for one release),
-  `use`, `source`, `ant_rx` and `ant_tx`. No frequency and no mode: those are
-  the station controller's.
+  `use`, `source`, `ant_rx` and `ant_tx`, and, beside them, the station
+  controller's channel table of record (below). The plan holds no frequency
+  and no mode: those are the station controller's.
+
+### The channel table of record (Network management; stage 3)
+
+The station controller (greybeard-ale docs/station-controller.md, "The view and
+the reload") holds the channel table of record: each channel's label, service,
+mode and dial. The core keeps labels only. It reads the table by label, service
+and mode from the controller's reply on its controller socket
+(`controller-socket`), and stores nothing of that reply. No reply of the core
+carries a dial: a `dial_hz` the controller sends is dropped unread. The core
+passes a row's `mode` on for the screen only, and decides nothing by it.
+
+- `channels_list` asks the controller `{"cmd":"channels"}` on each call (about
+  1 s), and adds:
+  - to each plan row: `mode`, the table's mode for the row whose upper-cased
+    label is the designator, in the plan row's service, else null;
+    `in_record`, true when there is such a row; and `held`: true.
+  - after the plan rows, each row of the table the plan does not hold in its
+    service: `{name, label:"", service, world, use, source:"table of record",
+    ant_rx, ant_tx, mode, in_record:true, held:false, loadable}`. `name` is the
+    upper-cased label when that is a designator, else the label as given. `use`
+    is the row's (""), the ports the row's (1). `loadable` is true when a
+    `channels_reload` would put it in the plan.
+  - `record`, the table's state:
+    - `{state:"table of record", loaded_at, from, count, refused:[{file, why}]}`:
+      `loaded_at` and `from` (`start` or `reload`) say when the table in force
+      was read, and `refused` lists the files the controller refused then.
+    - `{state:"none", why}`: the controller has no table of record (its stage 1
+      fallback is not listed), or this station has no controller set up
+      (`controller-socket`); `why` says which.
+    - `{state:"not answering", why}`: the controller did not answer in time, or
+      answered `channels` with a refusal (an older controller has no
+      `channels`); `why` gives its reason.
+    With no table read, no row is added and each plan row has `mode` null and
+    `in_record` false.
+- `channels_reload {}` (an operator change) orders the controller
+  `{"cmd":"channels_reload"}` and waits up to about 10 s. The controller reads
+  its table again as the station user; it refuses the whole reload while a
+  claim is held or a send waits, or when a file is refused. A refusal is
+  `ok:false`, error "the station controller: REASON", with `refused` when the
+  controller lists files. No answer is `ok:false`, "the station controller isn't
+  answering: nothing reloaded". With no controller set up: "no station
+  controller is set up for this station (controller-socket): nothing
+  reloaded". On the controller's ok, the core's plan follows the new table, row
+  by row:
+  - The designator is the upper-cased label. A row whose label is not a
+    designator goes in `not_loadable`, by its label. So does a row whose service
+    has no table here, and each row whose designator the table holds twice
+    (in two services, or as two labels that differ only in case): the plan
+    holds a designator once. `channels_list` gives such a row `loadable` false.
+  - Otherwise the row's label entry is put: its service from the row (a channel
+    the plan held in another service is moved, and listed in `moved` as `{name,
+    from, to}`); its label kept when the plan's channel has one, else the
+    designator when it fits the everyday-label rule (above), else none; `use`,
+    `ant_rx` and `ant_tx` from the row when it has them (a use shaped like a
+    frequency is dropped; a port other than 1 or 2 is not taken), else kept (a
+    new channel: "", 1 and 1); `source` "table of record".
+  - A plan row with `source` "table of record" that the new table does not hold
+    in its service is kept, and listed in `not_in_record`.
+  - The reply: `{ok, added, replaced, same, moved, not_loadable, not_in_record,
+    names_file}`. `names_file` is the controller's report of the naming file it
+    wrote (`written_at`, `rows`, `left_out`), or null, with `names_why`. The
+    reply has no frequency and no mode. The controller's own `changed` and `scan`
+    are not passed on: `channels_list` shows the table now in force.
+  - A late answer (after the 10 s) may still have reloaded the controller's
+    table: `channels_list`'s `record.loaded_at` and `from` show it, and a second
+    `channels_reload` brings the plan to it.
+- A row of the table of record keeps the table's service and stays in the plan.
+  The core asks the controller (about 1 s) when a change would need it:
+  - `channel_put` that changes the service of a channel the table holds in its
+    plan service is refused: "channel X is a channel of the table of record, in
+    service S: the table gives its service". Its label, use and ports change as
+    for any channel, and the entry's `source` becomes "entered by hand".
+  - `channel_remove` of a channel the table holds in its plan service is
+    refused: "channel X is a channel of the table of record: it leaves with the
+    table".
+  - When the controller does not answer, or has no table of record, neither is
+    refused: the core cannot tell, and the next reload puts a table row back.
+- In training, `channels_reload` is refused, `ok:false`, error "training: the
+  station's channels are not reloaded in practice", and nothing is sent to the
+  controller. `channels_list` reads the real station's controller (read only)
+  beside the practice plan, and `channel_put` and `channel_remove` are checked
+  against the real station's table the same way (see Training).
+
+### The channel plan's other calls
+
 - `channels_get_full {}`: retires. For one release it answers as
   `channels_list` does, with `note`: "frequencies and modes are the station
   controller's channel table". It carries no frequency.
@@ -1012,7 +1134,17 @@ last_ok_at, error?, view, scanner, scanner_stale?, incoming?, store?}`.
 
 - `view`: `incoming` (a call to our own address in its service, heard in
   the last 60 s; then `incoming {caller, channel, service, world, end}`,
-  `world` the same value for one release), `scanning`, `hold`, `recording`, `wwv`,
+  `world` the same value for one release). It is looked for in the newest
+  word log of every service with a table and the station's `words` log, each
+  file once, as `word_feed` with no service reads them. The same transmission
+  reported by two logs, or twice by one, is one: a word repeated (the same
+  time to the millisecond, channel, type and characters) counts once, from the
+  service's log before the station's; and two transmissions on one channel
+  from one caller, no more than the word gap (1.2 s) apart, are one
+  transmission, spanning both, its called addresses both's, its service the
+  first log's that names one. So a call heard in a service's log is judged
+  once, against that service's own addresses, never again through the
+  station log's copy. Then `scanning`, `hold`, `recording`, `wwv`,
   `starting`, `stopping`, or `no scanner` (no `link-socket`, or it isn't
   answering).
 - `scanner`: the scanner's whole status reply (greybeard-ale
@@ -1186,7 +1318,8 @@ The new rows (asks 35, 36):
 
 Two host rows are new as well, locked like the other host plumbing:
 `rx-schedule-dir` (where gale-rx's schedule files are written, ask 28) and
-`lock` (the kinds of record the host locked, ask 26).
+`lock` (the kinds of record the host locked, ask 26). A third,
+`radio-recordings`, names the radios' recordings folders (`captures_list`).
 
 **The keying file** (`keying-file`, default GALE-DIR/keying.json, mode 644)
 is for gale-key, greybeard-ale's host keying service. The core writes it
@@ -1222,7 +1355,7 @@ kind stops the core at start, with the list of kinds.
 
 | kind | label | calls refused while it is locked |
 |---|---|---|
-| `channels` | Channel plan | `channel_put`, `channel_remove`, `mars_import`, `bundle_load`, `station_restore` |
+| `channels` | Channel plan | `channel_put`, `channel_remove`, `channels_reload`, `mars_import`, `bundle_load`, `station_restore` |
 | `schedule` | Net schedule | `sched_put`, `sched_remove`, `mars_import`, `bundle_load`, `station_restore` |
 | `book` | Station book | `book_put`, `book_remove`, `book_import`, `mars_import`, `bundle_load`, `station_restore` |
 | `key-tape` | Key tape | `key_import`, `key_open`, `key_zeroize`, `net_tape`, `station_restore` |
@@ -1316,6 +1449,12 @@ layer: the networking controller's read-only view of what the scanner heard.
   when it is not there). `sources[]`: every word log read, `{service, file}` (`service` the
   log's service, null for the station's log; `file` its path). `available` is false, with
   `why`, only when no log could be read. `own_address_file`.
+- `own_addresses[]`: our own addresses, the calls a call to which is INCOMING (SETTINGS' Own
+  addresses, MAIN's Scanning panel): first the station's own (`own-address`), `{service:
+  null, file, addresses[]}`, then one `{service, file, addresses[]}` for each service whose
+  table names an identity file (`identity_get` reads the same file). `file`: the file was
+  found. The station's own are the calls of a service whose table names none. Sent whether or
+  not a word log could be read.
 
 ### heard_stations
 
@@ -1362,33 +1501,111 @@ doesn't edit it.
 - `scanner_log {available, state: running|stopped|stale (2 min), age_s, since,
   stopped, link: up|down|null, last_visit: engine|local|null, overloads,
   restarts}`: counts since the last start, read as gale-term read them.
-- `radio {available, radio, why, t?}`: the launcher's own word, e.g. "no
-  radio" and why.
-- `words_last_hour {words, gaps, local, station, remote, primary, partial}`,
-  counted as in `word_feed`.
-- `scanner {reachable, state, engine, clock, why?}` or null.
-- `sources`: the files read.
+- `radio_table {radios[], status_at, status_age_s, status_ok, radios_why?}`:
+  the station's radios, one row per row of the station controller's radio
+  table, exactly as `receivers_status` gives `radios` and its status fields
+  (below). Network management: no row assumes one radio.
+- `radio {available, radio, why, t?}`, kept for one release while HEALTH moves
+  to `radio_table`. With a station controller it is made from the same rows:
+  `radio` the radios' names, comma-separated, `why` one clause per radio (its
+  role, state, channel and service, else the controller's own words), `t` when
+  the status was read; `available: false` with `why` before the controller has
+  reported a radio. With no station controller it is the launcher's
+  `radio.json`, as before (`available: false`, "no file", when there is none).
+- `stale_after {clock_s, gps_s, health_s, engine_s, scanner_s}`: the limits
+  the `stale` marks above are judged by, in seconds (SETTINGS' Stale after).
+- `send_queue {available, why?}`: the folder the core writes each burst into
+  for the station controller (`outbox`, default DB-DIR/CALL-outbox) is there.
+  A link with no such folder: `available: false`, "this station's link has no
+  send queue folder".
+- `scan_plan {available, labels?, why?}`: the scanner plan the core names
+  channels by (`scan-plan`) is there, and how many channels it labels
+  (SETTINGS' Scan plan labels).
+- `words_last_hour {available, words, gaps, local, station, remote, primary,
+  partial, sources[], why?}`: every service the station works, counted as in
+  `word_feed` with no service. The newest word log of every service with a
+  table and the station's `words` log are read, each file once, and a word in
+  two logs is counted once. `sources[]` is the logs read, `{service, file}`
+  (`service` null for the station's own). `available` is false, with `why`,
+  only when no log could be read; `why` also names a log that could not be
+  read beside ones that could. On a station with no scanner fitted (below)
+  and no log, `why` is "no scanner is fitted: the station controller's radio
+  table has no receiver that scans".
+- `scanner {reachable, state, engine, clock, fitted?, why?}` or null. When the
+  station controller's `scan_status` answers with no receiver that scans (its
+  radio table has no scanner-driven row: Har's controller drives a radio head
+  and nothing scans), `fitted` is false and `why` is "no scanner is fitted: the
+  station controller's radio table has no receiver that scans"; `reachable`
+  stays false. That is the station as built, not a fault.
+- `sources`: the files read, by key, `send_queue` and `scan_plan` among them.
+  With a station controller `sources.radio` is "the station controller's
+  status", not a file.
 
 ### captures_list
 
 `{"cmd":"captures_list","limit":20}` returns `total` and `captures[]`, newest
-first: `{id, name, size, open, start?, seconds?, trigger?, channel?, window?,
-clock?, lost_s?, modems, payloads}`. `id`: the recording's opaque id for
-`capture_audio`, `c` and 16 hex digits taken from the sha256 of its name, so
-it is the same on every read and holds nothing of the name. `name` is the
-recording's file name with the dial the engine writes in it replaced by the
-channel's name (as everywhere above: `..._<CHANNEL>_...`), so it carries no
-frequency. Clients name a recording by `id`, never by `name`. `open`: no sidecar
-yet (being written, or cut off). `modems`: a modem verdict file is beside it;
-`payloads`: decoded payload files. Playback is `capture_audio`, below. A voice decode
-derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n 1-11), is a
-decode, not a recording: it is not listed and not counted in `total`.
+first (by name, which starts with the UTC start): every recording the station
+holds, from every receiver and every service. Physical and Data link: the core
+only reads the recorders' folders.
 
-With `--captures-fallback` set, the fallback folder the engine writes to while
-the data store fails is listed too. A capture in both is listed once, from the
-store. The reply then also has `store_folder` and `fallback_folder` (each:
-the folder is there), and each capture `fallback` (true: it is in the
-fallback folder). It is `available` when either folder is there.
+Where they are read, each folder once (two names for one folder are one):
+
+- the scanner's captures, `NAME.wav` with `NAME.json`: `captures` and
+  `captures-fallback`, then each service's own folder (its table's
+  `data.captures`) and its store-failure folder (`captures/` in its
+  `data.fallback`), resolved as `data.word_log` is (see Services);
+- each radio's recordings, `NAME.flac` with `NAME.json`, in the layout a
+  receive recorder publishes (greybeard-ale `docs/rx-scheduler.md`, section
+  7a): the recordings in folders below it (two down at most), their listings
+  `NAME.modems.json` (or `NAME.rN.modems.json`) and payloads in `captures/`.
+  These folders are `radio-recordings` (any number) and every folder directly
+  under `terminal-dir` whose `captures/` holds a listing whose `recording` is a
+  file under that folder. No folder name is built in.
+
+A recording in two folders (the store and its fallback) is listed once, from
+the first. Each row: `{id, name, source, service, world, stream?, size, open,
+fallback?, start?, seconds?, trigger?, channel?, window?, clock?, lost_s?,
+modems, payloads}`.
+
+- `id`: the recording's opaque id for `capture_audio`, `c` and 16 hex digits
+  taken from the sha256 of its name (a radio's recording: of its name and
+  `.flac`), so it is the same on every read and holds nothing of the name.
+- `name`: the file name with no extension, with the dial a scanner writes in
+  it replaced by the channel's name (as everywhere above:
+  `..._<CHANNEL>_...`), so it carries no frequency. Clients name a recording
+  by `id`, never by `name`.
+- `source`: the radio that made it, by its name in the station controller's
+  radio table, from the controller's status (null when the status does not
+  settle it; `source_why` on the reply says why, and is there only when a
+  recording has no `source`: a station with no scanner and an empty captures
+  folder, whose one radio names every recording, has none). A scanner capture's radio is
+  the receive-only radio its own driver runs (a row with a `services` list),
+  when the station has exactly one; a radio recording's is the radio the
+  receive schedule drives (a radio the controller drives itself: the one that
+  transmits, else the first by name), when the station has exactly one radio
+  recordings folder.
+- `service` (and `world`, the same, one release): the sidecar's `service`,
+  else the listing's, else the service whose folder it is in, else null.
+- `stream`: a radio recording's stream as its listing names it (the receive
+  event log's stream, `HEAD:LABEL[:INDEX]`), null with no listing.
+- `open`: no sidecar yet, or a radio recording's sidecar not `closed`
+  (being written, or cut off). `start`: the sidecar's start (`utc_start_unix`,
+  or a radio recording's `start_utc`); `seconds`; `trigger`: the scanner's
+  trigger, or the radio recording's `kind` (`net`, `park`); `channel`: the
+  sidecar's `label`, else (a scanner capture) its dial named; `window`, `clock`
+  and `lost_s` as the scanner writes them.
+- `modems`: a modem verdict listing is beside it (a radio recording's in
+  `captures/`); `payloads`: the decoded payload files beside that listing.
+- `fallback`: the recording is in a store-failure folder (sent when the
+  station has one).
+
+A voice decode derived from a capture, `<capture>.m<n>.melpe<rate>.wav` (n
+1-11), is a decode, not a recording: it is not listed and not counted in
+`total`. `folders[]`: every folder read, `{kind: scanner|radio, service,
+source, fallback, there}`, never a path. With `--captures-fallback` set the
+reply also has `store_folder` and `fallback_folder` (each: the folder is
+there), as before. It is `available` when any folder is there; with none,
+`available: false` with `why`.
 
 ### capture_audio
 
@@ -1396,16 +1613,18 @@ fallback folder). It is `available` when either folder is there.
 returns one piece of a recording's sound, for the kiosk to play on the box's
 own speakers (CAPTURES A; RX LOG's burst view). Nothing goes to the radio.
 
-The recordings are greybeard-ale's: the engine's captures in `captures`, and
-in `captures-fallback` while the store fails. The core only reads them. It
-opens the WAV read only and never moves, converts, renames, writes or deletes
-a recording or its sidecar.
+The recordings are the recorders': every one `captures_list` lists, the
+scanner's WAV captures and the radios' FLAC recordings. The core only reads
+them. It opens the file read only and never moves, converts, renames, writes
+or deletes a recording, its sidecar or its listing. A FLAC recording is
+decoded in the core (src/flac.h: every frame's CRCs checked; a frame that
+fails ends the piece there), and sent as the same PCM.
 
 - `id`: as `captures_list` gives it. The store's folder is looked in first.
 - `from_s`: where to start, in seconds (default 0). `max_s`: at most this many
   seconds (default 30, at most 60). A reply also carries at most 720 KiB of
   samples, so it stays under the web port's 1 MiB frame: at the engine's
-  8 kHz mono that is 46 s.
+  8 kHz mono that is 46 s; at a radio recorder's 48 kHz mono, 7.6 s.
 - Reply: `{ok:true, id, rate, channels, from_s, seconds, total_s, done, pcm}`.
   `pcm` is the samples as 16-bit little-endian PCM, channels interleaved, in
   base64. `seconds` is what this reply carries, whole sample frames only; the
@@ -1415,13 +1634,10 @@ a recording or its sidecar.
 - No file name, path, WAV header or sidecar is in the reply, and nothing of
   the channel: the engine puts the dial in the file name.
 - Refused: no `id`, or no recording with it (`id: no recording with that id`);
-  one still being written (no sidecar yet: `that recording is still being
-  written`); a file that isn't 16-bit PCM WAV with 1 or 2 channels at 1000 to
-  192000 Hz (`not playable: ...`); a bad `from_s` or `max_s`.
-
-The FT-897D's recordings (gale-rx's `rx897/rec`, FLAC, private to gale-rx)
-are not read: the core does not decode FLAC and those folders are not its
-to open.
+  one still being written (no sidecar yet, or a radio recording's sidecar not
+  `closed`: `that recording is still being written`); a file that isn't
+  16-bit PCM WAV or 16-bit FLAC with 1 or 2 channels at 1000 to 192000 Hz
+  (`not playable: ...`); a bad `from_s` or `max_s`.
 
 ### rx_log
 
@@ -1460,39 +1676,86 @@ the day files `rx-YYYYMMDD.jsonl`. Lines from both are merged.
 `{"cmd":"rx_log","ref":"20261123T010100Z#110A.1"}` gives one burst: `{ok:true,
 available, ref, lines, capture, why?}`, `lines` oldest first, every line with
 that `ref` (day files from the ref's day on, at most 16 MiB). `capture` is the
-recording it came from, when the capture folders have one that started then:
-`{id, source, start, seconds?, channel?}`, `source` the head of the lines'
-stream, `id` the one `capture_audio` takes; else null, with `why`. No line
+recording it came from, when the folders `captures_list` reads have one that
+started then (of those, the first whose listing's stream has the lines'
+stream head, else the first): `{id, source, radio, start, seconds?,
+channel?, burst_start_s, burst_end_s}`, `source` the head of the lines'
+stream, `radio` the radio that made it as `captures_list` gives `source`
+(null when the controller's status does not settle it), `id` the one
+`capture_audio` takes; else null, with `why`. `burst_start_s` and
+`burst_end_s`: where in the recording the burst is, in seconds from its start,
+from its listing (the ref's waveform, and its index among that waveform's
+verdicts); null when no listing places it. Play from `burst_start_s`. No line
 with that ref: `{ok:false, error:"ref: no burst with that ref in the log"}`.
+
+**The receivers' lines.** `rx_log` carries what the decoders wrote, and only
+that. A receiver with no line in the log has no decoder writing one: the
+scanner's captures are written to it by greybeard-ale's verdict hook with
+its events on (`GALE_RX_EVENTS=1`, docs/rx-events.md, "What modem_verdict
+writes"). The core does not make lines from the captures' listings: that would
+be a second writer of greybeard-ale's frozen log, with its own times, and
+lines told twice once the hook writes them.
 
 ### receivers_status
 
-`{"cmd":"receivers_status"}` returns `{ok:true, receivers:[{receiver, radio?,
-available, state?, label?, service?, why, since?}], store?}`: where each
-receiver is, by label, never by frequency. `receiver` is the head the receive
-event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md), so a row and
-its RX LOG lines match. The core decides nothing here: each row is what the
-layer that drives that radio reports, read from the report the core already
-polls.
+`{"cmd":"receivers_status"}` returns `{ok:true, radios:[...], status_at,
+status_age_s, status_ok, radios_why?, receivers:[...], store?}`. Network
+management: where each radio is, by label, never by frequency. The core
+decides nothing here: each row is what the station controller reports in its
+`status` (greybeard-ale `docs/station-controller.md`), read from the report the
+core already polls on `controller-socket`. No field, row or screen assumes one
+radio: a radio is a row in the controller's radio table.
+
+`radios`: one row per row of the controller's `status.radios`, in its order:
+
+- `radio`: the controller's name for it in its radio table.
+- `role`: `transmit` when the row's `transmit` is true, else `receive`;
+  `transmit` as the controller gives it.
+- `driver`: the program that drives it, when the controller names one (a
+  radio the controller drives by CAT has none); null otherwise.
+- `channel`: the channel label it reports (`radioChannel`), null for none; a
+  label that names a frequency is never passed on.
+- `service`: that channel's service, null for none.
+- `state`: from the controller's `source`: `net` (`schedule`), `parked`
+  (`park`), `claimed` (`claim`), any other word as it is; null when it gives
+  none. `since`: when it went there (the controller's UTC text), null for none.
+- `mode`: the mode the controller read back by CAT on its last tune of the
+  radio (`radioMode`, a mode name such as `DIG`, never a dial), when its row
+  carries one. Otherwise `mode` is null and `mode_why` says why, as far as the
+  row tells: a row with no `radioMode` at all (an older controller), "the
+  station controller's status does not report a mode"; a row with no CAT (it
+  has a `services` list: the RSP2, driven by its own driver), no mode is read;
+  a row whose `why` names CAT-DESYNC, CAT stopped until a restart; a CAT row
+  that names its driver with no channel yet, not tuned yet. The CAT radio's
+  own row cannot tell the last two apart (both null the channel), so it says
+  either.
+- `claim`: the claim that holds it, `{claim, owner, service, kind, priority,
+  since, keyed}` as the controller gives it, or null; `keyed`: the row's
+  `radioKeyed`.
+- `why`: the controller's own words for the row, when it gives them ("" none).
+- `age_s`: seconds since the controller's status this row came from was read
+  (the same for every row: `status_age_s`).
+
+`status_at` is when that status was read (unix seconds), `status_age_s` its age,
+null both before the first answer. `status_ok` is false when the last read did
+not answer: the rows are then the last answered status's, as `age_s` shows.
+With no `controller-socket`, or no answer yet: `radios` is empty and
+`radios_why` says why.
+
+`receivers` is the older form, kept for one release while the kiosk's RADIO
+screen moves to `radios`: `[{receiver, radio?, available, state?, label?,
+service?, why, since?}]`, its two rows as before. `receiver` is the head the
+receive event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md).
 
 - `rsp2`: the scanner, the RSP2's driver, from its status on `link-socket`
   (as `scanner_status`). `state`: `scanning`, `held`, `recording`, `wwv`,
   `starting` or `stopping`, the scanner's state in those words; `label`: its
   plan and window, `PLAN:WINDOW`; `why` in words. With no `link-socket`, or the
   scanner not answering: `available: false` with `why`.
-- `ft897`: the station controller (gale-rx), which drives the FT-897D, from
-  its `status` on `controller-socket` (the report the core already polls for
-  the radio's channel: its radio with `transmit` true).
-  `radio` is the controller's name for it in its radio table; `label` the
-  channel label it reports; `service` that channel's service; `since` when it
-  went there (the controller's UTC text); `state` from the controller's
-  `source`: `net` (`schedule`), `parked` (`park`), `claimed` (`claim`), any
-  other word as it is. With no `controller-socket`, or the controller not
-  answering yet: `available: false` with `why`.
-
-Where it goes later (greybeard-ale #18, stage 2): the station controller
-gives the RSP2 its work, and then both rows come from the controller's
-status alone, one per radio in its table.
+- `ft897`: the station controller's row with `transmit` true. `radio`,
+  `label` (its `channel`), `service`, `since` and `state` as in `radios`. With
+  no `controller-socket`, or the controller not answering yet: `available:
+  false` with `why`.
 
 ## Keys, cards and signatures
 
@@ -1765,7 +2028,12 @@ See `docs/cp-link.md` for what these follow from.
 Outgoing: `queued`, `sending`, `sent`, `acked`, `failed`, and:
 
 - `unacked`: went out 1 + `ack_retries` times with no ack. Goes again by
-  itself when its station is heard.
+  itself when its station is heard. On a station whose keys go through the
+  station controller or gale-key, the operator's own message (no standing
+  mode) is `unacked` after its first send with no ack: written again it would
+  only wait for a y nobody asked for, and show as `written` though it went. It
+  stays `unacked`, also when its station is heard, until the operator requeues
+  it. An automatic send under a standing mode goes again as before.
 - `written` (greybeard modem): the burst is in the outbox but nothing has
   keyed it yet. The core asks gale-key to key it: on the operator's y, or by
   itself under a standing mode (see "Keying: the core asks gale-key"). It
@@ -2138,9 +2406,13 @@ UTC days, both included; default today. Lines are 69 characters or fewer.
 - `station_log`: the station log's entries and every message in and out,
   by time.
 - `comtrafstat`: the status now (the dates aren't used): pending action,
-  outgoing not yet delivered, the count of formatting errors.
+  outgoing not yet delivered (queued, sending, held, written and not keyed yet,
+  sent and not acknowledged, failed, expired), the count of formatting errors.
 - `comtrafsum`: counts for the period by precedence, received and sent,
   acknowledged, not delivered, overheard, errors, processed and discarded.
+  SENT counts a message that went on the air: one with a send recorded, or
+  sent or acknowledged. One written to the outbox and not keyed yet, queued or
+  held is not sent.
   `draft` (`template` FREE_FORM, `prec`, `subject`, `text`) opens in
   MSG-COMPOSE; nothing is sent from here.
 
@@ -2161,7 +2433,8 @@ That answer is the result:
 
 - `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
   station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
-  queue) starts then.
+  queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
+  again (see States).
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.
@@ -2171,6 +2444,14 @@ That answer is the result:
   live bounds only the wait before the key starts, and the answer comes after the key.
 - A result for an ack or orderwire is logged only.
 - `status` counts `written`.
+- **The outbox file goes with a final result.** The core writes each frame to its outbox as
+  `BURST.frame` (`BURST.wav` on `link = burst`), and nothing else removes it: the controller
+  takes the bytes over SIS and removes only its own burst files, and gale-key only its own
+  48 kHz copy. A confirm or a reject (or `BURST.key.json` keyed or refused, or a refusal at
+  gale-key's accept) is final for that burst, so the core removes its file then, whatever
+  state the message is in now. A requeue writes a new one. A result that is unknown keeps the
+  file, because a late answer, or the settling below after a restart, reads the frame's
+  sha256 from it. A burst the core holds no row or answer for is left alone.
 
 **A frame nobody is waiting on.** A message `written` and handed down when the core stops has
 no one waiting for its SIS answer. Nor has one whose answer did not come in time, or whose

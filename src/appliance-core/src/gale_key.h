@@ -76,12 +76,48 @@ struct RadioReport {
     std::string radio;  // the controller's name for it in its radio table ("" when not given)
 };
 
+// One row of the controller's status.radios, as it gave it: a label, its
+// service and the mode it read back, never a frequency. Network management.
+struct ControllerRadio {
+    std::string radio;
+    bool transmit = false;
+    std::string driver;                 // "" when it names none
+    std::string channel, service;       // "" for none; a label naming a dial is ""
+    std::string since, source;          // "" for none
+    bool has_mode = false;              // the row carries a radioMode name
+    bool mode_key = false;              // the row has the radioMode key at all (null or a name)
+    bool no_cat = false;                // a row with a `services` list: driven by its own driver, no CAT
+    bool driver_key = false;            // the row names a driver (a CAT row under the controller does too)
+    std::string mode;                   // radioMode, the mode read back by CAT
+    bool keyed = false;                 // radioKeyed
+    bool has_claim = false;
+    std::string claim, claim_owner, claim_service, claim_kind, claim_since;
+    bool has_claim_priority = false;
+    double claim_priority = 0;
+    bool claim_keyed = false;
+    std::string why;
+};
+
+// The controller's last answered status: every radio-table row it reported.
+struct ControllerStatus {
+    bool answered = false;   // an answer has come since start
+    bool last_ok = false;    // and the last read was answered
+    double at_unix = 0;      // when the answered status was read (wall clock)
+    double age_s = 0;        // how long ago (this object's clock)
+    std::string why;         // why the last read gave nothing (frequency-free)
+    std::vector<ControllerRadio> radios;
+};
+
 // Where the core sends gale-key requests. Abstract so tests use a fake.
 class GaleKeyLink {
 public:
     virtual ~GaleKeyLink() = default;
     // request: one JSON object's text, no newline.
     virtual GaleKeyReply call(const std::string& request) = 0;
+    // The same, waiting at most timeout_ms for the reply (a read-only request,
+    // or one bounded otherwise than a key's accept). A link with no timeout of
+    // its own answers as call does.
+    virtual GaleKeyReply call_within(const std::string& request, int /*timeout_ms*/) { return call(request); }
     virtual std::string where() const = 0;
 };
 
@@ -90,6 +126,7 @@ class GaleKeySocket : public GaleKeyLink {
 public:
     GaleKeySocket(std::string path, int timeout_ms);
     GaleKeyReply call(const std::string& request) override;
+    GaleKeyReply call_within(const std::string& request, int timeout_ms) override;
     std::string where() const override { return path_; }
 
 private:
@@ -268,10 +305,17 @@ public:
     // send on now. "" with *why (the controller's) when it names none.
     std::string send_channel(const std::string& service, std::string* why);
 
+    // One request on the controller socket, waiting at most timeout_ms (the
+    // channel table's `channels` and `channels_reload`, Network management).
+    // It changes no state here: neither last_state nor the radio report.
+    GaleKeyReply ask_within(const std::string& request, int timeout_ms);
+
     // `status`, as the controller answers it. Every status read updates radio().
     GaleKeyReply status();
     // The last report of the radio's channel (status's `radio`).
     RadioReport radio();
+    // The last answered status's radio rows, and how old it is.
+    ControllerStatus controller_status();
     // Reads status now (blocking, up to the timeout).
     void refresh_radio();
     // Reads status on this object's thread every ms (0: only when asked).
@@ -342,6 +386,8 @@ private:
     std::map<std::string, std::string> standing_service_;  // mode -> the service it was granted for
     std::string last_, last_why_;
     RadioReport radio_;
+    ControllerStatus ctl_;   // at_unix, answered, last_ok, why, radios
+    double ctl_at_ = 0;      // clock_() at the answered read
     int poll_ms_ = 0;
 
     struct Job {

@@ -190,6 +190,9 @@ public:
     void set_part_ask(const std::string& request_id, int part, const std::string& state, const std::string& sent_id,
                       int64_t at);
     std::vector<Store::PartAsk> part_asks();
+    // Bursts the station controller reported keyed in the hour before now
+    // (Store::Keyed): the status strip's `keyed` source (docs/api.md, status).
+    std::vector<Store::Keyed> keyed_last_hour();
 
     CoreStatus status();
     // greybeard-ale's link state (see link_monitor.h). Set before start().
@@ -385,6 +388,10 @@ private:
     void read_codress(const std::string& id, const std::string& body);  // caller holds mu_
     // caller holds mu_ for these:
     void heard(const std::string& src);
+    // The station controller (or gale-key) keys every send, and this one is the
+    // operator's own (no standing mode): only his y keys it, so the core never
+    // writes it again by itself. Caller holds mu_.
+    bool waits_for_y(const std::string& id);
     void no_ack(const Message& m, const std::string& why);
     void loose_in(const std::string& bytes);
     void cut_loose(bool flush);
