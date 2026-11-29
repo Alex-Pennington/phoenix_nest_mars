@@ -1794,7 +1794,12 @@ See `docs/cp-link.md` for what these follow from.
 Outgoing: `queued`, `sending`, `sent`, `acked`, `failed`, and:
 
 - `unacked`: went out 1 + `ack_retries` times with no ack. Goes again by
-  itself when its station is heard.
+  itself when its station is heard. On a station whose keys go through the
+  station controller or gale-key, the operator's own message (no standing
+  mode) is `unacked` after its first send with no ack: written again it would
+  only wait for a y nobody asked for, and show as `written` though it went. It
+  stays `unacked`, also when its station is heard, until the operator requeues
+  it. An automatic send under a standing mode goes again as before.
 - `written` (greybeard modem): the burst is in the outbox but nothing has
   keyed it yet. The core asks gale-key to key it: on the operator's y, or by
   itself under a standing mode (see "Keying: the core asks gale-key"). It
@@ -2194,7 +2199,8 @@ That answer is the result:
 
 - `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
   station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
-  queue) starts then.
+  queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
+  again (see States).
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.

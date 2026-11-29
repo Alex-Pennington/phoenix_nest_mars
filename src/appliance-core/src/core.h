@@ -385,6 +385,10 @@ private:
     void read_codress(const std::string& id, const std::string& body);  // caller holds mu_
     // caller holds mu_ for these:
     void heard(const std::string& src);
+    // The station controller (or gale-key) keys every send, and this one is the
+    // operator's own (no standing mode): only his y keys it, so the core never
+    // writes it again by itself. Caller holds mu_.
+    bool waits_for_y(const std::string& id);
     void no_ack(const Message& m, const std::string& why);
     void loose_in(const std::string& bytes);
     void cut_loose(bool flush);

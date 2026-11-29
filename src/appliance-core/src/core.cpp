@@ -1578,6 +1578,7 @@ void Core::heard(const std::string& who) {
     // service is a crossing, refused, never sent again.
     size_t again = 0;
     for (auto& m : un) {
+        if (waits_for_y(m.id)) continue;  // the operator's requeue sends it, never the core by itself
         Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
         if (!rt.ok && !rt.no_table) {
             store_.set_state(m.id, "failed", rt.refusal);
@@ -1591,7 +1592,23 @@ void Core::heard(const std::string& who) {
     log("", "heard " + src + ": sending its " + std::to_string(again) + " unacked message(s) again");
 }
 
+bool Core::waits_for_y(const std::string& id) {
+    if (!gk_) return false;
+    auto r = store_.key_row(id);
+    return r && r->mode.empty();
+}
+
 void Core::no_ack(const Message& m, const std::string& why) {
+    if (waits_for_y(m.id)) {
+        // Written again it would only wait for a y nobody was asked for, and
+        // show as written though it went (ROADMAP Later 7). It was sent and no
+        // ack came: that is unacked, and the operator's requeue sends it again.
+        store_.set_state(m.id, "unacked", why);
+        log(m.id, why + ", after " + std::to_string(m.sends) +
+                      " send(s): unacked. The station controller keys it only on your y, so it is not written again "
+                      "by itself: requeue it to send it again");
+        return;
+    }
     if (m.sends <= cfg_.ack_retries) {
         store_.requeue(m.id, true);
         log(m.id, why + ", sending again (" + std::to_string(m.sends + 1) + " of " +

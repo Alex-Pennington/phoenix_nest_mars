@@ -408,7 +408,8 @@ struct Station {
     std::shared_ptr<SisControllerLink> link;
     std::atomic<double> now{1000.0};
 
-    Station(const fs::path& d, const fs::path& sock_dir, const std::function<void(SisLinkConfig&)>& tweak = {})
+    Station(const fs::path& d, const fs::path& sock_dir, const std::function<void(SisLinkConfig&)>& tweak = {},
+            int ack_timeout_s = 600)
         : dir(d) {
         fs::create_directories(dir);
         gc.frames_only = true;
@@ -418,7 +419,7 @@ struct Station {
         gc.state_file = (dir / "seen.txt").string();
         gc.poll_ms = 50;
         CoreConfig cc{"AAA", (dir / "AAA.db").string(), 3, 1, true};
-        cc.ack_timeout_s = 600;
+        cc.ack_timeout_s = ack_timeout_s;
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
         core->set_services(test_services());
         core->set_ops(std::make_shared<Ops>("AAA", cc.db_path));
@@ -855,6 +856,31 @@ int main() {
         f2.stop();
         // The settle wait covers the longest key and gale-key's order timeout.
         CHECK(SisLinkConfig().settle_wait_s >= 120 + 150);
+    }
+
+    // ---- no ack after the key (ROADMAP Later 7): the operator's message is unacked, not
+    //      written again to wait for a y nobody asked for
+    {
+        FakeController f;
+        f.dir = base;
+        f.start({"mars", "amateur"});
+        Station s(base / "U", base, {}, 1);
+        CHECK(wait_for([&] { return s.link->bound("mars", false); }, 5000));
+        const std::string id = s.written("FARSTN", "NOBODY ACKS THIS");
+        CHECK(flag(s.y(id), "asked"));
+        CHECK(wait_for([&] { return s.state(id) == "sent"; }, 5000));
+        CHECK(wait_for([&] { return s.state(id) != "sent"; }, 8000));
+        if (s.state(id) != "unacked") std::cout << "  after the ack timer: " << s.state(id) << "\n";
+        CHECK(s.state(id) == "unacked");
+        CHECK(s.core->get(id)->sends == 1 && f.count_reqs() == 1);
+        CHECK(has(s.events_text(), "requeue it to send it again"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(s.state(id) == "unacked" && f.count_reqs() == 1);  // nothing written or sent by itself
+        // The operator's requeue writes it again, for his y.
+        std::string err;
+        CHECK(s.core->requeue(id, &err));
+        CHECK(wait_for([&] { return s.state(id) == "written"; }, 5000));
+        f.stop();
     }
 
     // ---- a late answer settles the request that ran out of time, never a resend of the same bytes
