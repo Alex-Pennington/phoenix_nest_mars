@@ -228,6 +228,7 @@ void GaleKey::halt() {
         stop_ = true;
         jobs_.clear();
         sis_result_ = nullptr;  // no SIS answer reaches a core going away
+        sis_rx_ = nullptr;      // nor received traffic
     }
     cv_.notify_all();
     if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
@@ -987,6 +988,16 @@ void GaleKey::set_sis(std::shared_ptr<SisControllerLink> sis) {
                 settle_now_ = true;
             }
             cv_.notify_all();
+        },
+        // Received traffic: handed to the core without our lock.
+        [this](const SisIndication& in) {
+            SisRx f;
+            {
+                std::lock_guard<std::mutex> g(mu_);
+                f = sis_rx_;
+            }
+            if (f) f(in);
+            else note("", "SIS " + in.service + ": an S_UNIDATA_INDICATION came before the core was ready; dropped");
         });
 }
 
@@ -1103,6 +1114,11 @@ void GaleKey::settle_pass() {
 void GaleKey::set_sis_result(SisResult r) {
     std::lock_guard<std::mutex> g(mu_);
     sis_result_ = std::move(r);
+}
+
+void GaleKey::set_sis_rx(SisRx r) {
+    std::lock_guard<std::mutex> g(mu_);
+    sis_rx_ = std::move(r);
 }
 
 std::string GaleKey::send_channel(const std::string& service, std::string* why) {

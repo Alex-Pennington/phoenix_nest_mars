@@ -443,11 +443,13 @@ size_t SisControllerLink::outstanding() const {
     return n;
 }
 
-void SisControllerLink::start(Result on_result, std::function<void(const std::string&)> log, Bound on_bound) {
+void SisControllerLink::start(Result on_result, std::function<void(const std::string&)> log, Bound on_bound,
+                              Received on_received) {
     if (running_) return;
     on_result_ = std::move(on_result);
     log_ = std::move(log);
     on_bound_ = std::move(on_bound);
+    on_received_ = std::move(on_received);
     running_ = true;
     worker_ = std::thread([this] { run(); });
 }
@@ -553,7 +555,7 @@ void SisControllerLink::drop(Conn& c, const std::string& why, std::vector<Done>&
 
 // Caller holds mu_.
 void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>& done,
-                               std::vector<std::string>& notes) {
+                               std::vector<std::string>& notes, std::vector<SisIndication>& received) {
     switch (p.type) {
     case s5066::kBindAccepted:
         // A.2.1.3: the SAP is ours; the MTU bounds every U_PDU after it.
@@ -608,6 +610,33 @@ void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>&
         done.push_back(std::move(d));
         return;
     }
+    case s5066::kUnidataIndication: {
+        // A.2.1.9: a received U_PDU, here one decoded bare 110A burst. Its
+        // service is this connection's. Only the core's two SAPs are read.
+        const std::string at = "SIS " + c.service + " SAP " + std::to_string(c.sap) + ": ";
+        if (p.sap != cfg_.sap_operator && p.sap != cfg_.sap_automatic) {
+            notes.push_back(at + "an S_UNIDATA_INDICATION for SAP " + std::to_string(p.sap) + ", not " +
+                            std::to_string(cfg_.sap_operator) + " or " + std::to_string(cfg_.sap_automatic) +
+                            "; dropped");
+            return;
+        }
+        if (p.data.empty()) {
+            notes.push_back(at + "an S_UNIDATA_INDICATION with no U_PDU; dropped");
+            return;
+        }
+        SisIndication in;
+        in.service = c.service;
+        in.automatic = c.automatic;
+        in.sap = p.sap;
+        in.src_sap = p.src_sap;
+        in.tx_mode = p.tx_mode;
+        in.priority = p.priority;
+        in.dst = p.dst;
+        in.src = p.src;
+        in.data = p.data;
+        received.push_back(std::move(in));
+        return;
+    }
     default:
         return;  // nothing else is ours to read on this link
     }
@@ -620,6 +649,7 @@ void SisControllerLink::run() {
         std::vector<pollfd> fds;
         std::vector<Conn*> who;
         std::vector<std::pair<std::string, bool>> bound;
+        std::vector<SisIndication> received;
         {
             std::lock_guard<std::mutex> g(mu_);
             const auto now = std::chrono::steady_clock::now();
@@ -664,7 +694,13 @@ void SisControllerLink::run() {
                 }
                 for (auto& raw : c.reader.feed(std::string(buf, static_cast<size_t>(n)))) {
                     s5066::Prim p;
-                    if (s5066::parse(raw, p)) handle(c, p, done, notes);
+                    if (s5066::parse(raw, p)) handle(c, p, done, notes, received);
+                    else if (static_cast<uint8_t>(raw[0]) == s5066::kUnidataIndication)
+                        // Short, a size past its end, or non-ARQ with errors (never asked
+                        // for): its bytes can't be trusted. The connection stays up.
+                        notes.push_back("SIS " + c.service + " SAP " + std::to_string(c.sap) +
+                                        ": a malformed S_UNIDATA_INDICATION (" + std::to_string(raw.size()) +
+                                        " bytes); dropped");
                     if (c.fd < 0) break;
                 }
             }
@@ -674,6 +710,9 @@ void SisControllerLink::run() {
             for (auto& n : notes) log_(n);
         if (on_bound_)
             for (auto& b : bound) on_bound_(b.first, b.second);
+        // Without our lock: the core takes its own.
+        if (on_received_)
+            for (auto& r : received) on_received_(r);
         if (on_result_)
             for (auto& d : done) on_result_(d.send, d.end, d.reason, d.why, d.late);
     }

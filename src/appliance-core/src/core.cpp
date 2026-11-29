@@ -946,6 +946,9 @@ void Core::set_gale_key(std::shared_ptr<GaleKey> g) {
         if (outcome == SisOutcome::unknown) handle_key_unknown(burst, why);
         else handle_key_result(burst, outcome == SisOutcome::keyed, why, "the station controller");
     });
+    // link = controller: received traffic comes up as S_UNIDATA_INDICATION
+    // (docs/api.md, Keying), from the link's thread with no lock held.
+    gk_->set_sis_rx([this](const SisIndication& in) { sis_in(in); });
 }
 
 bool Core::key_checks(const Store::KeyRow& r, std::string* error, const std::string* channel) {
@@ -1341,9 +1344,9 @@ void Core::decode_in(const ModemDecode& d) {
     // same bytes hold (handle_rx, next) take it too.
     // A decode names its channel by its capture's dial: no plan channel on
     // that dial is no service. --rx-service is for links that name no channel.
-    pending_service_ = heard_service(d);
-    pending_decode_ = true;
-    rx_service_ = pending_service_;  // the decode's own row
+    const std::string svc = heard_service(d);
+    pending_service_[std::this_thread::get_id()] = svc;
+    rx_service_ = svc;  // the decode's own row
     if (store_.exists(id)) {
         log(id, "the same modem decode came again (" + d.source + "), not stored twice");
         return;
@@ -1354,13 +1357,31 @@ void Core::decode_in(const ModemDecode& d) {
                  "; not checked by the core, shown whole");
 }
 
+void Core::sis_in(const SisIndication& in) {
+    // As GreybeardModem::handle_listing gives a capture's burst: the decode,
+    // then its bytes. Its source is the live stream, not a capture's file, and
+    // its service is the socket's (never a dial). The indication names no
+    // channel, so it gives no label.
+    ModemDecode d;
+    d.bytes = in.data;
+    d.source = "SIS sis-" + in.service + ".sock SAP " + std::to_string(in.sap);
+    d.waveform = "110A";
+    d.sha256 = sha256_hex(in.data);
+    d.service = in.service;
+    guarded("decode", [&] { decode_in(d); });
+    guarded("receive", [&] { handle_rx(d.bytes); });
+}
+
 void Core::handle_rx(const std::string& bytes) {
     raw_rx(bytes);
     std::lock_guard<std::mutex> g(mu_);
     if (!bytes.empty()) last_air_ = std::chrono::steady_clock::now();
-    // These bytes' service: their decode's, else the link's.
-    const std::string svc = pending_decode_ ? pending_service_ : cfg_.rx_service;
-    pending_decode_ = false;
+    // These bytes' service: their decode's (given on this thread), else the link's.
+    std::string svc = cfg_.rx_service;
+    if (auto p = pending_service_.find(std::this_thread::get_id()); p != pending_service_.end()) {
+        svc = p->second;
+        pending_service_.erase(p);
+    }
     // Bare text held from a capture of another service is taken as it stands
     // first, in its own service, before these bytes join it.
     if (!loose_.empty() && loose_service_ != svc) {

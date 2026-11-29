@@ -201,6 +201,7 @@ struct KeyItem {
 };
 
 class SisControllerLink;
+struct SisIndication;
 
 // link = controller: what became of a frame handed down over SIS.
 //  keyed    S_UNIDATA_REQUEST_CONFIRM, or status.last says keyed
@@ -347,6 +348,11 @@ public:
     // when it gives none). For unknown it is kSisResultUnknown.
     using SisResult = std::function<void(const std::string& burst, SisOutcome outcome, const std::string& why)>;
     void set_sis_result(SisResult r);
+    // Received traffic: each S_UNIDATA_INDICATION the link takes (SAP 13 or 14,
+    // with a U_PDU), passed on from the link's thread with no lock of ours held.
+    // One that comes before this is set is logged and dropped.
+    using SisRx = std::function<void(const SisIndication& in)>;
+    void set_sis_rx(SisRx r);
     // Frames handed down whose answer nobody is waiting for (the core stopped
     // before it came): each is settled from the controller's status.last
     // under the frame's sha256, on this object's thread, through the SIS
@@ -432,6 +438,7 @@ private:
                     const std::string& because);
     std::shared_ptr<SisControllerLink> sis_;
     SisResult sis_result_;
+    SisRx sis_rx_;
     struct Unsettled {
         std::string burst, msg_id;
         std::string sha256;   // "" until read from the frame in the outbox
