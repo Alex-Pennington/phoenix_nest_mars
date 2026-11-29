@@ -30,6 +30,17 @@ public:
     std::string where() const override { return "fake"; }
 };
 
+static const pna::JsonValue& radio(const pna::JsonValue& v, const std::string& name) {
+    static pna::JsonValue none;
+    for (auto& r : sub(v, "radios").arr)
+        if (str(r, "radio") == name) return r;
+    return none;
+}
+static bool is_null(const pna::JsonValue& v, const std::string& k) {
+    auto x = v.get(k);
+    return x && x->type == pna::JsonValue::Type::Null;
+}
+
 static const pna::JsonValue& row(const pna::JsonValue& v, const std::string& rc) {
     static pna::JsonValue none;
     for (auto& r : sub(v, "receivers").arr)
@@ -53,6 +64,8 @@ int main() {
     CHECK(has(row(v, "rsp2"), "available") && !bl(row(v, "rsp2"), "available"));
     CHECK(contains(str(row(v, "rsp2"), "why"), "link-socket"));
     CHECK(!bl(row(v, "ft897"), "available") && contains(str(row(v, "ft897"), "why"), "controller-socket"));
+    CHECK(sub(v, "radios").is_array() && sub(v, "radios").arr.empty());
+    CHECK(contains(str(v, "radios_why"), "controller-socket") && is_null(v, "status_age_s") && !bl(v, "status_ok"));
 
     // The scanner: scanning, then held. Its status holds dials; none comes out.
     std::string scan_status =
@@ -82,6 +95,51 @@ int main() {
     CHECK(bl(b, "available") && str(b, "radio") == "ft897d" && str(b, "state") == "net");
     CHECK(str(b, "label") == "NETB" && str(b, "service") == "mars" && str(b, "since") == "2099-12-31T01:00:00Z");
     CHECK(!str(b, "why").empty());
+
+    // One row per radio-table row, in the controller's order. This status
+    // carries no radioMode: mode is null and says why.
+    CHECK(sub(v, "radios").arr.size() == 2 && bl(v, "status_ok") && nm(v, "status_age_s") >= 0 && nm(v, "status_at") > 0);
+    CHECK(str(sub(v, "radios").arr[0], "radio") == "ft897d" && str(sub(v, "radios").arr[1], "radio") == "rsp2");
+    {
+        const pna::JsonValue& t = radio(v, "ft897d");
+        CHECK(str(t, "role") == "transmit" && bl(t, "transmit") && is_null(t, "driver"));
+        CHECK(str(t, "channel") == "NETB" && str(t, "service") == "mars" && str(t, "state") == "net");
+        CHECK(str(t, "since") == "2099-12-31T01:00:00Z" && is_null(t, "claim") && !bl(t, "keyed"));
+        CHECK(is_null(t, "mode") && str(t, "mode_why") == "the station controller's status does not report a mode");
+        CHECK(nm(t, "age_s") >= 0);
+        const pna::JsonValue& q = radio(v, "rsp2");
+        CHECK(str(q, "role") == "receive" && str(q, "driver") == "ale-scan" && is_null(q, "channel"));
+        CHECK(is_null(q, "service") && is_null(q, "state") && is_null(q, "mode") && str(q, "why") == "driven by ale-scan");
+    }
+
+    // Two radios, both with a mode read back and one under a claim; a third
+    // radio row with no mode. Each row stands alone.
+    ctl->status =
+        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"P2","service":"amateur","since":"2099-12-31T03:00:00Z","source":"claim","radioMode":"DIG","radioKeyed":true,"claim":{"claim":"C-1a2b","owner":"core","service":"amateur","kind":"operator","priority":60,"since":"2099-12-31T03:00:00Z","keyed":true}},{"radio":"draws","transmit":true,"radioChannel":"NETB","service":"mars","since":"2099-12-31T02:30:00Z","source":"schedule","radioMode":"DIG","radioKeyed":false,"claim":null,"driver":"draws","why":""},{"radio":"rsp2","transmit":false,"radioChannel":null,"service":null,"radioKeyed":false,"claim":null,"driver":"ale-scan","why":"driven by ale-scan"}]})";
+    gk->refresh_radio();
+    r = api(*core, R"({"cmd":"receivers_status"})");
+    v = parsed(r);
+    CHECK(no_dial(r) && sub(v, "radios").arr.size() == 3);
+    {
+        const pna::JsonValue& t = radio(v, "ft897d");
+        CHECK(str(t, "mode") == "DIG" && !has(t, "mode_why") && str(t, "state") == "claimed" && bl(t, "keyed"));
+        const pna::JsonValue& c = sub(t, "claim");
+        CHECK(str(c, "claim") == "C-1a2b" && str(c, "owner") == "core" && str(c, "service") == "amateur");
+        CHECK(str(c, "kind") == "operator" && nm(c, "priority") == 60 && bl(c, "keyed"));
+        const pna::JsonValue& d = radio(v, "draws");
+        CHECK(str(d, "mode") == "DIG" && str(d, "role") == "transmit" && str(d, "channel") == "NETB");
+        CHECK(str(d, "service") == "mars" && str(d, "state") == "net" && is_null(d, "claim"));
+        CHECK(is_null(radio(v, "rsp2"), "mode") && has(radio(v, "rsp2"), "mode_why"));
+    }
+    // The older form still has its two rows for the kiosk.
+    CHECK(str(row(v, "ft897"), "label") == "P2" && str(row(v, "ft897"), "state") == "claimed");
+    CHECK(bl(row(v, "rsp2"), "available"));
+    // A mode or label that names a dial is never passed on.
+    ctl->status =
+        R"({"ok":true,"radios":[{"radio":"ft897d","transmit":true,"radioChannel":"7102 kHz","radioMode":"14109000","source":"park"}]})";
+    gk->refresh_radio();
+    r = api(*core, R"({"cmd":"receivers_status"})");
+    CHECK(no_dial(r) && str(radio(parsed(r), "ft897d"), "state") == "parked");
 
     // Held on a window, and the controller parked.
     scan_status = R"({"ok":true,"state":"held","plan":"day","window":3,"hold":{"window":3,"left_s":42.4,"record_khz":14109.0}})";
@@ -114,6 +172,8 @@ int main() {
     v = parsed(api(*core, R"({"cmd":"receivers_status"})"));
     CHECK(has(row(v, "ft897"), "available") && !bl(row(v, "ft897"), "available"));
     CHECK(contains(str(row(v, "ft897"), "why"), "hasn't reported"));
+    // The rows stay the last answered status's, and say so.
+    CHECK(sub(v, "radios").arr.size() == 1 && !bl(v, "status_ok") && contains(str(v, "radios_why"), "gave nothing"));
     for (auto& l : ctl->got) CHECK(l == R"({"cmd":"status"})");  // status only: nothing asked of the radio
 
     {

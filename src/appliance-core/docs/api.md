@@ -1467,32 +1467,57 @@ with that ref: `{ok:false, error:"ref: no burst with that ref in the log"}`.
 
 ### receivers_status
 
-`{"cmd":"receivers_status"}` returns `{ok:true, receivers:[{receiver, radio?,
-available, state?, label?, service?, why, since?}], store?}`: where each
-receiver is, by label, never by frequency. `receiver` is the head the receive
-event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md), so a row and
-its RX LOG lines match. The core decides nothing here: each row is what the
-layer that drives that radio reports, read from the report the core already
-polls.
+`{"cmd":"receivers_status"}` returns `{ok:true, radios:[...], status_at,
+status_age_s, status_ok, radios_why?, receivers:[...], store?}`. Network
+management: where each radio is, by label, never by frequency. The core
+decides nothing here: each row is what the station controller reports in its
+`status` (greybeard-ale `docs/station-controller.md`), read from the report the
+core already polls on `controller-socket`. No field, row or screen assumes one
+radio: a radio is a row in the controller's radio table.
+
+`radios`: one row per row of the controller's `status.radios`, in its order:
+
+- `radio`: the controller's name for it in its radio table.
+- `role`: `transmit` when the row's `transmit` is true, else `receive`;
+  `transmit` as the controller gives it.
+- `driver`: the program that drives it, when the controller names one (a
+  radio the controller drives by CAT has none); null otherwise.
+- `channel`: the channel label it reports (`radioChannel`), null for none; a
+  label that names a frequency is never passed on.
+- `service`: that channel's service, null for none.
+- `state`: from the controller's `source`: `net` (`schedule`), `parked`
+  (`park`), `claimed` (`claim`), any other word as it is; null when it gives
+  none. `since`: when it went there (the controller's UTC text), null for none.
+- `mode`: the mode the controller read back by CAT (`radioMode`, for example
+  `DIG`), when its row carries it. Otherwise `mode` is null and `mode_why` says
+  "the station controller's status does not report a mode".
+- `claim`: the claim that holds it, `{claim, owner, service, kind, priority,
+  since, keyed}` as the controller gives it, or null; `keyed`: the row's
+  `radioKeyed`.
+- `why`: the controller's own words for the row, when it gives them ("" none).
+- `age_s`: seconds since the controller's status this row came from was read
+  (the same for every row: `status_age_s`).
+
+`status_at` is when that status was read (unix seconds), `status_age_s` its age,
+null both before the first answer. `status_ok` is false when the last read did
+not answer: the rows are then the last answered status's, as `age_s` shows.
+With no `controller-socket`, or no answer yet: `radios` is empty and
+`radios_why` says why.
+
+`receivers` is the older form, kept for one release while the kiosk's RADIO
+screen moves to `radios`: `[{receiver, radio?, available, state?, label?,
+service?, why, since?}]`, its two rows as before. `receiver` is the head the
+receive event log gives its streams (`rsp2`, `ft897`; docs/rx-events.md).
 
 - `rsp2`: the scanner, the RSP2's driver, from its status on `link-socket`
   (as `scanner_status`). `state`: `scanning`, `held`, `recording`, `wwv`,
   `starting` or `stopping`, the scanner's state in those words; `label`: its
   plan and window, `PLAN:WINDOW`; `why` in words. With no `link-socket`, or the
   scanner not answering: `available: false` with `why`.
-- `ft897`: the station controller (gale-rx), which drives the FT-897D, from
-  its `status` on `controller-socket` (the report the core already polls for
-  the radio's channel: its radio with `transmit` true).
-  `radio` is the controller's name for it in its radio table; `label` the
-  channel label it reports; `service` that channel's service; `since` when it
-  went there (the controller's UTC text); `state` from the controller's
-  `source`: `net` (`schedule`), `parked` (`park`), `claimed` (`claim`), any
-  other word as it is. With no `controller-socket`, or the controller not
-  answering yet: `available: false` with `why`.
-
-Where it goes later (greybeard-ale #18, stage 2): the station controller
-gives the RSP2 its work, and then both rows come from the controller's
-status alone, one per radio in its table.
+- `ft897`: the station controller's row with `transmit` true. `radio`,
+  `label` (its `channel`), `service`, `since` and `state` as in `radios`. With
+  no `controller-socket`, or the controller not answering yet: `available:
+  false` with `why`.
 
 ## Keys, cards and signatures
 

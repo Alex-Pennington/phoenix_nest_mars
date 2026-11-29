@@ -1756,6 +1756,19 @@ std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
 // ft897 the station controller's (controller-socket); both are polled already.
 // The receiver words are the receive event log's stream heads (rx-events.md).
 
+// The controller's source in the station's words: net, parked, claimed, else as it is.
+std::string radio_state(const std::string& source) {
+    static const std::map<std::string, std::string> kStates = {
+        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
+    auto st = kStates.find(source);
+    return st != kStates.end() ? st->second : printable(source);
+}
+
+void text_or_null(JsonWriter& w, const char* k, const std::string& v) {
+    if (v.empty()) w.field_null(k);
+    else w.field(k, printable(v));
+}
+
 void write_rsp2(JsonWriter& w, Core& core) {
     w.begin_object().field("receiver", "rsp2");
     LinkMonitor* lm = core.link_monitor();
@@ -1815,10 +1828,7 @@ void write_ft897(JsonWriter& w, Core& core) {
         w.field("available", false).field("why", why).end_object();
         return;
     }
-    static const std::map<std::string, std::string> kStates = {
-        {"schedule", "net"}, {"park", "parked"}, {"claim", "claimed"}};
-    auto st = kStates.find(r.source);
-    std::string state = st != kStates.end() ? st->second : printable(r.source);
+    std::string state = radio_state(r.source);
     std::string label = printable(r.label);
     w.field("available", true);
     if (!r.radio.empty()) w.field("radio", printable(r.radio));
@@ -1835,10 +1845,66 @@ void write_ft897(JsonWriter& w, Core& core) {
     w.end_object();
 }
 
+// One row per row of the controller's status.radios (Network management):
+// what it reports, nothing decided here. No row assumes a single radio.
+void write_radios(JsonWriter& w, Core& core) {
+    GaleKey* gk = core.gale_key();
+    ControllerStatus cs;
+    if (gk) cs = gk->controller_status();
+    w.begin_array("radios");
+    for (auto& r : cs.radios) {
+        w.begin_object().field("radio", printable(r.radio)).field("role", r.transmit ? "transmit" : "receive");
+        w.field("transmit", r.transmit);
+        text_or_null(w, "driver", r.driver);
+        text_or_null(w, "channel", r.channel);
+        text_or_null(w, "service", r.service);
+        text_or_null(w, "state", r.source.empty() ? "" : radio_state(r.source));
+        text_or_null(w, "since", r.since);
+        if (r.has_mode) {
+            w.field("mode", printable(r.mode));
+        } else {
+            w.field_null("mode").field("mode_why", "the station controller's status does not report a mode");
+        }
+        if (r.has_claim) {
+            w.begin_object("claim");
+            text_or_null(w, "claim", r.claim);
+            text_or_null(w, "owner", r.claim_owner);
+            text_or_null(w, "service", r.claim_service);
+            text_or_null(w, "kind", r.claim_kind);
+            if (r.has_claim_priority) w.field("priority", rounded(r.claim_priority));
+            else w.field_null("priority");
+            text_or_null(w, "since", r.claim_since);
+            w.field("keyed", r.claim_keyed).end_object();
+        } else {
+            w.field_null("claim");
+        }
+        w.field("keyed", r.keyed).field("why", printable(r.why)).field("age_s", rounded(cs.age_s));
+        w.end_object();
+    }
+    w.end_array();
+    if (cs.answered) {
+        w.field("status_at", rounded(cs.at_unix)).field("status_age_s", rounded(cs.age_s));
+    } else {
+        w.field_null("status_at").field_null("status_age_s");
+    }
+    w.field("status_ok", cs.last_ok);
+    if (!gk) {
+        w.field("radios_why", "no station controller is set up for this station (controller-socket)");
+    } else if (!cs.answered) {
+        w.field("radios_why", cs.why.empty() ? std::string("the station controller hasn't answered yet")
+                                             : "the station controller hasn't reported its radios: " +
+                                                   no_frequency(printable(cs.why)));
+    } else if (!cs.last_ok && !cs.why.empty()) {
+        w.field("radios_why", "the last status read gave nothing: " + no_frequency(printable(cs.why)));
+    }
+}
+
 std::string receivers_status(Core& core) {
     Paths p = paths();
     JsonWriter w;
-    w.begin_object().field("ok", true).begin_array("receivers");
+    w.begin_object().field("ok", true);
+    write_radios(w, core);
+    w.begin_array("receivers");
     write_rsp2(w, core);
     write_ft897(w, core);
     w.end_array();
