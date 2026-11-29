@@ -238,6 +238,8 @@ class Alsa:
                 getattr(lib, f).argtypes = [ctypes.c_void_p, ctypes.c_void_p]
             lib.snd_pcm_sw_params_set_tstamp_mode.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
                                                               ctypes.c_int]
+            lib.snd_pcm_sw_params_set_start_threshold.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                                  ctypes.c_ulong]
             cls.lib = lib
         return cls.lib
 
@@ -252,6 +254,10 @@ class Alsa:
         sw = ctypes.create_string_buffer(lib.snd_pcm_sw_params_sizeof())
         self.err("sw params", lib.snd_pcm_sw_params_current(self.h, sw))
         self.err("tstamp", lib.snd_pcm_sw_params_set_tstamp_mode(self.h, sw, 1))  # ENABLE
+        if not capture:
+            # snd_pcm_set_params starts playback only on a full buffer; the receiver keeps
+            # far less than a buffer queued, so playback starts on the first packet.
+            self.err("start threshold", lib.snd_pcm_sw_params_set_start_threshold(self.h, sw, FRAMES))
         self.err("sw params", lib.snd_pcm_sw_params(self.h, sw))
 
     def err(self, what, rc):
@@ -551,6 +557,7 @@ class Loopback:
             self.pcms.append(Alsa(f"hw:CARD={card},DEV={dev},SUBDEV={sub}", False, 1, latency_us))
         self.underruns = 0
         self.ppm = None
+        self.shift_failed = False
 
     def avail(self):
         return self.pcms[0].avail()
@@ -570,15 +577,24 @@ class Loopback:
         return rc0, xrun0
 
     def set_shift(self, ppm):
-        """The loopback's clock as 100000 * (1 + ppm / 1e6): its rate, not its samples."""
-        val = int(round(100000 * (1 + ppm / 1e6)))
+        """Run the loopback's clock ppm faster (its rate, never its samples).
+
+        snd-aloop reads a playback substream's shift from the control of the other device of
+        the pair (sound/drivers/aloop.c, get_rate_shift: device ^= 1 for playback), and the
+        value acts inversely: measured on Har, 101000 consumed 47526.7 frames/s and 99000
+        48483.1 against 48001.2 at 100000. The capture side reads the same control, so both
+        ends of the cable move together."""
+        val = int(round(100000 / (1 + ppm / 1e6)))
         if val == self.ppm:
             return
         self.ppm = val
         for sub in range(len(self.pcms)):
-            subprocess.run(["amixer", "-q", "-c", self.card, "cset",
-                            f"iface=PCM,name=PCM Rate Shift 100000,device={self.dev},subdevice={sub}",
-                            str(val)], capture_output=True, timeout=5)
+            p = subprocess.run(["amixer", "-q", "-c", self.card, "cset",
+                                f"iface=PCM,name=PCM Rate Shift 100000,device={self.dev ^ 1},subdevice={sub}",
+                                str(val)], capture_output=True, text=True, timeout=5)
+            if p.returncode != 0 and not self.shift_failed:
+                self.shift_failed = True
+                log({"event": "rtp-recv-rate-shift-failed", "why": p.stderr.strip()[:200]})
 
     def close(self):
         for p in self.pcms:
@@ -716,8 +732,9 @@ class Receiver:
             if delay >= self.target or self.sink.avail() < FRAMES:
                 return
             if not self.playing:
-                # Start only with the target's worth of audio in hand, so jitter has room.
-                if self.queued_frames() < self.target:
+                # Start once what is in the sink and in hand makes the target, so jitter has
+                # room and the fill starts where the clock steering holds it.
+                if delay + self.queued_frames() < self.target:
                     if delay < self.low:
                         self._write(b"\0" * (2 * FRAMES), silent=True)
                         continue
