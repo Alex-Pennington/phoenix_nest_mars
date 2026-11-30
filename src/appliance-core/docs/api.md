@@ -568,7 +568,11 @@ greybeard-ale's `tools/services.py` refuses it.
   lock, its table's `messages.encryption`, on every send path, as it is queued. Traffic whose service has no table waits queued, with the
   reason, and goes once the table is there; it is never failed for it.
 - **A plain format.** The `PLAIN` procedure is the operator's text alone: no ACP 127 envelope, no
-  MSC digest, no signature and no cipher. It is sent with link format `plain`. `compose_templates`
+  MSC digest, no signature and no cipher. It is sent with link format `plain`. An ACP 201 chat line
+  sent as plain text (a QSL receipt among them) ends with CR LF, as an orderwire does. A
+  receiver cuts these lines only at a line end, or after a quiet spell, so two sent back to
+  back without one would read as a single line. ACP 127 text ends at NNNN and CP's chat form
+  at its `K DD-HHMMZ`, and both go as they are. `compose_templates`
   lists each procedure and template with the `services` it may go in, by Format eligibility,
   below.
 - **Format eligibility comes from each format, not from the table.** A service locks mode and
@@ -921,7 +925,10 @@ message went to.
   so it holds across a restart. The same receipt heard again matches
   nothing new. A second receipt for a message already receipted changes
   nothing and is logged. A receipt that matches no message of ours is
-  logged as "a receipt for no message of ours" and changes nothing.
+  logged as "a receipt for no message of ours" and changes nothing. The line
+  then names, for each message of ours to that station, the condition it
+  failed, for example `STA-A-7: serial 0011, not 9999`, or `no message of
+  ours went to <station>`.
 - **Resends stop.** A receipted message has been delivered end to end, so
   the core sends it no more by itself. Its log says "receipted by `<by>` at
   `<time>`: resends stopped". The ack timer passes it by (no "no ack ...,

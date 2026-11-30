@@ -905,7 +905,17 @@ void Core::tick() {
     f.prec = next->prec;
     f.body = next->body;
     const bool plain = next->link == "plain" || (!is_broadcast(f.dst) && store_.link_format(f.dst) == "plain");
-    const std::string bytes = plain ? f.body : encode(f);
+    // An ACP 201 chat line sent plain ends its line, as an orderwire or CP
+    // answer does: a receiver cuts these lines (a QSL receipt among them) only
+    // at a line end or after a quiet spell, so two with none run into one.
+    // ACP 127 ends at NNNN and CP's chat form at its "K DD-HHMMZ": both go as
+    // they are.
+    bool line = false;
+    if (plain && !f.body.empty() && f.body.back() != '\n' && f.body.compare(0, 5, "chat|") != 0) {
+        acp201::Chat lc;
+        line = acp201::parse(f.body, lc, nullptr);
+    }
+    const std::string bytes = plain ? (line ? f.body + "\r\n" : f.body) : encode(f);
     if (sis_link()) {
         const uint16_t mtu = gk_->sis()->bound_mtu(next->world, false);
         if (mtu > 0 && bytes.size() > mtu) {
@@ -2123,15 +2133,41 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
                              c.receipt_time + " from " + from;
     // The station it went to sent it, and names itself as a receiving station.
     std::optional<Message> hit, taken;
-    for (const Message& m : store_.out_for(from)) {
+    // Each candidate that didn't match, with the condition it failed: said in
+    // the log when nothing matches, so a miss names its cause.
+    std::vector<std::string> misses;
+    auto miss = [&](const Message& m, const std::string& why) { misses.push_back(m.id + ": " + why); };
+    const auto candidates = store_.out_for(from);
+    for (const Message& m : candidates) {
         const std::string to = up_call(first_word(m.dst));
-        if (from != to || !by.count(to)) continue;
+        if (from != to) {
+            miss(m, "sent to " + to + ", not to " + from);
+            continue;
+        }
+        if (!by.count(to)) {
+            miss(m, "the receipt's receiving stations don't name " + to);
+            continue;
+        }
         received::Message rm;
-        if (!received::parse(m.body, rm, nullptr)) continue;
-        if (rm.time_filed != c.receipt_time || serial < 0 || serial_number(rm.serial) != serial) continue;
+        if (!received::parse(m.body, rm, nullptr)) {
+            miss(m, "its body is not ACP 127");
+            continue;
+        }
+        if (rm.time_filed != c.receipt_time) {
+            miss(m, "time filed " + (rm.time_filed.empty() ? std::string("(none)") : rm.time_filed) + ", not " +
+                        c.receipt_time);
+            continue;
+        }
+        if (serial < 0 || serial_number(rm.serial) != serial) {
+            miss(m, "serial " + (rm.serial.empty() ? std::string("(none)") : rm.serial) + ", not " + c.receipt_serial);
+            continue;
+        }
         // Its originator is the address the message went out under.
         const std::string de = up_call(first_word(rm.originator));
-        if (of != de && of != up_call(m.src) && of != up_call(cfg_.station)) continue;
+        if (of != de && of != up_call(m.src) && of != up_call(cfg_.station)) {
+            miss(m, "went out under " + de + " (from " + m.src + "), not " + of);
+            continue;
+        }
         // Newest first (list's order): the newest not yet receipted takes it.
         if (store_.out_receipt(m.id)) {
             if (!taken) taken = m;
@@ -2147,7 +2183,11 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
                          utc_text(r->at) + " (" + r->receipt_id + "); nothing changes");
             log(taken->id, "another receipt from " + from + " (" + rid + "): receipted already, nothing changes");
         } else {
-            log(rid, "a receipt for no message of ours (" + what + "): nothing changes");
+            std::string why;
+            if (candidates.empty()) why = "; no message of ours went to " + from;
+            for (size_t i = 0; i < misses.size() && i < 8; ++i) why += (i ? "; " : "; not ") + misses[i];
+            if (misses.size() > 8) why += "; and " + std::to_string(misses.size() - 8) + " more";
+            log(rid, "a receipt for no message of ours (" + what + "): nothing changes" + why);
         }
         return;
     }
