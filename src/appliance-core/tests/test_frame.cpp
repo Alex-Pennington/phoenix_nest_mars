@@ -90,6 +90,28 @@ int main() {
     CHECK(!valid_station(""));
     CHECK(!valid_station("A B"));
 
+    // cut_short: a frame still waiting (its body, or its header, not all in) is dropped and
+    // counted; what comes next parses on its own. Nothing waiting cuts nothing.
+    {
+        FrameParser p;
+        const std::string whole = encode(msg("CUT1", std::string(40, 'X')));
+        const std::string next = encode(msg("NEXT1", "AFTER THE CUT"));
+        CHECK(p.feed(whole.substr(0, whole.size() - 10)).empty());
+        CHECK(p.cut_short() == whole.size() - 10);
+        CHECK(p.dropped() == 1 && p.cut_short() == 0 && p.dropped() == 1);
+        auto out = p.feed(next);
+        CHECK(out.size() == 1 && out[0].id == "NEXT1" && out[0].body == "AFTER THE CUT");
+        CHECK(p.take_garbled().empty() && p.take_loose().empty());
+        // A header with no line end yet waits too, and is cut the same way.
+        CHECK(p.feed(whole.substr(0, 8)).empty());
+        CHECK(p.cut_short() == 8 && p.dropped() == 2);
+        CHECK(p.feed(next).size() == 1);
+        // Pieces not cut still join: carry-over is the parser's, cut_short the caller's choice.
+        FrameParser q;
+        CHECK(q.feed(whole.substr(0, 20)).empty() && q.feed(whole.substr(20)).size() == 1);
+        CHECK(q.cut_short() == 0 && q.dropped() == 0);
+    }
+
     // JSON request parsing.
     {
         std::map<std::string, std::string> r;

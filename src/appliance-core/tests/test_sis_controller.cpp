@@ -1517,6 +1517,93 @@ int main() {
         f.stop();
     }
 
+    // ---- each decode is a whole burst: a frame cut short at its end (the scanner caught only part
+    //      of it) is dropped there, and never swallows the next decode's bytes. A complete receipt
+    //      over SIS after it, or a complete frame in the next capture, is still read.
+    {
+        FakeController f;
+        f.dir = base;
+        f.start({"mars", "amateur"});
+        Station s(base / "CUT", base);
+        CHECK(wait_for([&] { return s.link->bound("mars", false); }, 5000));
+        auto ind = [](const std::string& data) {
+            return s5066::unidata_indication(0, 13, s5066::kBroadcastAddress, s5066::kNonArqBroadcast, 0, 0, data);
+        };
+        auto dec_id = [](const std::string& data) { return "DEC-" + sha256_hex(data).substr(0, 12); };
+        auto listing = [&](const std::string& base_name, const std::string& data) {
+            const fs::path cap(s.gc.captures_dir);
+            fs::create_directories(cap);
+            {
+                std::ofstream o(cap / (base_name + ".m110a.0.bin"), std::ios::binary);
+                o << data;
+            }
+            std::ofstream o(cap / (base_name + ".modems.json"), std::ios::binary);
+            o << "{\"service\":\"mars\",\"files\":[{\"file\":\"" << base_name << ".m110a.0.bin\",\"bytes\":"
+              << data.size() << ",\"sha256\":\"" << sha256_hex(data) << "\"}]}";
+        };
+        // Read and handed to the core: the modem marks a listing seen after its callbacks return.
+        auto read_listing = [&](const std::string& base_name) {
+            std::ifstream in(s.gc.state_file);
+            std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return has(all, base_name + ".modems.json");
+        };
+        auto frame = [](const std::string& id, const std::string& src, const std::string& dst, const std::string& body) {
+            Frame x;
+            x.type = FrameType::Msg;
+            x.id = id;
+            x.src = src;
+            x.dst = dst;
+            x.prec = 'R';
+            x.body = body;
+            return encode(x);
+        };
+        // A frame whose header checks, with only part of its body: the header declares 382 bytes,
+        // 290 arrive.
+        auto truncated = [&](const std::string& id) {
+            const std::string whole = frame(id, "AAA", "FARSTN", std::string(382, 'X'));
+            return whole.substr(0, whole.find('\n') + 1 + 290);
+        };
+        const std::string cut_note = "the burst ended inside a PNA1 frame";
+
+        // A truncated capture decode, then the far station's receipt in a complete frame over SIS.
+        const std::string out = s.written(
+            "FARSTN", "VZCZC\r\nRR FARSTN DE AAA #0041 3331200\r\nR 291200Z NOV 2099\r\nFM AAA\r\nTO FARSTN\r\nBT\r\n"
+                      "UNCLAS\r\nWANTS A RECEIPT\r\nBT\r\nNNNN\r\n");
+        CHECK(!s.core->out_receipt(out));
+        const std::string t1 = truncated("AAA-CUT-ONE");
+        listing("20991231T004000Z_net-1", t1);
+        CHECK(wait_for([&] { return read_listing("20991231T004000Z_net-1"); }, 5000));
+        const std::string rcpt =
+            frame("FARSTN-QSL-0041", "FARSTN", "AAA", "AAA-CM DE FARSTN-CM//QSL _R_AAA #0041 3331200/FARSTN  //1200K");
+        CHECK(f.indicate("mars", 13, ind(rcpt)));
+        const bool receipted = wait_for([&] { return s.core->out_receipt(out).has_value(); }, 5000);
+        CHECK(receipted);
+        if (!receipted)
+            for (auto& ev : s.core->events(0, 5000)) std::cerr << "  " << ev.msg_id << ": " << ev.text << "\n";
+        if (auto r = s.core->out_receipt(out)) CHECK(r->by == "FARSTN" && r->receipt_id == "FARSTN-QSL-0041");
+        CHECK(s.core->get("FARSTN-QSL-0041").has_value());
+        // The cut is said once, on the truncated burst's own row, and counted.
+        bool said = false;
+        for (auto& ev : s.core->events(0, 5000))
+            if (ev.msg_id == dec_id(t1) && has(ev.text, cut_note) && has(ev.text, "not carried into the next decode"))
+                said = true;
+        CHECK(said);
+        CHECK(num(parsed(call(*s.core, {{"cmd", "status"}})), "frames_dropped") >= 1);
+
+        // A truncated capture decode, then a complete frame in the next capture.
+        const std::string t2 = truncated("AAA-CUT-TWO");
+        listing("20991231T004100Z_net-1", t2);
+        CHECK(wait_for([&] { return read_listing("20991231T004100Z_net-1"); }, 5000));
+        const std::string whole = frame("FARSTN-0042", "FARSTN", "AAA", "THE NEXT CAPTURE IS WHOLE");
+        listing("20991231T004200Z_net-1", whole);
+        CHECK(wait_for([&] { return read_listing("20991231T004200Z_net-1"); }, 5000));
+        CHECK(wait_for([&] { return s.state("FARSTN-0042") == "received"; }, 5000));
+        if (auto m = s.core->get("FARSTN-0042")) CHECK(m->body == "THE NEXT CAPTURE IS WHOLE" && m->world == "mars");
+        // A whole frame is never cut.
+        for (auto& ev : s.core->events(0, 5000)) CHECK(!(ev.msg_id == dec_id(whole) && has(ev.text, cut_note)));
+        f.stop();
+    }
+
     // ---- no controller: nothing is handed down, the message stays written
     {
         const fs::path empty = base / "none";

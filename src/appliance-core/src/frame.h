@@ -66,6 +66,11 @@ public:
     size_t dropped() const { return dropped_; }
     std::vector<Frame> take_garbled();
     std::string take_loose();
+    // Drops the frame feed() is waiting on (its header, or its body, not all
+    // in yet), counted in dropped(); returns how many bytes it held, 0 for
+    // none. For bytes that are one whole burst: whatever is short of a frame
+    // at its end never comes, and must not swallow the next burst's bytes.
+    size_t cut_short();
 
 private:
     std::string buf_;
