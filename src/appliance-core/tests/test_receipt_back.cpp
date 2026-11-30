@@ -195,6 +195,20 @@ int main() {
     CHECK(wait_for([&] { auto m = a->get(ping); return m && m->state == "received"; }));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(a->get(f1) && a->get(f1)->state == "unacked");
+    // Status: unacked stays the link count; the receipt is counted apart.
+    {
+        JsonValue st = call(*a, {{"cmd", "status"}});
+        auto n = [&](const char* k) { const JsonValue* x = st.get(k); return x ? static_cast<int>(x->n) : -1; };
+        CHECK(n("unacked") == 1 && n("receipted") == 1 && n("unacked_not_receipted") == 0);
+    }
+    // requeue (R) is refused, and nothing changes.
+    {
+        const int before = sends_of(f1);
+        JsonValue rq = call(*a, {{"cmd", "requeue"}, {"id", f1}});
+        CHECK(!flag(rq, "ok") && str(rq, "error").rfind("receipted by TEST-RXB at ", 0) == 0 &&
+              has(str(rq, "error"), ": it was delivered"));
+        CHECK(a->get(f1) && a->get(f1)->state == "unacked" && sends_of(f1) == before);
+    }
     sql(adb, "UPDATE messages SET state = 'sent' WHERE id = '" + f1 + "'");
 
     // ---- a second, different receipt from B for it: logged, nothing changes ----
@@ -277,6 +291,9 @@ int main() {
 
 
     // ---- a restart: the match is read from the store ----
+    // B and C stop first: their modems hold A's old one as a peer.
+    b.stop();
+    c.stop();
     a->stop();
     a.reset();
     a = std::make_unique<Core>(ca, std::make_unique<LoopbackModem>(0));  // on no channel: nothing goes out
@@ -285,14 +302,19 @@ int main() {
     CHECK(flag(msg(*a, f1), "receipted") && receipt_id_of(msg(*a, f1)) == rf1);
     CHECK(flag(msg(*a, p1), "receipted") && str(msg(*a, rf1), "receipt_for") == f1);
     CHECK(!flag(msg(*a, f3), "receipted"));
+    // An unacked message with no receipt is the operator's count.
+    sql(adb, "UPDATE messages SET state = 'unacked', next_try_at = 0 WHERE id = '" + f3 + "'");
+    {
+        JsonValue st = call(*a, {{"cmd", "status"}});
+        auto n = [&](const char* k) { const JsonValue* x = st.get(k); return x ? static_cast<int>(x->n) : -1; };
+        CHECK(n("unacked") == 1 && n("unacked_not_receipted") == 1 && n("receipted") >= 3);
+    }
     // Its ack timer due again: passed by, since it is receipted; the other one goes again.
     sql(adb, "UPDATE messages SET state = 'sent', next_try_at = 1 WHERE id IN ('" + f1 + "', '" + f3 + "')");
     CHECK(wait_for([&] { auto m = a->get(f3); return m && m->state != "sent"; }));
     CHECK(a->get(f1) && a->get(f1)->state == "sent");
 
     a->stop();
-    b.stop();
-    c.stop();
     fs::remove_all(dir);
     return check::report("test_receipt_back");
 }
