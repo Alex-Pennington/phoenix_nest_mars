@@ -814,6 +814,9 @@ int main() {
     }, 15000));
     set_world(dir / "a.db", ham_id, "amateur");
     {
+        // Held under EMCON, then cancelled, so the receipt never goes on the air
+        // and the cancel cannot race the send.
+        CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "Y"}})));
         JsonValue q = call(a, {{"cmd", "qsl"}, {"id", ham_id}, {"send", "Y"}});
         if (!ok(q)) std::cerr << "qsl amateur: " << str(q, "error") << "\n";
         CHECK(ok(q) && q.get("sent") && q.get("sent")->b && !str(q, "out_id").empty());
@@ -825,6 +828,7 @@ int main() {
         CHECK(ok(rd) && str(rd, "service") == "amateur" && str(rd, "template") == "GENADMIN" &&
               str(rd, "procedure") != "PLAIN");
         if (rc) CHECK(ok(call(a, {{"cmd", "cancel"}, {"id", rc->id}})));
+        CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "N"}})));
     }
     CHECK(h.set_link_format("STA-A", "pna1", &e));
 
