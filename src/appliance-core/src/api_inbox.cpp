@@ -194,6 +194,14 @@ struct BbsView {
     std::map<std::string, std::pair<std::string, bool>> routed;  // state, processed
     std::map<std::string, std::pair<std::string, std::string>> frame_acks;  // state, reason
     std::map<std::string, std::string> receipts;                            // msg_id -> live receipt id
+    // Receipts back (Transport): out id -> {by, at, received receipt id}, and
+    // received receipt id -> the out id it answers.
+    struct Back {
+        std::string by, receipt_id;
+        int64_t at = 0;
+    };
+    std::map<std::string, Back> back;
+    std::map<std::string, std::string> receipt_for;
 };
 
 BbsView bbs_view(Db& db) {
@@ -213,6 +221,13 @@ BbsView bbs_view(Db& db) {
     {
         Stmt s(db.get(), (std::string(kLiveReceipt) + " ORDER BY r.at, r.rowid").c_str());
         while (s.step()) v.receipts[s.text(0)] = s.text(1);
+    }
+    if (db.has("out_receipts")) {
+        Stmt s(db.get(), "SELECT out_id, receipt_msg_id, by, at FROM out_receipts");
+        while (s.step()) {
+            v.back[s.text(0)] = {s.text(2), s.text(1), s.i64(3)};
+            v.receipt_for[s.text(1)] = s.text(0);
+        }
     }
     return v;
 }
@@ -326,8 +341,9 @@ struct Item {
     bool mine = false, read = false, processed = false, discarded = false, delivered = false, format_error = false,
          enciphered = false;
     Flags f;
-    std::string frame_ack, frame_ack_reason, receipt_id;
+    std::string frame_ack, frame_ack_reason, receipt_id, receipt_for;
     bool takes_receipt = false;
+    std::optional<BbsView::Back> back;  // a message of ours: its receipt back
 };
 
 std::string usmtf_type(const std::vector<std::string>& text) {
@@ -394,6 +410,11 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
         if (rc != bv.receipts.end()) it.receipt_id = rc->second;
         // As qsl send=Y gates it: received for us (mine), ACP 127 form, no live receipt.
         it.takes_receipt = it.mine && it.parsed && it.receipt_id.empty();
+        auto rf = bv.receipt_for.find(r.m.id);
+        if (rf != bv.receipt_for.end()) it.receipt_for = rf->second;
+    } else {
+        auto b = bv.back.find(r.m.id);
+        if (b != bv.back.end()) it.back = b->second;
     }
     return it;
 }
@@ -432,7 +453,17 @@ void write_item(JsonWriter& w, const Item& it, bool with_body = false) {
     w.field("frame_ack", it.frame_ack)
         .field("frame_ack_reason", it.frame_ack_reason)
         .field("receipt_id", it.receipt_id)
-        .field("takes_receipt", it.takes_receipt);
+        .field("takes_receipt", it.takes_receipt)
+        .field("receipt_for", it.receipt_for)
+        .field("receipted", it.back.has_value());
+    if (it.back)
+        w.begin_object("receipt")
+            .field("by", it.back->by)
+            .field("at", static_cast<long long>(it.back->at))
+            .field("receipt_id", it.back->receipt_id)
+            .end_object();
+    else
+        w.field_null("receipt");
     if (with_body) w.field("body", it.row.m.body);
     w.end_object();
 }

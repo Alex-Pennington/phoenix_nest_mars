@@ -93,7 +93,7 @@ void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
     w.end_array().end_object();
 }
 
-void write_message(JsonWriter& w, const Message& m, bool waiting_for_link = false) {
+void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for_link = false) {
     w.begin_object()
         .field("id", m.id)
         .field("direction", m.direction)
@@ -113,6 +113,23 @@ void write_message(JsonWriter& w, const Message& m, bool waiting_for_link = fals
         .field("body", m.body);
     if (!m.last_error.empty()) w.field("last_error", m.last_error);
     if (waiting_for_link) w.field("waiting_for_link", true);
+    // The QSL receipt back (Transport, docs/api.md "A receipt back"): apart
+    // from `state`, whose `acked` stays the frame ACK.
+    if (m.direction == "out") {
+        auto r = core.out_receipt(m.id);
+        w.field("receipted", r.has_value());
+        if (r)
+            w.begin_object("receipt")
+                .field("by", r->by)
+                .field("at", static_cast<long long>(r->at))
+                .field("receipt_id", r->receipt_id)
+                .end_object();
+        else
+            w.field_null("receipt");
+    } else {
+        auto r = core.receipt_for(m.id);
+        w.field("receipt_for", r ? r->out_id : std::string());
+    }
     w.end_object();
 }
 
@@ -3187,7 +3204,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (limit < 1 || limit > 1000) limit = 50;
         JsonWriter w;
         w.begin_object().field("ok", true).begin_array("messages");
-        for (const Message& m : core.list(limit)) write_message(w, m);
+        for (const Message& m : core.list(limit)) write_message(w, core, m);
         w.end_array().end_object();
         return w.str();
     }
@@ -3198,7 +3215,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         JsonWriter w;
         w.begin_object().field("ok", true);
         w.begin_array("messages");
-        write_message(w, *m);
+        write_message(w, core, *m);
         w.end_array();
         // MSG-VIEW: in-box state, events, props, decoded text (api_inbox.h).
         const std::string rd = req["read"];
@@ -3397,10 +3414,10 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         JsonWriter w;
         w.begin_object().field("ok", true).begin_array("messages");
         auto q = core.queue(limit);
-        for (const Message& m : q) write_message(w, m, m.state == "queued" && core.waits_for_link(m.dst));
+        for (const Message& m : q) write_message(w, core, m, m.state == "queued" && core.waits_for_link(m.dst));
         // Then the bursts written to the outbox, waiting for their key.
         if (static_cast<int>(q.size()) < limit)
-            for (const Message& m : core.written_out(limit - static_cast<int>(q.size()))) write_message(w, m);
+            for (const Message& m : core.written_out(limit - static_cast<int>(q.size()))) write_message(w, core, m);
         w.end_array().end_object();
         return w.str();
     }
