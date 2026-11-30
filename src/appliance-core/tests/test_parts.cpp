@@ -147,6 +147,20 @@ static std::vector<std::string> choice_values(const JsonValue& form, const std::
     return out;
 }
 
+// The first entry, or an empty one: a step that failed leaves the list empty,
+// and the checks after it then fail instead of reading past the end
+// (phoenix_nest_mars#9: test_parts crashed this way when a card_send failed).
+static const JsonValue& first(const std::vector<JsonValue>& v) {
+    static const JsonValue none;
+    return v.empty() ? none : v[0];
+}
+static std::string first(const std::vector<std::string>& v) { return v.empty() ? std::string() : v[0]; }
+// Part n (from 1) of a send's ids, or "" when the send made fewer.
+static std::string part_id(const std::vector<std::string>& ids, int n) {
+    CHECK(n >= 1 && static_cast<size_t>(n) <= ids.size());
+    return n >= 1 && static_cast<size_t>(n) <= ids.size() ? ids[static_cast<size_t>(n - 1)] : std::string();
+}
+
 // The member's form calls, as gale-term sends them.
 static JsonValue form(Core& c, const std::string& id, std::vector<std::pair<std::string, std::string>> values) {
     std::string line = "{\"cmd\":\"form_submit\",\"service\":\"mars\",\"form\":\"" + id + "\"";
@@ -176,14 +190,14 @@ static Box out_of_can(const fs::path& dir, const std::string& typed, std::unique
     Box b;
     std::string got;
     JsonValue r = parsed(first_start::handle(dir.string(), g_now, R"({"cmd":"form_list"})", &got));
-    CHECK(ok(r) && arr(r, "forms").size() == 1 && str(arr(r, "forms")[0], "id") == "SETUP");
+    CHECK(ok(r) && arr(r, "forms").size() == 1 && str(first(arr(r, "forms")), "id") == "SETUP");
     r = parsed(first_start::handle(dir.string(), g_now, R"({"cmd":"form_get","form":"BOOK"})", &got));
     CHECK(!ok(r) && str(r, "error").find("SETUP") != std::string::npos);
     r = parsed(first_start::handle(dir.string(), g_now, R"({"cmd":"form_get","form":"SETUP"})", &got));
     CHECK(ok(r) && field_of(r, "call") && yes(*field_of(r, "call"), "required") && !str(*field_of(r, "call"), "help").empty());
     // A slip first: the form says what's wrong and changes nothing.
     r = parsed(first_start::handle(dir.string(), g_now, R"({"cmd":"form_submit","form":"SETUP","call":"ALL"})", &got));
-    CHECK(!ok(r) && str(arr(r, "problems")[0], "field") == "call" && got.empty());
+    CHECK(!ok(r) && str(first(arr(r, "problems")), "field") == "call" && got.empty());
     r = parsed(first_start::handle(dir.string(), g_now,
                                    "{\"cmd\":\"form_submit\",\"form\":\"SETUP\",\"call\":\"" + typed + "\"}", &got));
     CHECK(ok(r) && str(r, "action") == "setup_station" && !got.empty());
@@ -297,7 +311,8 @@ static void format() {
 
 // Two boxes that know each other: cards both ways, checked by voice, and the
 // receiver takes the sender as its keymaster.
-static void pair_up(Box& A, Box& B) {
+static bool pair_up(Box& A, Box& B) {
+    const int before = check::failures();
     CHECK(ok(form(*B.core, "CARD_SEND", {{"to", A.call}})));
     std::string cid = pick(*A.core, "CARD_LOAD", "id");
     CHECK(ok(form(*A.core, "CARD_LOAD", {{"id", cid}})));
@@ -308,12 +323,13 @@ static void pair_up(Box& A, Box& B) {
     CHECK(ok(form(*B.core, "CARD_CHECK", {{"station", A.call}, {"fingerprint", A.fp}})));
     CHECK(ok(form(*B.core, "KEYMASTER", {{"station", A.call}, {"answer", "ACCEPT"}, {"fingerprint", A.fp}})));
     CHECK(A.core->card_verified(B.call) && B.core->card_keymaster(A.call));
+    return check::failures() == before;
 }
 
 // The set waiting at a box, as parts_list shows it.
 static JsonValue waiting(Core& c, const std::string& all = "") {
     JsonValue r = all.empty() ? call(c, {{"cmd", "parts_list"}}) : call(c, {{"cmd", "parts_list"}, {"all", all}});
-    return arr(r, "sets").empty() ? JsonValue() : arr(r, "sets")[0];
+    return arr(r, "sets").empty() ? JsonValue() : first(arr(r, "sets"));
 }
 
 // Sends with the sender's radio held, so its parts queue; the ones in lose
@@ -321,7 +337,7 @@ static JsonValue waiting(Core& c, const std::string& all = "") {
 static void lose(Box& A, LoopbackModem& radio, const std::vector<std::string>& ids, const std::vector<int>& lost) {
     for (int n : lost) {
         std::string e;
-        CHECK(A.core->cancel(ids[n - 1], &e));
+        CHECK(A.core->cancel(part_id(ids, n), &e));
     }
     radio.hold(false);
 }
@@ -334,14 +350,14 @@ static void drill(const fs::path& dir) {
     LoopbackModem* radio_a = ma.get();
     Box A = out_of_can(dir / "a", "NCS-A", std::move(ma));
     Box B = out_of_can(dir / "b", "STA-B", std::move(mb));
-    pair_up(A, B);
+    if (!pair_up(A, B)) return;  // nothing after it can run unpaired
     JsonValue r;
 
     // A 62-day tape, sealed to B, is too long for one message.
     radio_a->hold(true);
     r = form(*A.core, "NET_TAPE", {{"net", "practice net"}, {"members", "STA-B"}, {"days", "62"}});
     CHECK(ok(r));
-    const JsonValue& sent = arr(sub(r, "result"), "sealed")[0];
+    const JsonValue& sent = first(arr(sub(r, "result"), "sealed"));
     int of = static_cast<int>(num(sent, "parts"));
     std::vector<std::string> ids;
     for (auto& x : arr(sent, "ids")) ids.push_back(x.s);
@@ -371,16 +387,16 @@ static void drill(const fs::path& dir) {
     // B asks for parts 2 and 4, through the form.
     r = show(*B.core, "PARTS_ASK");
     CHECK(choice_values(r, "id").size() == 1);
-    r = form(*B.core, "PARTS_ASK", {{"id", choice_values(r, "id")[0]}});
+    r = form(*B.core, "PARTS_ASK", {{"id", first(choice_values(r, "id"))}});
     CHECK(ok(r) && str(r, "action") == "parts_request");
     CHECK(ints(sub(r, "result"), "asked") == (std::vector<int>{2, 4}) && str(sub(r, "result"), "to") == "NCS-A");
     // Net control sees the request and sends the two again, through the form.
     CHECK(wait_for([&] { return !arr(call(*A.core, {{"cmd", "parts_list"}}), "requests").empty(); }));
     r = call(*A.core, {{"cmd", "parts_list"}});
-    CHECK(str(arr(r, "requests")[0], "from") == "STA-B" && ints(arr(r, "requests")[0], "missing") == (std::vector<int>{2, 4}));
+    CHECK(str(first(arr(r, "requests")), "from") == "STA-B" && ints(first(arr(r, "requests")), "missing") == (std::vector<int>{2, 4}));
     r = show(*A.core, "PARTS_REPEAT");
     CHECK(choice_values(r, "id").size() == 1);
-    r = form(*A.core, "PARTS_REPEAT", {{"id", choice_values(r, "id")[0]}});
+    r = form(*A.core, "PARTS_REPEAT", {{"id", first(choice_values(r, "id"))}});
     CHECK(ok(r) && arr(sub(r, "result"), "resent").size() == 2 && str(sub(r, "result"), "to") == "STA-B");
 
     // All here: the tape opens, every day of it.
@@ -395,8 +411,8 @@ static void drill(const fs::path& dir) {
     CHECK(!ok(r));
     // And a short tape still goes whole, as one message, for older boxes.
     r = form(*A.core, "NET_TAPE", {{"net", "short net"}, {"members", "STA-B"}, {"days", "3"}});
-    CHECK(ok(r) && num(arr(sub(r, "result"), "sealed")[0], "parts") == 1);
-    std::string sid = str(arr(sub(r, "result"), "sealed")[0], "id");
+    CHECK(ok(r) && num(first(arr(sub(r, "result"), "sealed")), "parts") == 1);
+    std::string sid = str(first(arr(sub(r, "result"), "sealed")), "id");
     CHECK(wait_for([&] { return B.core->get(sid).has_value(); }));
     parts::Head h;
     CHECK(!parts::head(B.core->get(sid)->body, h));
@@ -416,7 +432,7 @@ static void drill(const fs::path& dir) {
     radio_a->hold(true);
     r = form(*A.core, "BUNDLE_SEND", {{"to", "STA-B"}, {"label", "grown region"}});
     CHECK(ok(r));
-    const JsonValue& bs = arr(sub(r, "result"), "sent")[0];
+    const JsonValue& bs = first(arr(sub(r, "result"), "sent"));
     int bof = static_cast<int>(num(bs, "parts"));
     std::vector<std::string> bids;
     for (auto& x : arr(bs, "ids")) bids.push_back(x.s);
@@ -454,11 +470,11 @@ static void drill(const fs::path& dir) {
     LoopbackModem* radio_c = mc.get();
     Box C = out_of_can(dir / "c", "NCS-C", std::move(mc));
     Box D = out_of_can(dir / "d", "STA-D", std::move(md), 3);  // holds parts 3 s
-    pair_up(C, D);
+    if (!pair_up(C, D)) return;
     radio_c->hold(true);
     r = form(*C.core, "NET_TAPE", {{"net", "drill net"}, {"members", "STA-D"}, {"days", "40"}});
     CHECK(ok(r));
-    const JsonValue& cs = arr(sub(r, "result"), "sealed")[0];
+    const JsonValue& cs = first(arr(sub(r, "result"), "sealed"));
     std::vector<std::string> cids;
     for (auto& x : arr(cs, "ids")) cids.push_back(x.s);
     int cof = static_cast<int>(cids.size());
@@ -682,7 +698,7 @@ static void rally(const fs::path& dir) {
     radio_a->hold(true);
     r = form(*A.core, "NET_TAPE", {{"net", "flag net"}, {"members", "STA-21"}, {"days", "31"}});
     std::vector<std::string> xids;
-    ids_of(arr(sub(r, "result"), "sealed")[0], "ids", xids);
+    ids_of(first(arr(sub(r, "result"), "sealed")), "ids", xids);
     std::string err;
     CHECK(xids.size() >= 2 && A.core->cancel(xids.back(), &err));
     radio_a->hold(false);
@@ -692,16 +708,16 @@ static void rally(const fs::path& dir) {
         radio_a->hold(true);
         r = call(*A.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}});
         CHECK(ok(r) && num(r, "sends") == 1);
-        CHECK(A.core->cancel(str(arr(r, "sent")[0], "id"), &err));  // lost on the air again
+        CHECK(A.core->cancel(str(first(arr(r, "sent")), "id"), &err));  // lost on the air again
         radio_a->hold(false);
     }
     ask(X, A, "tape");
     r = call(*A.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 0 && arr(r, "flagged").size() == 1 && str(arr(r, "flagged")[0], "station") == "STA-21");
+    CHECK(num(r, "sends") == 0 && arr(r, "flagged").size() == 1 && str(first(arr(r, "flagged")), "station") == "STA-21");
     CHECK(!ok(call(*A.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}})));  // nothing to send
     // RESENDS: the flagged ask is a row of its own. A fourth ask is dropped.
     {
-        std::string flagged_rq = str(arr(r, "flagged")[0], "request");
+        std::string flagged_rq = str(first(arr(r, "flagged")), "request");
         bool row = false;
         for (auto& x : arr(r, "rows"))
             if (str(x, "request") == flagged_rq) row = str(x, "state") == "FLAGGED" && str(x, "station") == "STA-21";
@@ -782,16 +798,16 @@ static void pacing(const fs::path& dir) {
     LoopbackModem* radio_c = mc.get();
     Box C = out_of_can(dir / "pc", "NCS-C", std::move(mc), 72 * 3600, 2);
     Box D = out_of_can(dir / "pd", "STA-D", std::move(md));
-    pair_up(C, D);
+    if (!pair_up(C, D)) return;
     groups_not_frequencies(*C.core);
     radio_c->hold(true);
     JsonValue r = form(*C.core, "NET_TAPE", {{"net", "slow net"}, {"members", "STA-D"}, {"days", "62"}});
     std::vector<std::string> ids;
-    ids_of(arr(sub(r, "result"), "sealed")[0], "ids", ids);
+    ids_of(first(arr(sub(r, "result"), "sealed")), "ids", ids);
     const double of = static_cast<double>(ids.size());
     CHECK(ids.size() >= 4);
     std::string err;
-    for (int n : {2, 3, 4}) CHECK(C.core->cancel(ids[n - 1], &err));
+    for (int n : {2, 3, 4}) CHECK(C.core->cancel(part_id(ids, n), &err));
     radio_c->hold(false);
     CHECK(wait_for([&] { return num(waiting(*D.core), "have") == of - 3; }));
     ask(D, C, "tape");
@@ -799,9 +815,9 @@ static void pacing(const fs::path& dir) {
     CHECK(num(r, "sends") == 3 && num(r, "room") == 2 && num(r, "per_hour") == 2);
     // RESENDS: one row for D's ask, the three parts, ready to go.
     CHECK(arr(r, "rows").size() == 1);
-    const std::string rq = str(arr(r, "rows")[0], "request");
+    const std::string rq = str(first(arr(r, "rows")), "request");
     {
-        const JsonValue& row = arr(r, "rows")[0];
+        const JsonValue& row = first(arr(r, "rows"));
         CHECK(str(row, "station") == "STA-D" && str(row, "parts") == "2 3 4" && str(row, "state") == "WAIT");
         CHECK(str(row, "kind") == "tape" && !str(row, "message").empty() && num(row, "age_s") >= 0);
         CHECK(C.core->get(str(row, "message")) && C.core->get(str(row, "message"))->dst == "STA-D");
@@ -813,7 +829,7 @@ static void pacing(const fs::path& dir) {
           num(sub(r, "cap"), "room") == 2 && num(sub(r, "cap"), "resets_at") == 0);
     // Both sources are named; machine mode is off, so its cap isn't in the total.
     CHECK(arr(sub(r, "cap"), "covers").size() == 2 && arr(sub(r, "cap"), "sources").size() == 2);
-    CHECK(str(arr(sub(r, "cap"), "sources")[0], "source") == "parts_resend" &&
+    CHECK(str(first(arr(sub(r, "cap"), "sources")), "source") == "parts_resend" &&
           str(arr(sub(r, "cap"), "sources")[1], "source") == "bbs_auto" &&
           !yes(arr(sub(r, "cap"), "sources")[1], "active"));
     // Now: two go, the third waits for the cap.
@@ -823,12 +839,12 @@ static void pacing(const fs::path& dir) {
     CHECK(wait_for([&] { return num(waiting(*D.core), "have") == of - 1; }));
     r = call(*C.core, {{"cmd", "parts_queue"}});
     CHECK(num(r, "sends") == 1 && num(r, "room") == 0);
-    CHECK(str(arr(r, "rows")[0], "state") == "HELD-CAP");
+    CHECK(str(first(arr(r, "rows")), "state") == "HELD-CAP");
     // Sending the row now obeys the cap: nothing goes.
     r = call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}});
     CHECK(ok(r) && num(r, "sends") == 0 && num(r, "left_for_cap") == 1 && str(r, "request") == rq);
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "Y"}})));
-    CHECK(str(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")[0], "state") == "HELD-EMCON");
+    CHECK(str(first(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")), "state") == "HELD-EMCON");
     CHECK(!ok(call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}})));
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "N"}})));
     // Status shows the cap spent, and when the rolling hour opens room again.
@@ -858,8 +874,8 @@ static void pacing(const fs::path& dir) {
     // The row, sent for the net slot (RESENDS s, then N).
     r = call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}, {"when", "NET"}, {"net", "EVENING NET"}});
     CHECK(ok(r) && yes(r, "held") && num(r, "sends") == 1);
-    std::string held_id = str(arr(r, "sent")[0], "id");
-    CHECK(str(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")[0], "state") == "HELD-NET");
+    std::string held_id = str(first(arr(r, "sent")), "id");
+    CHECK(str(first(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")), "state") == "HELD-NET");
     CHECK(C.core->get(held_id) && C.core->get(held_id)->state == "held");
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     CHECK(num(waiting(*D.core), "have") == of - 1);  // not on the air yet
