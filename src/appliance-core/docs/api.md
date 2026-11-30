@@ -3377,9 +3377,9 @@ a send waits or was refused, from the controller's `status`. `station` is
 there only when the controller answered.
 
 
-## Steps: the bench, dummy-load, PTT and first on-air steps (Network management)
+## Steps: the dummy-load, bench, PTT and first on-air steps, and the dummy-load clear (Network management)
 
-The station's four steps are on the kiosk's step screen (greybeard-ale `docs/gale-tx.md`, "The
+The station's four steps, and the clear of the dummy-load confirmation, are on the kiosk's step screen (greybeard-ale `docs/gale-tx.md`, "The
 steps on the screen"; `docs/station-controller.md`, "Local requests: the steps"). The chain is
 kiosk, core, station controller, gale-key, root approver, and each takes a step only from the one
 before. The core passes each step on and holds only its prepare's token. It never takes a step by
@@ -3404,14 +3404,22 @@ Every step call answers the controller in one shape, as channels_reload does:
 | step | keys | `service` | typed answer |
 |---|---|---|---|
 | `dummy_load` | nothing | not sent | `DUMMY LOAD` |
+| `dummy_load_clear` | nothing | not sent | `CLEAR` |
 | `bench` | the dummy load | required | `y` |
 | `ptt_line` | nothing | not sent | `IT KEYED` |
 | `first_on_air` | on air | required | `ON AIR` |
 
+The dummy-load confirmation holds until the operator clears it or the antenna setup changes; it does
+not expire by time (greybeard-ale `ROADMAP.md` section 4.1 rule 8). `dummy_load_clear` is the
+operator's clear of it. It is a step of its own: it keys nothing, has no service, and has its own
+question, typed answer and token, all from the controller, as `dummy_load`'s are. The core passes it
+on as it passes `dummy_load`, and never clears the confirmation by itself.
+
 ### steps
 
 `{"cmd":"steps"}` (read only) → `{"ok":true,"steps":{...}}`, the controller's `steps` reply as it
-gives it, less any call or frequency:
+gives it, less any call or frequency, with every member the controller reports (a `dummy_load_clear`
+member too, when it reports one):
 
     "steps":{"ok":true,"ptt":"rts",
       "dummy_load":{"ok":true,"why":"","written":"...Z","age_s":600,"left_s":3000,"attested":"agent"},
@@ -3448,8 +3456,11 @@ The token is held as a y dialog's is (key_prepare, above): it belongs to the con
 prepared it, is confirmed only there and is dropped when that connection closes. Its life is the
 controller's `expires_s`, at most gale-key's 120 s, counted from when the core sent the prepare, so
 it never outlives gale-key's token. A new prepare of the same step drops the token held before it.
+`dummy_load` and `dummy_load_clear` are two steps: each prepare holds its own token, neither drops
+the other's, and neither's typed answer confirms the other.
 
-Refused, with nothing sent: a step not one of the four; `bench` or `first_on_air` with no
+Refused, with nothing sent: a step not one of the five (`dummy_load`, `dummy_load_clear`, `bench`,
+`ptt_line`, `first_on_air`); `bench` or `first_on_air` with no
 `service`; a step that keys under EMCON; no controller socket set. Refused by the controller, as
 "the station controller: <reason>": "a step is under way", "the radio is not free (...)", a table's refusal, and every
 gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
@@ -3463,9 +3474,10 @@ send, through the gate key_confirm uses. The core sends
 `{"cmd":"step","step":STEP,"token":"...","phrase":ANSWER}` →
 
     dummy_load, ptt_line: {"ok":true,"step":"dummy_load","marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"...Z"}}
+    dummy_load_clear:     {"ok":true,"step":"dummy_load_clear"}
     bench, first_on_air:  {"ok":true,"step":"bench","exit":0,"reason":"","keyed":true,"keyed_s":5.4,"unkey":"sent"}
 
-A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
+A step that keys nothing carries `marker` only when the controller gives one. A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
 `marker_why`. A step that keys is answered when its key ends: the core waits up to 160 s for it
 (the controller's own wait on gale-key is 150 s, gale-key's 120 s key cap and 30 s), and up to
 45 s for a step that keys nothing. A key that ended badly is the controller's refusal, `"error":"the
