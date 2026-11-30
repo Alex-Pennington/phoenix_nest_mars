@@ -3389,7 +3389,9 @@ in `automatic_modes`. The core never keys `ale` itself: the station controller m
 answer, and gale-key keys it under the grant. The core prepares, holds, reports and revokes
 the grant exactly as for the other modes (EMCON, the table, the service on), and every
 per-key gate (auto segments, EMCON, the caps, the radio read-back) stays gale-key's and the
-controller's. No burst the core writes is marked `ale`, and `ale` alone opens no SAP 14
+controller's. The grant answers only an individual call to the station's own self-address,
+never a group call or AllCall; the controller and gale-key enforce that, not the core.
+No burst the core writes is marked `ale`, and `ale` alone opens no SAP 14
 connection (Lean SIS link, "Two SAPs").
 
 `{"cmd":"standing_off","mode":"routing"}` (`mode` is `machine`, `routing`, `auto_qsl`,
