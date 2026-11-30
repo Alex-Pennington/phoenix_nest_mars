@@ -703,6 +703,49 @@ int main() {
         CHECK(!ok(call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "amateur_auto"}})));
         rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "amateur"}});
         CHECK(!ok(rep) && has(str(parsed(rep), "error"), "its table allows no automatic mode"));
+
+        // ale, the ALE answer: granted on the y for a service whose table lists
+        // it (amateur), refused for one whose table does not (mars), reported
+        // while on, and revoked by standing_off. The core never keys it.
+        {
+            rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "ale"}, {"service", "mars"}});
+            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "its table allows no automatic mode ale"));
+            const int pa = f.count("prepare");
+            rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "ale"}, {"service", "amateur"}});
+            v = parsed(rep);
+            CHECK(flag(v, "ok") && str(sub(v, "confirm"), "mode") == "ale" &&
+                  str(sub(v, "confirm"), "service") == "amateur" && no_secret(rep, f));
+            auto ap = f.last("prepare");
+            CHECK(f.count("prepare") == pa + 1 && ap && str(*ap, "kind") == "standing:ale" &&
+                  str(*ap, "service") == "amateur");
+            s.now = s.now + 2;
+            rep = call(*s.core, {{"cmd", "key_confirm"}, {"prepare_id", str(v, "prepare_id")}, {"confirm", "Y"}});
+            v = parsed(rep);
+            CHECK(flag(v, "ok") && flag(v, "on") && str(v, "mode") == "ale" && str(v, "service") == "amateur");
+            auto ag = f.last("grant");
+            CHECK(ag && str(*ag, "mode") == "ale" && str(*ag, "service") == "amateur");
+            CHECK(s.gk->standing_on("ale"));
+            const auto on = s.gk->standing();
+            CHECK(std::find(on.begin(), on.end(), "ale") != on.end());
+            // No burst the core writes is marked ale: the core never keys it.
+            const int ak = f.count("key");
+            const std::string a1 = s.written("FARSTN", "NOT AN ALE ANSWER");
+            s.core->set_key_mode(a1, "ale");
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            CHECK(f.count("key") == ak && s.state(a1) == "written");
+            rep = call(*s.core, {{"cmd", "standing_off"}, {"mode", "ale"}});
+            CHECK(ok(rep) && str(parsed(rep), "mode") == "ale" && !flag(parsed(rep), "on"));
+            auto ar = f.last("revoke");
+            CHECK(ar && str(*ar, "mode") == "ale");
+            CHECK(!s.gk->standing_on("ale"));
+            // An unknown mode is still refused, on and off.
+            rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "ale_answer"}, {"service", "amateur"}});
+            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl or ale"));
+            const int revokes0 = f.count("revoke");
+            rep = call(*s.core, {{"cmd", "standing_off"}, {"mode", "ale_answer"}});
+            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl, ale or all"));
+            CHECK(f.count("revoke") == revokes0);
+        }
         const int prepares2 = f.count("prepare");
 
         rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "routing"}, {"service", "mars"}});

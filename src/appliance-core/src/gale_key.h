@@ -134,7 +134,9 @@ private:
     int timeout_ms_;
 };
 
-// The standing modes the core asks for: machine, routing, auto_qsl. Never
+// The standing modes the core asks for: machine, routing, auto_qsl, ale. The
+// core never keys ale itself: the station controller makes the ALE answer and
+// gale-key keys it under the grant; the core prepares, reports and revokes it.
 // The core asks only for the modes a service's table allows (automatic_modes).
 bool core_standing_mode(const std::string& mode);
 const std::vector<std::string>& core_standing_modes();
