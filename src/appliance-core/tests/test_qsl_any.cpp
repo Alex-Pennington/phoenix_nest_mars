@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -86,13 +87,19 @@ int main() {
     auto my = std::make_unique<LoopbackModem>(0);
     LoopbackModem::connect(*mx, *my);
     LoopbackModem* yraw = my.get();
+    // Each core's amateur address, from its own identity file (docs/api.md,
+    // Services, "Each service's address on a send"). The COMSPOT below names
+    // these calls on its DE and FM lines, so each file holds the core's call.
+    for (const char* call : {"TEST-AMX", "TEST-AMY"}) std::ofstream(dir / (std::string(call) + "-own.txt")) << call << "\n";
     CoreConfig cx{"TEST-AMX", xdb, 3, 1, true};
     cx.rx_service = "amateur";
+    cx.own_address_files["amateur"] = (dir / "TEST-AMX-own.txt").string();
     auto x = std::make_unique<Core>(cx, std::move(mx));
     x->set_services(test_services());
     CoreConfig cy{"TEST-AMY", (dir / "y.db").string(), 3, 1, true};
     cy.rx_service = "amateur";
     cy.ack_timeout_s = 600;
+    cy.own_address_files["amateur"] = (dir / "TEST-AMY-own.txt").string();
     Core y(cy, std::move(my));
     y.set_services(test_services());
     x->start();

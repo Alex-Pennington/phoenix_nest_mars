@@ -308,6 +308,9 @@ struct Station {
         for (auto* p : {&gc.captures_dir, &gc.work_dir, &gc.outbox_dir}) fs::create_directories(*p);
         CoreConfig cc{name, (dir / (name + ".db")).string(), 3, 1, true};
         cc.ack_timeout_s = 600;
+        // This station's amateur address, from its own identity file (made up).
+        std::ofstream(dir / "amateur-own.txt") << "QQ0QQ\n";
+        cc.own_address_files["amateur"] = (dir / "amateur-own.txt").string();
         // A plan written before labels: P1's old frequency column stays, read only
         // for the tuner (the departure in docs/api.md). Made-up dial.
         {
@@ -664,7 +667,7 @@ int main() {
         {
             const std::string ham = s.written("TEST-HAM2", "PLAIN TEXT FOR THE HAM", "", "AMX");
             auto m = s.core->get(ham);
-            CHECK(m && m->world == "amateur" && m->channel == "AMX");
+            CHECK(m && m->world == "amateur" && m->channel == "AMX" && m->src == "QQ0QQ");
             v = parsed(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", ham}}));
             CHECK(flag(v, "ok") && str(sub(v, "confirm"), "service") == "amateur" &&
                   str(sub(v, "confirm"), "channel") == "AMX");

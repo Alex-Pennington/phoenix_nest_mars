@@ -491,6 +491,9 @@ struct Station {
         gc.poll_ms = 50;
         CoreConfig cc{"AAA", (dir / "AAA.db").string(), 3, 1, true};
         cc.ack_timeout_s = ack_timeout_s;
+        // This station's amateur address, from its own identity file (made up).
+        std::ofstream(dir / "amateur-own.txt") << "QQ0QQ\n";
+        cc.own_address_files["amateur"] = (dir / "amateur-own.txt").string();
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
         core->set_services(test_services());
         core->set_ops(std::make_shared<Ops>("AAA", cc.db_path));
@@ -636,6 +639,7 @@ int main() {
 
         // ---- an amateur message: its own socket, and the y says the ID goes out
         const std::string am = s.written("FARAM", "AMATEUR ON SIS", "amateur");
+        CHECK(s.core->get(am) && s.core->get(am)->src == "QQ0QQ");
         v = s.y(am, &prep);
         cf = sub(parsed(prep), "confirm");
         CHECK(str(cf, "service") == "amateur" && str(cf, "channel") == "AMX" && flag(cf, "id"));
