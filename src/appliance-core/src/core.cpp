@@ -739,6 +739,7 @@ void Core::tick() {
         if (!why.empty()) {
             acks_.pop_front();
             log(a.orderwire ? "" : a.f.id, "not sent to " + a.f.dst + ": " + why);
+            if (!a.orderwire) store_.frame_ack(a.f.id, "refused", why);
             return;
         }
         if (modem_->send(a.raw.empty() ? encode(a.f) : a.raw + "\r\n")) {
@@ -854,6 +855,11 @@ void Core::handle_tx_done(bool ok, const std::string& err) {
     if (f.type == FrameType::Ack) {
         const bool ow = f.id.compare(0, 3, "OW-") == 0;
         if (!ok) log(ow ? "" : f.id, (ow ? "orderwire to " : "ack to ") + f.dst + " failed: " + err);
+        if (!ow) {
+            if (!ok) store_.frame_ack(f.id, "failed", err.empty() ? "the modem gave no reason" : err);
+            else if (burst.empty()) store_.frame_ack(f.id, "sent", "");
+            else store_.frame_ack(f.id, "pending", "written to the outbox as " + burst + "; not keyed yet");
+        }
         if (ok && !burst.empty()) {
             // Written to the outbox, not on the air: the controller keys it under
             // standing machine (key_answers), on the channel the radio is on.
@@ -1110,6 +1116,7 @@ void Core::key_answers(bool machine_on) {
         if (!why.empty()) {
             // Never to be keyed: said once, and not held any longer.
             log(a.about, a.what + " (" + burst + ") not handed to the controller: " + why);
+            store_.frame_ack(a.about, "refused", why);
             key_told_.erase(burst);
             it = answer_bursts_.erase(it);
             continue;
@@ -1140,6 +1147,8 @@ void Core::key_answers(bool machine_on) {
                     // Refused at the controller: no result file comes. Logged once, not tried again.
                     log(x->second.about, x->second.what + " (" + it.burst + ") not accepted by the controller: " +
                                              no_frequency(rep.reason));
+                    store_.frame_ack(x->second.about, "refused",
+                                     "not accepted by the controller: " + no_frequency(rep.reason));
                     answer_bursts_.erase(x);
                     modem_->drop_burst(it.burst);  // final: its file is done with
                     return;
@@ -1240,6 +1249,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     if (auto a = answer_bursts_.find(burst); a != answer_bursts_.end() && !m) {
         // An ACK or orderwire: its result is logged only.
         log(a->second.about, a->second.what + " (" + burst + ") " + said);
+        store_.frame_ack(a->second.about, keyed ? "sent" : "refused", keyed ? std::string() : said);
         if (!keyed) no_grant_for(a->second.world, why);
         key_told_.erase(burst);
         answer_bursts_.erase(a);
@@ -1291,6 +1301,7 @@ void Core::handle_key_unknown(const std::string& burst, const std::string& why) 
     if (auto a = answer_bursts_.find(burst); a != answer_bursts_.end() && !m) {
         // An ACK or orderwire: logged only, as its result would be.
         log(a->second.about, a->second.what + " (" + burst + "): " + said);
+        store_.frame_ack(a->second.about, "failed", said);
         key_told_.erase(burst);
         answer_bursts_.erase(a);
         return;
@@ -1396,8 +1407,10 @@ void Core::handle_rx(const std::string& bytes) {
         if (f.dst != cfg_.station && !is_broadcast(f.dst)) continue;
         heard(f.src);
         if (store_.exists(f.id)) continue;
-        store_in(f.id + "-G" + std::to_string(now_utc()), f.src, f.dst, f.prec, f.body, "garbled",
+        const std::string gid = f.id + "-G" + std::to_string(now_utc());
+        store_in(gid, f.src, f.dst, f.prec, f.body, "garbled",
                  "garbled copy of " + f.id + " from " + f.src + ": not acked, so it should come again; or ask for a repeat");
+        store_.frame_ack(gid, "none", "heard garbled: not acked, so it should come again", true);
     }
     loose_in(parser_.take_loose());
     for (const Frame& f : frames) {
@@ -1406,10 +1419,11 @@ void Core::handle_rx(const std::string& bytes) {
         heard(f.src);
         const bool to_all = is_broadcast(f.dst);
         if (f.dst != cfg_.station && !to_all) {
-            if (f.type == FrameType::Msg && !store_.exists(f.id))
+            if (f.type == FrameType::Msg && !store_.exists(f.id)) {
                 store_in(f.id, f.src, f.dst, f.prec, f.body, "overheard",
                          std::string("overheard ") + prec_name(f.prec) + " from " + f.src + " for " + f.dst);
-            else
+                store_.frame_ack(f.id, "none", "overheard: traffic for " + f.dst + " is acked by " + f.dst, true);
+            } else
                 log(f.id, "heard traffic for " + f.dst + ", not for us");
             continue;
         }
@@ -1475,6 +1489,11 @@ void Core::handle_rx(const std::string& bytes) {
             a.f.dst = f.src;
             a.f.prec = f.prec;
             acks_.push_back(a);
+            // Its fate is kept beside the log (docs/api.md, qsl `frame_ack`).
+            store_.frame_ack(f.id, "pending", "", true);
+        } else {
+            store_.frame_ack(f.id, "none", to_all ? "a broadcast: no station acks it" : "this station sends no ACKs",
+                             true);
         }
     }
 }

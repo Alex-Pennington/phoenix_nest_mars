@@ -5,6 +5,7 @@
 #include <sqlite3.h>
 
 #include <chrono>
+#include <ctime>
 #include <stdexcept>
 
 namespace pna {
@@ -142,6 +143,10 @@ Store::Store(const std::string& path, bool durable) {
          " PRIMARY KEY(request_id, part))");
     exec("CREATE TABLE IF NOT EXISTS keyed (burst TEXT PRIMARY KEY, msg_id TEXT NOT NULL, service TEXT NOT NULL,"
          " at INTEGER NOT NULL)");
+    // What became of each received frame's automatic ACK (Data link): one row
+    // per frame, the latest ACK's fate. The in box reports it (docs/api.md, qsl).
+    exec("CREATE TABLE IF NOT EXISTS frame_acks (msg_id TEXT PRIMARY KEY, state TEXT NOT NULL,"
+         " reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS messages_queue ON messages(direction, state, prec, created_at)");
 }
 
@@ -417,6 +422,33 @@ bool Store::clear_qsl(const std::string& msg_id, int64_t at) {
     s.bind(1, msg_id).bind(2, at);
     s.step();
     return sqlite3_changes(db_) == 1;
+}
+
+void Store::frame_ack(const std::string& msg_id, const std::string& state, const std::string& reason, bool create) {
+    if (msg_id.empty()) return;
+    const int64_t at = static_cast<int64_t>(std::time(nullptr));
+    if (create) {
+        Stmt(db_, "INSERT OR REPLACE INTO frame_acks (msg_id, state, reason, at) VALUES (?, ?, ?, ?)")
+            .bind(1, msg_id)
+            .bind(2, state)
+            .bind(3, reason)
+            .bind(4, at)
+            .step();
+        return;
+    }
+    Stmt(db_, "UPDATE frame_acks SET state = ?, reason = ?, at = ? WHERE msg_id = ?")
+        .bind(1, state)
+        .bind(2, reason)
+        .bind(3, at)
+        .bind(4, msg_id)
+        .step();
+}
+
+std::optional<std::pair<std::string, std::string>> Store::frame_ack_of(const std::string& msg_id) {
+    Stmt s(db_, "SELECT state, reason FROM frame_acks WHERE msg_id = ?");
+    s.bind(1, msg_id);
+    if (!s.step()) return std::nullopt;
+    return std::make_pair(s.text(0), s.text(1));
 }
 
 std::optional<std::string> Store::id_by_burst(const std::string& burst) {
