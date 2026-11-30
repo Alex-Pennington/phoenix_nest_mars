@@ -46,11 +46,22 @@ private:
     void run();
     void deliver(const std::string& bytes);
 
+    // A modem's receiving end, held by its peers rather than the modem: a
+    // delivery runs under its lock, and stop() closes it under the same lock.
+    // So stop() waits for a delivery under way, and nothing reaches a station
+    // once it has stopped, nor after its modem is gone (phoenix_nest_mars#9:
+    // a core torn down while its peer still sent took a receive into a closed
+    // store, and the heap broke).
+    struct Port {
+        std::recursive_mutex mu;
+        Callbacks cb;
+        bool open = false;
+    };
+
     int bps_;
-    std::vector<LoopbackModem*> peers_;
+    std::shared_ptr<Port> port_ = std::make_shared<Port>();
+    std::vector<std::shared_ptr<Port>> peers_;
     std::shared_ptr<std::mutex> channel_;  // shared: one burst on the channel at a time
-    Callbacks cb_;
-    std::mutex cb_mu_;
     std::mutex mu_;
     std::condition_variable cv_;
     std::deque<std::string> pending_;

@@ -264,6 +264,40 @@ int main() {
         mon->stop();
     }
 
+    // A loopback modem that stops waits for a delivery under way into it, and
+    // takes none after: its station is being torn down. A peer that kept
+    // sending reached a core whose store was closed, and broke the heap
+    // (phoenix_nest_mars#9, test_core_api).
+    {
+        auto ma = std::make_unique<LoopbackModem>(0);
+        auto mb = std::make_unique<LoopbackModem>(0);
+        LoopbackModem::connect(*ma, *mb);
+        std::atomic<bool> in_rx{false};
+        std::atomic<int> received{0};
+        ModemDriver::Callbacks ca, cb;
+        cb.on_rx = [&](const std::string&) {
+            in_rx = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            ++received;
+            in_rx = false;
+        };
+        ma->start(ca);
+        mb->start(cb);
+        CHECK(ma->send("X"));  // one chunk: one on_rx
+        CHECK(wait_for([&] { return in_rx.load(); }));
+        mb->stop();
+        CHECK(!in_rx && received == 1);  // stop() waited for it
+        CHECK(wait_for([&] { return ma->ready() && !ma->busy(); }));
+        CHECK(ma->send("Y"));
+        CHECK(wait_for([&] { return !ma->busy(); }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(received == 1);  // nothing after it stopped
+        mb.reset();            // its modem gone: the peer's sends still go nowhere
+        CHECK(ma->send("Z"));
+        CHECK(wait_for([&] { return !ma->busy(); }));
+        ma->stop();
+    }
+
     fs::remove_all(dir);
     return check::report("test_link");
 }
