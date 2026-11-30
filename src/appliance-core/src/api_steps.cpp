@@ -15,10 +15,13 @@ namespace {
 
 constexpr const char* kNoController =
     "no station controller is set up for this station (controller-socket): no step is taken";
-constexpr const char* kStepNames = "step is dummy_load, bench, ptt_line or first_on_air";
+constexpr const char* kStepNames = "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air";
 
+// dummy_load_clear is the operator's clear of the dummy-load confirmation, which
+// holds until it is cleared (greybeard-ale ROADMAP 4.1 rule 8). It keys nothing,
+// has no service, and is passed on as dummy_load is, with its own token.
 bool known_step(const std::string& s) {
-    return s == "dummy_load" || s == "bench" || s == "ptt_line" || s == "first_on_air";
+    return s == "dummy_load" || s == "dummy_load_clear" || s == "bench" || s == "ptt_line" || s == "first_on_air";
 }
 // The steps that key the radio, under a claim of the controller's own.
 bool keys(const std::string& s) { return s == "bench" || s == "first_on_air"; }
