@@ -597,6 +597,9 @@ int main() {
         const pna::JsonValue& st = sub(v, "steps");
         CHECK(okv(v) && has(st, "dummy_load_clear") && okv(sub(st, "dummy_load_clear")) &&
               bl(sub(st, "dummy_load_clear"), "applies") && str(sub(st, "dummy_load"), "attested") == "root");
+        // No expiry from the controller: left_s null, passed on as null (the core computes none).
+        CHECK(has(sub(st, "dummy_load"), "left_s") &&
+              sub(sub(st, "dummy_load"), "left_s").type == pna::JsonValue::Type::Null);
         ctl->replies.erase("steps");
     }
 

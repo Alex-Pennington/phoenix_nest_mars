@@ -3404,14 +3404,14 @@ Every step call answers the controller in one shape, as channels_reload does:
 | step | keys | `service` | typed answer |
 |---|---|---|---|
 | `dummy_load` | nothing | not sent | `DUMMY LOAD` |
-| `dummy_load_clear` | nothing | not sent | `CLEAR` |
+| `dummy_load_clear` | nothing | not sent | the controller's |
 | `bench` | the dummy load | required | `y` |
 | `ptt_line` | nothing | not sent | `IT KEYED` |
 | `first_on_air` | on air | required | `ON AIR` |
 
 The dummy-load confirmation holds until the operator clears it or the antenna setup changes; it does
 not expire by time (greybeard-ale `ROADMAP.md` section 4.1 rule 8). `dummy_load_clear` is the
-operator's clear of it. It is a step of its own: it keys nothing, has no service, and has its own
+operator's clear of it, and the API takes it as a fifth step name. It is a step of its own: it keys nothing, has no service, and has its own
 question, typed answer and token, all from the controller, as `dummy_load`'s are. The core passes it
 on as it passes `dummy_load`, and never clears the confirmation by itself.
 
@@ -3422,7 +3422,7 @@ gives it, less any call or frequency, with every member the controller reports (
 member too, when it reports one):
 
     "steps":{"ok":true,"ptt":"rts",
-      "dummy_load":{"ok":true,"why":"","written":"...Z","age_s":600,"left_s":3000,"attested":"agent"},
+      "dummy_load":{"ok":true,"why":"","written":"...Z","age_s":600,"left_s":null,"attested":"agent"},
       "bench":{"ok":true,"why":"","at":"...Z","age_s":480,"ptt":"rts","service":"S","channel":"<LABEL>",
                "result":"keyed","keyed_s":5.4,"unkey":"sent"},
       "ptt_line":{"ok":false,"why":"...","written":null,"ptt":null,"attested":null},
@@ -3430,7 +3430,9 @@ member too, when it reports one):
       "next":"ptt_line",
       "held":{"step":"bench","claim":"C-1a2b","service":"S","channel":"<LABEL>","state":"prepared","left_s":95}}
 
-`held` is null when no step is held. `steps` is there only when the controller answered ok. On a
+`left_s` is the controller's, passed on: the core computes no time left. The dummy-load confirmation
+does not expire by time, so a controller that gives no expiry gives `left_s` null, and the core
+passes the null. `held` is null when no step is held. `steps` is there only when the controller answered ok. On a
 station whose radio is a radio head that keys itself and has no gale-key, the controller answers
 `steps` itself: `ok` true, each step's `why` saying why it does not apply there, and `next` null.
 The core passes that reply on unchanged. A controller that refuses `steps` gives
@@ -3474,10 +3476,11 @@ send, through the gate key_confirm uses. The core sends
 `{"cmd":"step","step":STEP,"token":"...","phrase":ANSWER}` →
 
     dummy_load, ptt_line: {"ok":true,"step":"dummy_load","marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"...Z"}}
-    dummy_load_clear:     {"ok":true,"step":"dummy_load_clear"}
+    dummy_load_clear:     {"ok":true,"step":"dummy_load_clear"}, and marker when the controller gives one
     bench, first_on_air:  {"ok":true,"step":"bench","exit":0,"reason":"","keyed":true,"keyed_s":5.4,"unkey":"sent"}
 
-A step that keys nothing carries `marker` only when the controller gives one. A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
+A step that keys nothing carries `marker` only when the controller gives one. The controller's exact
+`dummy_load_clear` reply is defined in greybeard-ale `docs/station-controller.md`. A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
 `marker_why`. A step that keys is answered when its key ends: the core waits up to 160 s for it
 (the controller's own wait on gale-key is 150 s, gale-key's 120 s key cap and 30 s), and up to
 45 s for a step that keys nothing. A key that ended badly is the controller's refusal, `"error":"the
