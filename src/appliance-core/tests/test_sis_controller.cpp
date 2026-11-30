@@ -1373,10 +1373,11 @@ int main() {
         t2.seq = 9;
         t2.data = twice;
         t2.radio = "rx-3";
+        // Both entries are there at the first read: they are taken in seq order.
         f.put_heard(t1);
-        CHECK(f.indicate("mars", 13, ind(13, twice)));
-        CHECK(settled(dec_id(twice)));
         f.put_heard(t2);
+        CHECK(f.indicate("mars", 13, ind(13, twice)));
+        CHECK(wait_for([&] { return st->core->get(dec_id(twice)).has_value(); }, 5000));
         CHECK(f.indicate("mars", 13, ind(13, twice)));
         CHECK(wait_for([&] { return count_in(dec_events(dec_id(twice)), "reception") == 2; }, 6000));
         {
