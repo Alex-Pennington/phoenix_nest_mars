@@ -4,11 +4,29 @@
 #   draws-txwav BURST.wav
 #
 # Converts the WAV (gale-tx writes 8 kHz mono) to 48 kHz mono with sox, keys
-# PTT, plays it to the port's channel, and unkeys. Refuses to key unless
-# TX_ENABLE_FILE exists. PTT is cut at TX_MAX_SECONDS whatever happens: by the
-# exit trap, by timeout on aplay, and by a separate watchdog that outlives
-# this script if it is killed. One transmission at a time (flock).
+# PTT, plays it to the port's channel, and unkeys. Refuses to key (exit 3)
+# unless TX_ENABLE_FILE holds a current dummy-load interlock (below). PTT is
+# cut at TX_MAX_SECONDS whatever happens: by the exit trap, by timeout on
+# aplay, and by a separate watchdog that outlives this script if it is
+# killed. One transmission at a time (flock).
 # DRAWS_DRY_RUN=1 prints the key and play commands instead of running them.
+#
+#   draws-txwav --check
+#
+# runs the interlock check alone and exits, 0 when it holds, 3 with the reason
+# on stderr when not. It keys nothing and opens no audio. Only with --check,
+# DRAWS_NOW=YYYY-MM-DDTHH:MM:SSZ stands in for the clock, for tests; a keying
+# run always reads the real clock.
+#
+# The interlock (gale-key's check_interlock, greybeard-ale tools/gale_key.py):
+# TX_ENABLE_FILE is 'key = value' lines, '#' starting a comment, written by
+# Har's gale-rx (greybeard-ale#30). It holds when the file is a plain file (not
+# a link) owned by TX_ENABLE_OWNER and not writable by group or other, and
+# names marker DUMMY_LOAD_CONFIRMED, radio TX_ENABLE_RADIO, host
+# TX_ENABLE_HOST, date today (UTC), and written YYYY-MM-DDTHH:MM:SSZ no more
+# than 5 min ahead of this clock, no more than 1 h behind it, and today (UTC)
+# too (beyond gale-key, which checks the date line only). Anything else,
+# a blank TX_ENABLE_RADIO or TX_ENABLE_HOST included, refuses.
 set -euo pipefail
 
 ENV_FILE="${DRAWS_ENV:-/etc/draws-station/station.env}"
@@ -20,10 +38,98 @@ DRY="${DRAWS_DRY_RUN:-0}"
 
 die() { echo "draws-txwav: $1" >&2; exit "${2:-1}"; }
 
-[[ $# -eq 1 ]] || die "usage: draws-txwav BURST.wav" 2
+# The interlock check. Exit 0 holds, 3 refused (the reason on stderr).
+# shellcheck disable=SC2016
+INTERLOCK_PY='
+import datetime, os, pwd, stat, sys
+path, radio, host, owner, now_s = sys.argv[1:6]
+NAME = "DUMMY_LOAD_CONFIRMED"
+MAX_AGE_S = 3600  # gale_key.py INTERLOCK_MAX_AGE_S
+SKEW_S = 300      # gale_key.py INTERLOCK_SKEW_S
+FMT = "%Y-%m-%dT%H:%M:%SZ"
+def no(why):
+    sys.stderr.write("draws-txwav: keying is off: " + why + "\n")
+    sys.exit(3)
+if not path:
+    no("TX_ENABLE_FILE is not set in station.env")
+if not radio:
+    no("TX_ENABLE_RADIO is not set in station.env: no interlock file is believed")
+if not host:
+    no("TX_ENABLE_HOST is not set in station.env: no interlock file is believed")
+try:
+    uid = pwd.getpwnam(owner or "root").pw_uid
+except KeyError:
+    no("TX_ENABLE_OWNER %r is not a user here" % owner)
+try:
+    st = os.lstat(path)
+except FileNotFoundError:
+    no("no interlock file %s: the dummy load has not been confirmed" % path)
+except OSError as e:
+    no("interlock file %s: %s" % (path, e.strerror))
+if not stat.S_ISREG(st.st_mode):
+    no("interlock file %s is not a plain file: not believed" % path)
+if st.st_uid != uid:
+    no("interlock file %s is not owned by %s: not believed" % (path, owner or "root"))
+if st.st_mode & 0o022:
+    no("interlock file %s is writable by others: not believed" % path)
+kv = {}
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, encoding="utf-8") as f:
+        for ln in f:
+            ln = ln.split("#", 1)[0].strip()
+            if not ln:
+                continue
+            k, sep, v = ln.partition("=")
+            if not sep:
+                raise ValueError("not key = value: " + ln[:40])
+            kv[k.strip().lower()] = v.strip()
+except (OSError, ValueError, UnicodeDecodeError) as e:
+    no("interlock file %s unreadable: %s" % (path, e))
+if kv.get("marker") != NAME:
+    no("interlock file names marker %r, not %s: not believed" % (kv.get("marker"), NAME))
+if kv.get("radio") != radio:
+    no("interlock file names radio %r, not %r" % (kv.get("radio"), radio))
+if kv.get("host") != host:
+    no("interlock file names host %r, not %r" % (kv.get("host"), host))
+if now_s:
+    try:
+        now = datetime.datetime.strptime(now_s, FMT).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        no("DRAWS_NOW is not YYYY-MM-DDTHH:MM:SSZ")
+else:
+    now = datetime.datetime.now(datetime.timezone.utc)
+today = now.date().isoformat()
+if kv.get("date") != today:
+    no("interlock file is dated %r, not today (UTC %s): confirm the dummy load again" % (kv.get("date"), today))
+try:
+    written = datetime.datetime.strptime(kv.get("written", ""), FMT).replace(tzinfo=datetime.timezone.utc)
+except ValueError:
+    no("interlock file has no written = YYYY-MM-DDTHH:MM:SSZ line")
+age = (now - written).total_seconds()
+if age < -SKEW_S:
+    no("interlock file is written in the future")
+if written.date().isoformat() != today:  # beyond gale-key, which reads the date line only
+    no("interlock file is written on %s, not today (UTC %s): confirm the dummy load again" % (written.date().isoformat(), today))
+if age > MAX_AGE_S:
+    no("interlock file is %.0f min old, over %d min: confirm the dummy load again" % (age / 60, MAX_AGE_S // 60))
+'
+check_interlock() {
+    command -v python3 >/dev/null || die "keying is off: python3 is not installed, so the interlock cannot be checked" 3
+    python3 -I -c "$INTERLOCK_PY" "${TX_ENABLE_FILE:-}" "${TX_ENABLE_RADIO:-}" \
+        "${TX_ENABLE_HOST:-}" "${TX_ENABLE_OWNER:-root}" "$1" || exit 3
+}
+
+if [[ $# -eq 1 && "$1" == --check ]]; then
+    check_interlock "${DRAWS_NOW:-}"
+    echo "draws-txwav: the interlock holds"
+    exit 0
+fi
+
+[[ $# -eq 1 ]] || die "usage: draws-txwav BURST.wav | draws-txwav --check" 2
 IN="$1"
 [[ -f "$IN" ]] || die "no such file: $IN" 2
-[[ -e "$TX_ENABLE_FILE" ]] || die "keying is off ($TX_ENABLE_FILE does not exist)" 3
+check_interlock ""
 command -v sox >/dev/null || die "sox is not installed"
 command -v soxi >/dev/null || die "soxi is not installed (comes with sox)"
 
