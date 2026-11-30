@@ -1322,24 +1322,34 @@ void Engine::process(const std::string& id) {
     if (h.state == "received" && s.machine_mode && s.ack == "auto" && id.compare(0, 6, "PLAIN-") == 0) {
         acp201::Chat r;
         std::string to = s.ack_to.empty() ? strip_cm(rm.originator.empty() ? h.src : rm.originator) : s.ack_to;
+        // From this station's address in the service the QSL goes in (the
+        // message's, as answer() sends it), never the station-wide call: the
+        // far end matches the receipt against the address its message went to.
+        std::string qsl_svc = msg_service(id);
+        if (qsl_svc.empty()) qsl_svc = core_.call_service(strip_cm(to));
+        std::string why_no_address;
+        const std::string qme = qsl_svc.empty() ? std::string() : core_.service_address(qsl_svc, &why_no_address);
         int64_t now = clock_();
         std::time_t tt = static_cast<std::time_t>(now);
         std::tm tm{};
         gmtime_r(&tt, &tm);
         r.to = to + kSuffix;
-        r.from = me + kSuffix;
+        r.from = qme + kSuffix;
         r.kind = acp201::Kind::Receipt;
         r.prec = rm.prec ? rm.prec : h.prec;
         r.receipt_of = rm.originator.empty() ? h.src : rm.originator;
         r.receipt_serial = rm.serial.empty() ? "0" : rm.serial;
         r.receipt_time = rm.time_filed;
-        r.receipt_by.push_back(me);
+        r.receipt_by.push_back(qme);
         for (auto& gd : guard()) r.receipt_by.push_back(gd);
         r.hour = tm.tm_hour;
         r.minute = tm.tm_min;
         std::string err;
-        std::string line = acp201::build(r, &err);
-        if (line.empty()) {
+        std::string line = qme.empty() ? std::string() : acp201::build(r, &err);
+        if (qme.empty()) {
+            core_.note("BBS: no QSL for " + id + ": " +
+                       (qsl_svc.empty() ? std::string("it has no service") : why_no_address));
+        } else if (line.empty()) {
             core_.note("BBS: no QSL for " + id + ": " + err);
         } else {
             qsls_.push_back({id, to, line, std::chrono::steady_clock::now() + std::chrono::milliseconds(s.ack_delay_ms)});

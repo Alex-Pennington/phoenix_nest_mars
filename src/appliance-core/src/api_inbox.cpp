@@ -1033,9 +1033,19 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     std::string out_id;
     if (send) {
         {
-            const std::string me = core.station();
             std::string to = first_word(rm.originator.empty() ? r->m.src : rm.originator);
             if (to.size() > 3 && to.compare(to.size() - 3, 3, "-CM") == 0) to.resize(to.size() - 3);
+            // The receipt carries the source message's service, so a crossing is caught.
+            const std::string svc = r->m.world.empty() ? req["service"] : r->m.world;
+            // It is from this station's address in that service, never the
+            // station-wide call (core.cpp, submit): the far end matches the
+            // receipt's from and receiving station against the address its
+            // message went to.
+            Route rt = core.route_for(svc, to);
+            if (!rt.ok) return refused("receipt refused: " + rt.refusal);
+            std::string why_no_address;
+            const std::string me = core.service_address(rt.service, &why_no_address);
+            if (me.empty()) return refused("receipt refused: " + why_no_address);
             acp201::Chat c;
             int64_t now = now_s();
             std::time_t tt = static_cast<std::time_t>(now);
@@ -1054,9 +1064,7 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
             std::string err;
             std::string line = acp201::build(c, &err);
             if (line.empty()) return refused("no receipt could be made: " + err);
-            // The receipt carries the source message's service, so a crossing is caught.
-            out_id = core.submit(to, 'R', line, &err,
-                                 SendOpts::in(r->m.world.empty() ? req["service"] : r->m.world, "", "ACP201_CHAT"));
+            out_id = core.submit(to, 'R', line, &err, SendOpts::in(svc, "", "ACP201_CHAT"));
             if (out_id.empty()) return refused("receipt refused: " + err);
             // Kept with the message it is for, so "already sent" holds across a restart.
             Stmt k(db.get(), "INSERT OR REPLACE INTO inbox_receipts (out_id, msg_id, at) VALUES (?, ?, ?)");
@@ -1125,13 +1133,20 @@ std::string retransmit(Core& core, Db& db, std::map<std::string, std::string>& r
     if (!r) return err_reply("no message with that id");
     if (!truthy(req["confirm"]))
         return err_reply("retransmit keys the radio: send confirm=Y once the operator has said yes");
-    const std::string me = core.station();
-    std::string de = upper(trim(req["de"]));
-    if (!de.empty() && de != me) return err_reply("this station sends as " + me + " only");
+    const std::string de = upper(trim(req["de"]));
     std::string dst = upper(trim(req["ale"]));
     if (dst.empty()) dst = upper(trim(req["to"]));
     if (dst.empty()) return err_reply("give the station to send to (to, or ale for its ALE address)");
     if (!valid_station(dst) && !is_broadcast(dst)) return err_reply("not a station call or ALE address: " + dst);
+    // de names what it goes out under: the address of its service (core.cpp,
+    // submit), or the station's call. Never another service's address.
+    if (!de.empty() && de != core.station()) {
+        const std::string sv_de = r->m.world.empty() ? req["service"] : r->m.world;
+        Route drt = core.route_for(sv_de, dst);
+        const std::string addr = drt.ok ? core.service_address(drt.service) : std::string();
+        if (de != addr)
+            return err_reply("this station sends as " + (addr.empty() ? core.station() : addr) + " only");
+    }
     char prec = r->m.prec;
     if (!req["prec"].empty()) {
         std::string p = upper(req["prec"]);

@@ -540,6 +540,8 @@ greybeard-ale's `tools/services.py` refuses it.
   | the FM line (`from`) and the MSGID signer (`msgid_from`) | `messages.originator_prefix`, if the table has one, then `$CALL` |
   | the ACP 126 call-up's DE (`net_callup`) | the call-up's service |
   | the ACK a station sends back for a frame | the address the frame was sent to |
+  | CP's `ack\|ID` and `nack\|ID` for a CP chat | the address the chat was sent to |
+  | the QSL receipt's from and receiving station (`qsl` with `send=Y`, and the BBS's automatic QSL) | the address of the service the receipt goes in, the message's own |
 
   The address comes from the service's table:
   - A table that names `keying.identity_file` gives the first address in that file (under
@@ -555,8 +557,8 @@ greybeard-ale's `tools/services.py` refuses it.
   is `its identity file NAME is not there`, `its identity file NAME holds no address`, or `this
   station has no call set`. No other service's address stands in for it.
 
-  A frame sent to any of this station's addresses is this station's: the station's call, or
-  any address in a service's identity file.
+  A frame, plain ACP 127 traffic or a CP chat sent to any of this station's addresses is this
+  station's: the station's call, or any address in a service's identity file.
 - **One keypair, one call.** The station has one keypair, and it belongs to one call: the
   station's call (`station_card`'s `station`, the same as `--station`). Its signature line
   `[SIG]` and its card name that call. So the keypair signs only in a service whose address
@@ -3098,7 +3100,8 @@ carries the channel's label. The times are upper bounds until plan D5
 
 Refused without `confirm=Y`: the screen sends it only after the operator's
 `y` on the confirm panel. Goes to `ale` if given, else `to`. `de` must be
-this station or empty (it sends as itself). `lines` picks lines of the
+this station's call, its address in the message's service, or empty (it sends
+as that address). `lines` picks lines of the
 message (`3-5,9`), not of an enciphered one. `key` (an indicator or a net
 name) enciphers in our cipher slot; the message needs a DTG line. `compress`
 is noted and sent uncompressed (no compression yet). `route` is written to

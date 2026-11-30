@@ -2335,13 +2335,15 @@ void Core::plain_chat(const std::string& text) {
     }
     if (mine && store_.get(id) && store_.get(id)->state == "received") receipt_in(id, text);
     heard(c.from);
-    // CP answers chat to its own call, never to ALL, and answers a repeat again.
-    if (!c.cp_id.empty() && dst == cfg_.station && cfg_.send_acks) {
+    // CP answers chat to its own address, never to ALL, and answers a repeat
+    // again. Any address of ours: the station's call, or a service's own; the
+    // answer is from the address it was sent to, as a frame's ACK is.
+    if (!c.cp_id.empty() && is_own_address(dst) && cfg_.send_acks) {
         Answer a;
         a.f.type = FrameType::Ack;
         a.f.id = id;
         a.world = rx_service_;
-        a.f.src = cfg_.station;
+        a.f.src = dst;
         a.f.dst = c.from;
         a.f.prec = 'P';
         a.raw = acp201::build_cp_reply({acp201::CpReply::Kind::Ack, c.cp_id, ""});
@@ -2393,12 +2395,12 @@ void Core::plain_unit(const std::string& raw, bool complete) {
         std::string src = de != std::string::npos ? first_word(u.substr(de + 4)) : "";
         store_in(crc_id("CHAT-G", u), src, dst, 'R', u, "garbled",
                  "garbled chat" + (src.empty() ? std::string() : " from " + src) + ": ask for a repeat");
-        if (!cp_id.empty() && dst == cfg_.station && !src.empty() && cfg_.send_acks) {
+        if (!cp_id.empty() && is_own_address(dst) && !src.empty() && cfg_.send_acks) {
             Answer n;
             n.f.type = FrameType::Ack;
             n.f.id = "CHAT-" + cp_id;
             n.world = rx_service_;
-            n.f.src = cfg_.station;
+            n.f.src = dst;  // the address it was sent to
             n.f.dst = src;
             n.f.prec = 'P';
             n.raw = acp201::build_cp_reply({acp201::CpReply::Kind::Nack, cp_id, ""});
@@ -2423,24 +2425,37 @@ void Core::plain_unit(const std::string& raw, bool complete) {
                      (complete ? err : "it stopped before NNNN") + "): ask for a repeat");
         return;
     }
-    // Ours when any address on it names this station.
+    // Ours when any address on it names this station: its call, or an
+    // address of ours in a service (as a frame is, docs/api.md, Services,
+    // "Each service's address on a send"). dst is the address of ours it
+    // names first.
+    std::string ours;
     auto names_us = [&](const std::string& s) {
         std::istringstream in(s);
         for (std::string w; in >> w;) {
             while (!w.empty() && (w.back() == '/' || w.back() == ',' || w.back() == '.')) w.pop_back();
-            if (for_us(w)) return true;
+            if (for_us(w)) {
+                if (ours.empty()) ours = cfg_.station;
+                return true;
+            }
+            const std::string a = up_call(w);
+            if (!a.empty() && is_own_address(a)) {
+                if (ours.empty()) ours = a;
+                return true;
+            }
         }
         return false;
     };
     bool mine = false;
     std::string dst;
-    for (auto& r : rm.routing) mine = mine || names_us(r);
+    for (auto& r : rm.routing) mine = names_us(r) || mine;
     for (auto* list : {&rm.to, &rm.info, &rm.xmt})
         for (auto& ad : *list) {
             if (dst.empty()) dst = first_word(ad.plain.empty() ? ad.ri : ad.plain);
-            mine = mine || names_us(ad.ri) || names_us(ad.plain);
+            mine = names_us(ad.ri) || mine;
+            mine = names_us(ad.plain) || mine;
         }
-    if (mine) dst = cfg_.station;
+    if (mine) dst = ours;
     char prec = rm.prec ? rm.prec : 'R';
     store_in(id, src, dst, prec, u, mine ? "received" : "overheard",
              std::string(mine ? "received " : "overheard ") + prec_name(prec) + " plain traffic from " +
