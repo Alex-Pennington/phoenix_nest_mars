@@ -860,9 +860,64 @@ else `a capture`. Each line goes to standard output as the log holds it.
 
 `{"cmd":"list","limit":50}` and `{"cmd":"get","id":"AAR4XX-17"}` →
 `{"ok":true,"messages":[{"id","direction","from","to","prec","precedence","state","attempts",
-"created_at","updated_at","body","sends","last_error"?}]}`
+"created_at","updated_at","body","sends","last_error"?,"receipted","receipt","receipt_for"}]}`
 
 `sends` counts how many times a message went out whole on the air.
+
+- `receipted` and `receipt`, on a message this station sent (`direction`
+  `out`): whether its QSL receipt came back from the station it went to.
+  `receipt` is `{"by","at","receipt_id"}`, or null while there is none.
+  `by` is the station that sent the receipt, `at` is when it came (Unix
+  seconds, UTC), and `receipt_id` is the id of the received receipt's own
+  row. For example:
+  `{"id":"STA-A-7","direction":"out","state":"sent",...,"receipted":true,"receipt":{"by":"STA-B","at":1795269300,"receipt_id":"CHAT-1A2B3C4D"}}`.
+  `queue` rows carry the same fields.
+- `receipt_for`, on a received message (`direction` `in`): the id of the
+  message of ours a received receipt answers, "" for none.
+
+### A receipt back: `receipted`
+
+The receipt is Transport and the ACK is Data link, and neither changes the
+other. `acked` stays the link's frame ACK. `receipted` is the far
+operator's QSL, end to end. ACP 201 says an acknowledgement "should not be
+confused with a reply or receipt" [3, para. 320]. The data link cannot
+guarantee delivery, and the layer above it deals with that
+[5, para. D.5.2.5]. ACP 127(G) has receipts given station to station
+[1, para. 151.b]. So the core takes a receipt only from the station the
+message went to.
+
+- **Where it is read.** Every ACP 201 receipt line received for this station
+  is read the same way, however it came: as the body of a PNA1 frame, or as
+  a bare chat line (a `CHAT-...` row). The BBS never takes a receipt for a
+  machine command. The receipt's own row is stored as before.
+- **The match.** The receipt line is `QSL _<prec>_<originator> #<serial>
+  <time filed>/<receiving stations>`, as `qsl` builds it. It matches one
+  message of ours (`direction` `out`) when all of these hold:
+  - the receipt came from the station the message went to: its calling
+    station (`-CM` taken off) is the message's `to`, and its receiving
+    stations name it too;
+  - its originator is the address the message went out under: the
+    message's ACP 127 originator (after `DE`), its `from`, or this station's
+    call;
+  - its serial is the message's ACP 127 station serial, as a number ("0"
+    when the message has none);
+  - its time filed is the message's ACP 127 time filed, the 7 digits
+    `DDDHHMM`, exactly.
+
+  When more than one message matches, the newest one not yet receipted
+  takes it.
+- **Once.** The match is kept in the station's database (`out_receipts`),
+  so it holds across a restart. The same receipt heard again matches
+  nothing new. A second receipt for a message already receipted changes
+  nothing and is logged. A receipt that matches no message of ours is
+  logged as "a receipt for no message of ours" and changes nothing.
+- **Resends stop.** A receipted message has been delivered end to end, so
+  the core sends it no more by itself. Its log says "receipted by `<by>` at
+  `<time>`: resends stopped". The ack timer passes it by (no "no ack ...,
+  sending again"). It is not sent again when its station is heard, even
+  while `unacked`. A resend already queued by the ack timer goes back to
+  `sent`. Its `state` is otherwise left as the link left it: `acked`,
+  `sent` or `unacked`. The operator's `requeue` still sends it.
 
 ### Following a message to `written`, `sent` or `failed`
 
@@ -2564,7 +2619,7 @@ message is no longer held for the BBS (QRU never lists it).
 `list {dir:"in"}`, `pending` and `search` return rows:
 `{"record","id","direction","dtg","prec","from","to","serial","type","state","core_state","mine",
 "read","processed","discarded","delivered","format_error","enciphered","tag","corrected","created_at","qsl":[...],
-"frame_ack","frame_ack_reason","receipt_id","takes_receipt"}`
+"frame_ack","frame_ack_reason","receipt_id","takes_receipt","receipt_for","receipted","receipt"}`
 
 - `state` is the in-box state, first that applies: `DISC` (discarded),
   `PROC` (processed, by the operator or by a routing rule), `DELIV` (sent on
@@ -2580,6 +2635,10 @@ message is no longer held for the BBS (QRU never lists it).
   `qsl` (below).
 - `receipt_id`: the live receipt `qsl` queued for it, "" for none (see
   `qsl`, below).
+- `receipt_for`: on a received receipt, the message of ours it answers, ""
+  for none. `receipted` and `receipt`: on a message of ours (`list
+  dir:"out"`), its receipt back from the station it went to. Both are as on
+  `list` and `get` ("A receipt back: `receipted`", above).
 - `takes_receipt`: `qsl` with `send=Y` would queue a receipt for it. It came
   in ACP 127 form, plain or framed, it was received for this station (`mine`:
   not overheard, not heard garbled, not an unverified modem decode), and
