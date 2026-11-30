@@ -225,6 +225,18 @@ public:
     void add_keyed(const Keyed& k);
     std::vector<Keyed> keyed_since(int64_t t);  // at > t, oldest first
 
+    // How a received burst was heard (docs/api.md, In box, "reception"): one
+    // row per message id, with the burst's sha256, its report ("controller",
+    // "capture", "none"; "" while the block is not made yet) and the block's
+    // JSON text. Removed with the message.
+    struct ReceptionRow {
+        std::string msg_id, sha256, report, block;
+        int64_t at = 0;
+    };
+    void put_reception(const ReceptionRow& r);  // inserts or replaces
+    std::optional<ReceptionRow> reception(const std::string& msg_id);
+    std::vector<ReceptionRow> receptions_of(const std::string& sha256);
+
 private:
     void exec(const char* sql);
     sqlite3* db_ = nullptr;

@@ -142,6 +142,9 @@ Store::Store(const std::string& path, bool durable) {
          " PRIMARY KEY(request_id, part))");
     exec("CREATE TABLE IF NOT EXISTS keyed (burst TEXT PRIMARY KEY, msg_id TEXT NOT NULL, service TEXT NOT NULL,"
          " at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS reception (msg_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL,"
+         " report TEXT NOT NULL DEFAULT '', block TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
+    exec("CREATE INDEX IF NOT EXISTS reception_sha ON reception(sha256)");
     exec("CREATE INDEX IF NOT EXISTS messages_queue ON messages(direction, state, prec, created_at)");
 }
 
@@ -204,6 +207,7 @@ std::optional<Message> Store::get(const std::string& id) {
 void Store::remove(const std::string& id) {
     Stmt(db_, "DELETE FROM messages WHERE id = ?").bind(1, id).step();
     Stmt(db_, "DELETE FROM clear WHERE id = ?").bind(1, id).step();
+    Stmt(db_, "DELETE FROM reception WHERE msg_id = ?").bind(1, id).step();
 }
 
 std::vector<Message> Store::list(int limit) {
@@ -676,6 +680,27 @@ std::vector<Store::PartAsk> Store::part_asks(const std::string& state) {
         a.at = s.i64(8);
         out.push_back(a);
     }
+    return out;
+}
+
+void Store::put_reception(const ReceptionRow& r) {
+    Stmt s(db_, "INSERT OR REPLACE INTO reception(msg_id, sha256, report, block, at) VALUES(?,?,?,?,?)");
+    s.bind(1, r.msg_id).bind(2, r.sha256).bind(3, r.report).bind(4, r.block).bind(5, r.at);
+    s.step();
+}
+
+std::optional<Store::ReceptionRow> Store::reception(const std::string& msg_id) {
+    Stmt s(db_, "SELECT msg_id, sha256, report, block, at FROM reception WHERE msg_id = ?");
+    s.bind(1, msg_id);
+    if (!s.step()) return std::nullopt;
+    return ReceptionRow{s.text(0), s.text(1), s.text(2), s.text(3), s.i64(4)};
+}
+
+std::vector<Store::ReceptionRow> Store::receptions_of(const std::string& sha256) {
+    Stmt s(db_, "SELECT msg_id, sha256, report, block, at FROM reception WHERE sha256 = ? ORDER BY rowid");
+    s.bind(1, sha256);
+    std::vector<ReceptionRow> out;
+    while (s.step()) out.push_back(ReceptionRow{s.text(0), s.text(1), s.text(2), s.text(3), s.i64(4)});
     return out;
 }
 

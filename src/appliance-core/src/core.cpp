@@ -687,6 +687,13 @@ std::optional<Message> Core::get(const std::string& id) {
     return store_.get(id);
 }
 
+std::optional<Store::ReceptionRow> Core::reception(const std::string& id) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto r = store_.reception(id);
+    if (r && r->block.empty()) return std::nullopt;
+    return r;
+}
+
 void Core::tick() {
     std::lock_guard<std::mutex> g(mu_);
     if (link_) {
@@ -723,6 +730,7 @@ void Core::tick() {
     if (!loose_.empty() &&
         std::chrono::steady_clock::now() - last_loose_ >= std::chrono::seconds(cfg_.loose_quiet_s)) {
         rx_service_ = loose_service_;  // the held text's own service
+        rx_sha_ = loose_sha_;          // and its burst's
         cut_loose(true);
     }
 
@@ -949,6 +957,16 @@ void Core::set_gale_key(std::shared_ptr<GaleKey> g) {
     // link = controller: received traffic comes up as S_UNIDATA_INDICATION
     // (docs/api.md, Keying), from the link's thread with no lock held.
     gk_->set_sis_rx([this](const SisIndication& in) { sis_in(in); });
+    // How each indication was heard, from the controller's status.heard, on
+    // GaleKey's thread with none of its locks held (docs/api.md, "reception").
+    gk_->set_sis_heard([this](const std::string& service, const std::string& sha256, const Reception& r) {
+        std::lock_guard<std::mutex> lk(mu_);
+        guarded("reception", [&] {
+            put_reception(sha256, r,
+                          r.report == "controller" ? "from the station controller's status for " + service
+                                                   : "no report from the station controller for " + service);
+        });
+    });
 }
 
 bool Core::key_checks(const Store::KeyRow& r, std::string* error, const std::string* channel) {
@@ -1336,6 +1354,9 @@ std::string decode_text(const std::string& bytes) {
 // bytes as usual (handle_rx), so a message found in them is its own row too.
 void Core::decode_in(const ModemDecode& d) {
     if (d.bytes.empty()) return;
+    // A capture's radio, when its sidecar names none: the scanner's, from the
+    // controller's status (read before mu_).
+    const std::string scanner = d.live || !d.radio.empty() ? std::string() : scanner_radio();
     std::lock_guard<std::mutex> g(mu_);
     const std::string sha = d.sha256.empty() ? sha256_hex(d.bytes) : d.sha256;
     const std::string id = "DEC-" + sha.substr(0, 12);
@@ -1346,15 +1367,109 @@ void Core::decode_in(const ModemDecode& d) {
     // that dial is no service. --rx-service is for links that name no channel.
     const std::string svc = heard_service(d);
     pending_service_[std::this_thread::get_id()] = svc;
+    pending_sha_[std::this_thread::get_id()] = sha;
     rx_service_ = svc;  // the decode's own row
+    rx_sha_ = sha;
+    // How it was heard (docs/api.md, In box, "reception"). A capture's listing
+    // says now; a live burst's report comes from the controller's status.
+    Reception r;
+    if (d.live) {
+        r = reception_none(svc, kHeardWaiting);
+    } else {
+        r.report = "capture";
+        r.service = svc;
+        r.channel = label_only(d.label);
+        r.radio = label_only(d.radio.empty() ? scanner : d.radio);
+        r.waveform = label_only(d.waveform);
+        r.mode = label_only(d.mode);
+        if (d.interleave == "S" || d.interleave == "L") r.interleave = d.interleave;
+        r.has_rate = d.has_rate;
+        r.rate_bps = d.rate_bps;
+        double rate = 0;
+        std::string il;
+        if (mode_rate(r.mode, &rate, &il)) {
+            if (!r.has_rate) r.has_rate = true, r.rate_bps = rate;
+            if (r.interleave.empty()) r.interleave = il;
+        }
+        r.has_quality = d.has_quality;
+        r.quality_db = d.quality_db;
+        r.start_utc = iso_utc_ms(d.start_unix);
+        r.end_utc = iso_utc_ms(d.end_unix);
+    }
     if (store_.exists(id)) {
         log(id, "the same modem decode came again (" + d.source + "), not stored twice");
+        if (!d.live) put_reception(sha, r, "from the capture's listing (" + d.source + ")");
         return;
     }
     store_in(id, "", "", 'R', decode_text(d.bytes), "unverified",
              "UNVERIFIED modem decode: " + (d.waveform.empty() ? std::string("modem") : d.waveform) + ", " +
                  std::to_string(d.bytes.size()) + " bytes from " + d.source + ", sha256 " + sha +
                  "; not checked by the core, shown whole");
+    if (d.live) {
+        // Its block until the controller's status says: never logged as a report.
+        store_.put_reception(Store::ReceptionRow{id, sha, r.report, reception_json(r), now_utc()});
+    } else {
+        put_reception(sha, r, "from the capture's listing (" + d.source + ")");
+    }
+}
+
+std::string Core::scanner_radio() {
+    if (!gk_) return "";
+    std::vector<std::string> own;
+    for (auto& r : gk_->controller_status().radios)
+        if (r.no_cat && !r.transmit) own.push_back(r.radio);
+    return own.size() == 1 ? own[0] : std::string();
+}
+
+void Core::tie_reception(const std::string& id) {
+    if (rx_sha_.empty() || store_.reception(id)) return;
+    Store::ReceptionRow t{id, rx_sha_, "", "", now_utc()};
+    for (auto& r : store_.receptions_of(rx_sha_))
+        if (!r.block.empty()) {
+            t.report = r.report;
+            t.block = r.block;
+            if (r.msg_id.rfind("DEC-", 0) == 0) break;  // the burst's own row first
+        }
+    store_.put_reception(t);
+}
+
+void Core::put_reception(const std::string& sha256, const Reception& r, const std::string& how) {
+    const std::string dec = "DEC-" + sha256.substr(0, 12);
+    auto rows = store_.receptions_of(sha256);
+    if (std::none_of(rows.begin(), rows.end(), [&](const Store::ReceptionRow& x) { return x.msg_id == dec; }) &&
+        store_.exists(dec))
+        rows.push_back(Store::ReceptionRow{dec, sha256, "", "", 0});
+    bool had = false;  // the burst's row already has a report: this one goes in its events only
+    for (auto& x : rows)
+        if (x.msg_id == dec && (x.report == "controller" || x.report == "capture")) had = true;
+    const std::string block = reception_json(r);
+    for (auto& x : rows)
+        if (x.report.empty() || x.report == "none") {
+            x.report = r.report;
+            x.block = block;
+            x.at = now_utc();
+            store_.put_reception(x);
+        }
+    std::string what = "report " + r.report;
+    if (!r.why.empty()) what += " (" + r.why + ")";
+    what += ": service " + (r.service.empty() ? std::string("not known") : r.service);
+    what += ", channel " + (label_only(r.channel).empty() ? std::string("none named") : label_only(r.channel));
+    if (!label_only(r.radio).empty()) what += ", radio " + label_only(r.radio);
+    what += ", " + (r.waveform.empty() ? std::string("waveform not known") : label_only(r.waveform));
+    if (!r.mode.empty()) what += " " + label_only(r.mode);
+    if (r.has_rate) what += ", " + std::to_string(static_cast<long long>(r.rate_bps + 0.5)) + " bps";
+    if (!r.interleave.empty()) what += ", interleave " + r.interleave;
+    if (r.report != "none") {
+        if (r.has_quality) {
+            char q[32];
+            std::snprintf(q, sizeof q, "%.1f", r.quality_db);
+            what += ", quality " + std::string(q) + " dB";
+        } else {
+            what += std::string(", ") + kNoQuality;
+        }
+    }
+    if (!r.start_utc.empty()) what += ", from " + r.start_utc + (r.end_utc.empty() ? "" : " to " + r.end_utc);
+    log(dec, (had ? "reception: a second report of the same bytes, " : "reception, ") + how + ": " + what);
 }
 
 void Core::sis_in(const SisIndication& in) {
@@ -1368,6 +1483,7 @@ void Core::sis_in(const SisIndication& in) {
     d.waveform = "110A";
     d.sha256 = sha256_hex(in.data);
     d.service = in.service;
+    d.live = true;  // its reception report comes from the controller's status (GaleKey::set_sis_heard)
     guarded("decode", [&] { decode_in(d); });
     guarded("receive", [&] { handle_rx(d.bytes); });
 }
@@ -1382,13 +1498,20 @@ void Core::handle_rx(const std::string& bytes) {
         svc = p->second;
         pending_service_.erase(p);
     }
+    std::string sha;  // the decode's, for the rows these bytes make (reception)
+    if (auto p = pending_sha_.find(std::this_thread::get_id()); p != pending_sha_.end()) {
+        sha = p->second;
+        pending_sha_.erase(p);
+    }
     // Bare text held from a capture of another service is taken as it stands
     // first, in its own service, before these bytes join it.
     if (!loose_.empty() && loose_service_ != svc) {
         rx_service_ = loose_service_;
+        rx_sha_ = loose_sha_;
         cut_loose(true);
     }
     rx_service_ = loose_service_ = svc;
+    rx_sha_ = loose_sha_ = sha;
     auto frames = parser_.feed(bytes);
     for (const Frame& f : parser_.take_garbled()) {
         // The header checked, the body didn't: keep what came, ack nothing,
@@ -1444,6 +1567,7 @@ void Core::handle_rx(const std::string& bytes) {
             m.world = rx_service_;  // the service of the channel it was heard on
             m.created_at = m.updated_at = now_utc();
             store_.insert(m);
+            tie_reception(f.id);
             log(f.id, std::string("received ") + prec_name(f.prec) + " from " + f.src +
                           (to_all ? " to all stations" : ""));
             read_codress(f.id, f.body);
@@ -1748,6 +1872,7 @@ void Core::store_in(const std::string& id, const std::string& src, const std::st
     m.world = rx_service_;  // the service of the channel it was heard on ("" not known)
     m.created_at = m.updated_at = now_utc();
     store_.insert(m);
+    tie_reception(id);
     log(id, what);
     if (state == "received") note_file(id, body);
 }

@@ -7,7 +7,9 @@
 #include "sha256.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
+#include <ctime>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <tuple>
 
 namespace pna {
 
@@ -200,6 +203,224 @@ std::string no_frequency(const std::string& text) {
     }
     if (hz || compose::looks_like_frequency(s)) return "(gale-key's text named a frequency; not shown)";
     return text;
+}
+
+// ------------------------------------------------------------------ reception
+
+std::string label_only(const std::string& s) { return no_frequency(s) == s ? s : std::string(); }
+
+std::string iso_utc_ms(double t) {
+    if (!(t > 0)) return "";
+    const long long ms = static_cast<long long>(t * 1000.0 + 0.5);
+    const time_t secs = static_cast<time_t>(ms / 1000);
+    struct tm tm {};
+    gmtime_r(&secs, &tm);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1,
+                  tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms % 1000));
+    return buf;
+}
+
+bool mode_rate(const std::string& mode, double* rate_bps, std::string* interleave) {
+    if (mode.size() < 2) return false;
+    const char il = static_cast<char>(std::toupper(static_cast<unsigned char>(mode.back())));
+    if (il != 'S' && il != 'L') return false;
+    const std::string digits = mode.substr(0, mode.size() - 1);
+    if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return false;
+    if (rate_bps) *rate_bps = std::stod(digits);
+    if (interleave) *interleave = std::string(1, il);
+    return true;
+}
+
+std::string heard_none_why(const std::string& service) {
+    return "the controller's status named no burst with this sha256 on " + service;
+}
+
+namespace {
+bool hex64(const std::string& s) {
+    return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+std::string number_text(double v, bool whole) {
+    char buf[40];
+    if (whole) std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(v < 0 ? v - 0.5 : v + 0.5));
+    else std::snprintf(buf, sizeof buf, "%.1f", v);
+    return buf;
+}
+}  // namespace
+
+std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
+    std::vector<HeardEntry> out;
+    const JsonValue* h = member(body, "heard");
+    if (has_list) *has_list = h && h->is_array();
+    if (!h || !h->is_array()) return out;
+    auto num = [](const JsonValue& e, const char* k, double* v) {
+        const JsonValue* x = member(e, k);
+        if (!x || x->type != JsonValue::Type::Number) return false;
+        *v = x->n;
+        return true;
+    };
+    for (auto& e : h->arr) {
+        if (!e.is_object()) continue;
+        HeardEntry x;
+        double v = 0;
+        if (!num(e, "seq", &v) || v < 1) continue;
+        x.seq = static_cast<long long>(v);
+        x.boot = text_of(e, "boot");
+        x.sha256 = text_of(e, "sha256");
+        for (auto& c : x.sha256) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (x.boot.empty() || !hex64(x.sha256)) continue;
+        if (num(e, "bytes", &v)) x.bytes = static_cast<long long>(v);
+        if (num(e, "delivered", &v)) x.delivered = static_cast<long long>(v);
+        x.service = text_of(e, "service");
+        // A table label or null, never a dial: anything that reads as a frequency is null.
+        x.channel = label_only(text_of(e, "channel"));
+        x.radio = label_only(text_of(e, "radio"));
+        x.waveform = label_only(text_of(e, "waveform"));
+        x.mode = label_only(text_of(e, "mode"));
+        const std::string il = text_of(e, "interleave");
+        if (il == "S" || il == "L") x.interleave = il;
+        if (num(e, "rate_bps", &v) && v > 0) {
+            x.has_rate = true;
+            x.rate_bps = v;
+        }
+        if (num(e, "quality_db", &v)) {
+            x.has_quality = true;
+            x.quality_db = v;
+        }
+        x.carrier_utc = label_only(text_of(e, "carrier_utc"));
+        x.last_data_utc = label_only(text_of(e, "last_data_utc"));
+        x.no_carrier_utc = label_only(text_of(e, "no_carrier_utc"));
+        out.push_back(std::move(x));
+    }
+    return out;
+}
+
+Reception reception_of(const HeardEntry& e) {
+    Reception r;
+    r.report = "controller";
+    r.service = e.service;
+    r.channel = e.channel;
+    r.radio = e.radio;
+    r.waveform = e.waveform.empty() ? std::string("110A (assumed)") : e.waveform;
+    r.mode = e.mode;
+    r.interleave = e.interleave;
+    r.has_rate = e.has_rate;
+    r.rate_bps = e.rate_bps;
+    r.has_quality = e.has_quality;
+    r.quality_db = e.quality_db;
+    r.start_utc = e.carrier_utc;
+    r.end_utc = !e.no_carrier_utc.empty() ? e.no_carrier_utc : e.last_data_utc;
+    return r;
+}
+
+Reception reception_none(const std::string& service, const std::string& why) {
+    Reception r;
+    r.report = "none";
+    r.why = why;
+    r.service = service;
+    r.waveform = "110A (assumed)";
+    return r;
+}
+
+std::string reception_json(const Reception& r) {
+    JsonWriter w;
+    w.begin_object().field("report", r.report);
+    if (!r.why.empty()) w.field("why", no_frequency(r.why));
+    auto text = [&](const char* k, const std::string& v) {
+        const std::string t = label_only(v);
+        if (t.empty()) w.field_null(k);
+        else w.field(k, t);
+    };
+    text("service", r.service);
+    text("channel", r.channel);
+    text("radio", r.radio);
+    text("waveform", r.waveform);
+    text("mode", r.mode);
+    if (r.has_rate) w.raw("rate_bps", number_text(r.rate_bps, true));
+    else w.field_null("rate_bps");
+    text("interleave", r.interleave == "S" || r.interleave == "L" ? r.interleave : std::string());
+    if (r.has_quality) w.raw("quality_db", number_text(r.quality_db, false));
+    else w.field_null("quality_db").field("quality_note", kNoQuality);
+    text("start_utc", r.start_utc);
+    text("end_utc", r.end_utc);
+    w.end_object();
+    return w.str();
+}
+
+std::vector<HeardMatcher::Taken> HeardMatcher::take(const std::vector<HeardEntry>& heard,
+                                                    const std::vector<HeardWait>& waits,
+                                                    std::vector<std::string>* log) {
+    auto say = [&](const std::string& s) {
+        if (log) log->push_back(s);
+    };
+    const std::string newest = heard.empty() ? boot_ : heard.front().boot;
+    if (!known_) {
+        // The first answered read: what is there already was heard before
+        // this core started, except one entry for each indication already waiting.
+        known_ = true;
+        boot_ = newest;
+        std::map<std::string, std::vector<long long>> seqs;
+        for (auto& e : heard)
+            if (e.boot == boot_ && e.delivered > 0) seqs[e.service].push_back(e.seq);
+        std::map<std::string, size_t> waiting;
+        for (auto& w : waits) ++waiting[w.service];
+        std::string floors;
+        for (auto& [svc, v] : seqs) {
+            std::sort(v.rbegin(), v.rend());
+            const size_t p = waiting[svc];
+            floor_[svc] = p < v.size() ? v[p] : 0;
+            floors += (floors.empty() ? "" : ", ") + svc + " " + std::to_string(floor_[svc]);
+        }
+        if (!boot_.empty())
+            say("the station controller's heard list: boot " + no_frequency(boot_) + "; entries up to seq " +
+                (floors.empty() ? std::string("0") : floors) + " were heard before this start and are not taken");
+    } else if (newest != boot_) {
+        say("the station controller started again (boot " + no_frequency(newest) + ", was " +
+            (boot_.empty() ? std::string("none seen") : no_frequency(boot_)) + "): every seq floor goes back to 0");
+        boot_ = newest;
+        floor_.clear();
+    }
+    std::vector<Taken> out;
+    std::map<std::string, bool> held;  // a service whose oldest wait is not matched yet
+    for (auto& w : waits) {
+        if (held[w.service]) continue;
+        // An entry under this sha256 in another service: refused, never taken.
+        for (auto& e : heard) {
+            if (e.boot != boot_ || e.sha256 != w.sha256 || e.service == w.service) continue;
+            const std::string k = "r|" + e.boot + "|" + std::to_string(e.seq);
+            if (told_[k]) continue;
+            told_[k] = true;
+            say("the station controller's heard entry seq " + std::to_string(e.seq) + " names service " +
+                no_frequency(e.service) + ", not " + w.service + " whose socket the burst came on; refused");
+        }
+        std::vector<const HeardEntry*> cands;
+        for (auto& e : heard)
+            if (e.boot == boot_ && e.service == w.service && e.delivered > 0 && e.seq > floor(w.service))
+                cands.push_back(&e);
+        std::sort(cands.begin(), cands.end(), [](const HeardEntry* a, const HeardEntry* b) { return a->seq < b->seq; });
+        const HeardEntry* hit = nullptr;
+        for (const HeardEntry* c : cands)
+            if (c->sha256 == w.sha256) {
+                hit = c;
+                break;
+            }
+        if (!hit) {
+            if (!w.final) held[w.service] = true;  // its entry may come: the later ones wait behind it
+            continue;
+        }
+        for (const HeardEntry* c : cands) {
+            if (c->seq >= hit->seq) break;
+            const std::string k = "p|" + c->boot + "|" + std::to_string(c->seq);
+            if (told_[k]) continue;
+            told_[k] = true;
+            say("the station controller's heard entry seq " + std::to_string(c->seq) + " on " + w.service +
+                " matched no indication the core took (its sha256 differs); passed over");
+        }
+        floor_[w.service] = hit->seq;
+        out.push_back(Taken{w.id, *hit});
+    }
+    if (told_.size() > 400) told_.clear();
+    return out;
 }
 
 // ------------------------------------------------------------------ GaleKey
@@ -795,32 +1016,56 @@ void GaleKey::key_standing(const KeyItem& it, const std::string& mode, std::func
 void GaleKey::worker() {
     for (;;) {
         Job j;
-        bool poll = false, settle = false;
+        bool poll = false, settle = false, heard = false;
         {
             std::unique_lock<std::mutex> lk(mu_);
-            auto ready = [this] { return stop_ || !jobs_.empty() || settle_now_; };
+            auto ready = [this] { return stop_ || !jobs_.empty() || settle_now_ || heard_kick_; };
             // The radio's channel every poll_ms_; while a frame is unsettled,
-            // status at least every settle_retry_ms_.
+            // status at least every settle_retry_ms_; a received burst's
+            // second heard read when it is due.
             int wait_ms = poll_ms_;
             if (!unsettled_.empty()) wait_ms = wait_ms > 0 ? std::min(wait_ms, settle_retry_ms_) : settle_retry_ms_;
+            auto heard_due = [this] {
+                const auto now = std::chrono::steady_clock::now();
+                for (auto& w : heard_waits_)
+                    if (w.next <= now) return true;
+                return false;
+            };
+            if (!heard_waits_.empty() && !heard_kick_) {
+                auto next = heard_waits_.front().next;
+                for (auto& w : heard_waits_) next = std::min(next, w.next);
+                const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         next - std::chrono::steady_clock::now()).count() + 1;
+                if (ms <= 1) heard_kick_ = true;
+                else wait_ms = static_cast<int>(wait_ms > 0 ? std::min<long long>(wait_ms, ms) : ms);
+            }
             bool timed_out = false;
             if (wait_ms > 0) {
                 timed_out = !cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), ready);
             } else {
                 // A poll interval set while waiting wakes the wait too.
-                cv_.wait(lk, [this] { return stop_ || !jobs_.empty() || settle_now_ || poll_ms_ > 0; });
-                if (!stop_ && jobs_.empty() && !settle_now_) continue;
+                cv_.wait(lk, [&] { return ready() || poll_ms_ > 0; });
+                if (!stop_ && jobs_.empty() && !settle_now_ && !heard_kick_) continue;
             }
             if (stop_) return;
-            if (settle_now_ || (timed_out && !unsettled_.empty())) {
+            if (heard_kick_ || heard_due()) {
+                heard_kick_ = false;
+                heard = true;
+            } else if (settle_now_ || (timed_out && !unsettled_.empty())) {
                 settle = true;  // its status read is the poll's too
                 settle_now_ = false;
             } else if (timed_out) {
                 poll = true;
-            } else {
+            } else if (!jobs_.empty()) {
                 j = std::move(jobs_.front());
                 jobs_.pop_front();
+            } else {
+                continue;
             }
+        }
+        if (heard) {
+            heard_pass();
+            continue;
         }
         if (settle) {
             settle_pass();
@@ -996,9 +1241,97 @@ void GaleKey::set_sis(std::shared_ptr<SisControllerLink> sis) {
                 std::lock_guard<std::mutex> g(mu_);
                 f = sis_rx_;
             }
-            if (f) f(in);
-            else note("", "SIS " + in.service + ": an S_UNIDATA_INDICATION came before the core was ready; dropped");
+            if (f) {
+                f(in);
+                // The row is stored: now how it was heard, from status, on our thread.
+                heard_wait(in.service, sha256_hex(in.data));
+            } else {
+                note("", "SIS " + in.service + ": an S_UNIDATA_INDICATION came before the core was ready; dropped");
+            }
         });
+    // The heard list's floors: read status once at start.
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        heard_kick_ = true;
+    }
+    cv_.notify_all();
+}
+
+void GaleKey::set_sis_heard(SisHeard h) {
+    std::lock_guard<std::mutex> g(mu_);
+    sis_heard_ = std::move(h);
+}
+
+void GaleKey::heard_wait(const std::string& service, const std::string& sha256) {
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (stop_) return;
+        Wait w;
+        w.id = ++heard_n_;
+        w.service = service;
+        w.sha256 = sha256;
+        w.next = std::chrono::steady_clock::now();
+        heard_waits_.push_back(std::move(w));
+        heard_kick_ = true;
+    }
+    cv_.notify_all();
+}
+
+size_t GaleKey::heard_waiting() {
+    std::lock_guard<std::mutex> g(mu_);
+    return heard_waits_.size();
+}
+
+void GaleKey::heard_pass() {
+    std::vector<HeardWait> waits;
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        for (auto& w : heard_waits_) waits.push_back(HeardWait{w.id, w.service, w.sha256, w.next <= now && w.reads >= 1});
+        if (waits.empty() && matcher_.known()) return;
+    }
+    // status.heard (greybeard-ale station-controller.md): the last 20 bursts heard, newest first.
+    GaleKeyReply st = status();
+    const bool answered = st.answered && st.ok;
+    std::vector<std::string> lines;
+    std::vector<std::tuple<std::string, std::string, Reception>> out;
+    SisHeard f;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        std::vector<HeardMatcher::Taken> taken;
+        if (answered) {
+            bool has_list = false;
+            const auto entries = heard_entries(st.body, &has_list);
+            if (!has_list && !waits.empty()) lines.push_back("the station controller's status has no heard list");
+            taken = matcher_.take(entries, waits, &lines);
+        }
+        for (auto& t : taken)
+            for (auto it = heard_waits_.begin(); it != heard_waits_.end(); ++it)
+                if (it->id == t.id) {
+                    out.emplace_back(it->service, it->sha256, reception_of(t.entry));
+                    heard_waits_.erase(it);
+                    break;
+                }
+        for (auto it = heard_waits_.begin(); it != heard_waits_.end();) {
+            const bool snap = std::any_of(waits.begin(), waits.end(), [&](const HeardWait& w) { return w.id == it->id; });
+            if (!snap || it->next > now) {
+                ++it;
+                continue;
+            }
+            if (++it->reads >= 2) {
+                out.emplace_back(it->service, it->sha256,
+                                 reception_none(it->service, answered ? heard_none_why(it->service) : kHeardNoAnswer));
+                it = heard_waits_.erase(it);
+            } else {
+                it->next = now + std::chrono::milliseconds(kHeardRecheckMs);
+                ++it;
+            }
+        }
+        f = sis_heard_;
+    }
+    for (auto& l : lines) note("", l);
+    for (auto& [svc, sha, r] : out)
+        if (f) f(svc, sha, r);
 }
 
 void GaleKey::settle(const std::vector<KeyItem>& asked, const std::string& because) {

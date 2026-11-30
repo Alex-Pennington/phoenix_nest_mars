@@ -1690,6 +1690,22 @@ void write_inbox_extras(JsonWriter& w, Core& core, const Message& m, bool read) 
         } else {
             note = "Sent in the clear: nothing to decode.";
         }
+        // How its burst was heard (docs/api.md, In box, "reception"): the
+        // stored block, and data rate and interleave from it.
+        auto rec = core.reception(m.id);
+        std::string data_rate, interleave, props_note = "the station controller does not report data rate or interleave for this row";
+        JsonValue rb;
+        if (rec && parse_json(rec->block, rb) && rb.is_object()) {
+            if (const JsonValue* x = rb.get("rate_bps"); x && x->type == JsonValue::Type::Number)
+                data_rate = std::to_string(static_cast<long long>(x->n + 0.5)) + " bps";
+            if (const JsonValue* x = rb.get("interleave"); x && x->type == JsonValue::Type::String)
+                interleave = x->s == "S" ? "short" : x->s == "L" ? "long" : "";
+            props_note = rec->report == "controller" ? "from the station controller's report of this burst"
+                         : rec->report == "capture"  ? "from the capture's listing"
+                                                     : "the station controller gave no report of this burst";
+        } else {
+            rec.reset();
+        }
         w.begin_object("props")
             .field("precedence", acp127::prec_name(it.parsed && it.rm.prec ? it.rm.prec : m.prec))
             .field("compress", false)
@@ -1698,11 +1714,13 @@ void write_inbox_extras(JsonWriter& w, Core& core, const Message& m, bool read) 
             .field("source", m.src)
             .field("destination", m.dst)
             .field("ale", m.direction == "in" ? m.src : m.dst)
-            .field("data_rate", "")
-            .field("interleave", "")
+            .field("data_rate", data_rate)
+            .field("interleave", interleave)
             .field("checksum", digest::check_name(digest::check(m.body)))
-            .field("props_note", "data rate and interleave belong to the modem; the core doesn't see them")
+            .field("props_note", props_note)
             .end_object();
+        if (rec) w.raw("reception", rec->block);
+        else w.field_null("reception");
         w.field("decoded", decoded).field("decoded_note", note).field("corrected_text", it.f.corrected);
     } catch (const std::exception& e) {
         w.field("inbox_error", e.what());

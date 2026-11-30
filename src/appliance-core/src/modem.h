@@ -15,6 +15,14 @@ struct ModemDecode {
     // The capture's own sidecar (CAPTURE.json): the channel it was heard on, by
     // label, and its service, when the engine wrote them. Never a dial.
     std::string label, service;
+    // How it was heard (docs/api.md, In box, "reception"). live: an
+    // S_UNIDATA_INDICATION, whose report comes later from the controller's
+    // status; else a capture, whose listing entry and sidecar give these.
+    bool live = false;
+    std::string mode, interleave, radio;  // "" for none
+    bool has_rate = false, has_quality = false;
+    double rate_bps = 0, quality_db = 0;
+    double start_unix = -1, end_unix = -1;  // the burst in the capture; -1 not known
 };
 
 class ModemDriver {

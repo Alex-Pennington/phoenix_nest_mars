@@ -211,6 +211,81 @@ struct SisIndication;
 enum class SisOutcome { keyed, refused, unknown };
 constexpr const char* kSisResultUnknown = "result unknown: check the log before resending";
 
+// ---- How a received burst was heard (docs/api.md, In box, "reception").
+// Data link, Network management. No field ever holds a frequency: a label
+// that reads as one is dropped.
+
+// One entry of gale-rx's status.heard (greybeard-ale docs/station-controller.md).
+struct HeardEntry {
+    long long seq = 0, bytes = -1, delivered = 0;
+    std::string boot, sha256, service;
+    std::string channel, radio, waveform, mode, interleave;  // "" for none or null
+    std::string carrier_utc, last_data_utc, no_carrier_utc;  // "" for none
+    bool has_rate = false, has_quality = false;
+    double rate_bps = 0, quality_db = 0;
+};
+// status.heard as read, newest first: every entry with a seq, a boot and a
+// 64-hex sha256. *has_list: the reply carries a heard array at all.
+std::vector<HeardEntry> heard_entries(const JsonValue& status_body, bool* has_list = nullptr);
+
+// The reception block, as get shows it and the core stores it.
+struct Reception {
+    std::string report;  // "controller", "capture" or "none"
+    std::string why;     // report none only
+    std::string service, channel, radio, waveform, mode, interleave, start_utc, end_utc;  // "" is null
+    bool has_rate = false, has_quality = false;
+    double rate_bps = 0, quality_db = 0;
+};
+constexpr const char* kNoQuality = "the modem does not report quality";
+constexpr const char* kHeardWaiting = "no report yet: the controller's status is read at once and again 2 s later";
+constexpr const char* kHeardNoAnswer = "the controller's status did not answer";
+// "the controller's status named no burst with this sha256 on S"
+std::string heard_none_why(const std::string& service);
+std::string reception_json(const Reception& r);
+Reception reception_of(const HeardEntry& e);  // report controller
+Reception reception_none(const std::string& service, const std::string& why);
+// rate_bps and interleave from a mode of digits and S or L ("600S"); false when it is not one.
+bool mode_rate(const std::string& mode, double* rate_bps, std::string* interleave);
+// Text another program gave as a label or name: itself, or "" when it names a frequency.
+std::string label_only(const std::string& s);
+// unix seconds as "YYYY-MM-DDTHH:MM:SS.mmmZ"; "" for none (t <= 0).
+std::string iso_utc_ms(double t);
+
+// One indication waiting for its heard entry. final: this read is its last.
+struct HeardWait {
+    unsigned long long id = 0;
+    std::string service, sha256;
+    bool final = false;
+};
+
+// The match (docs/api.md, "reception", "The match"). Per service, the k-th
+// indication pairs with the k-th entry delivered (delivered > 0) in that
+// service and the current boot whose seq is above the last one taken, oldest
+// seq first; its sha256 must match. Waits are taken in their order: one
+// that is not final and not matched holds back the later ones of its service.
+class HeardMatcher {
+public:
+    struct Taken {
+        unsigned long long id = 0;
+        HeardEntry entry;
+    };
+    // One answered status. waits: oldest first. log: lines for the log.
+    std::vector<Taken> take(const std::vector<HeardEntry>& heard, const std::vector<HeardWait>& waits,
+                            std::vector<std::string>* log);
+    bool known() const { return known_; }
+    const std::string& boot() const { return boot_; }
+    long long floor(const std::string& service) const {
+        auto it = floor_.find(service);
+        return it == floor_.end() ? 0 : it->second;
+    }
+
+private:
+    bool known_ = false;
+    std::string boot_;
+    std::map<std::string, long long> floor_;
+    std::map<std::string, bool> told_;  // "boot|seq" already logged as refused or passed over
+};
+
 class GaleKey {
 public:
     // outbox_dir: where the bursts are (gale-key is given absolute paths).
@@ -353,6 +428,19 @@ public:
     // One that comes before this is set is logged and dropped.
     using SisRx = std::function<void(const SisIndication& in)>;
     void set_sis_rx(SisRx r);
+    // How each indication was heard (docs/api.md, "reception"). After the
+    // core has the row (SisRx returned), status is read on this object's
+    // thread at once and again kHeardRecheckMs later; the answer is given
+    // once per indication: report controller with the matched entry, or
+    // report none with why after the second read. Called on this object's
+    // thread with no lock of ours held.
+    using SisHeard = std::function<void(const std::string& service, const std::string& sha256, const Reception& r)>;
+    void set_sis_heard(SisHeard h);
+    // An indication on service's socket, with its U_PDU's sha256, waits for
+    // its heard entry. Called by the SIS receive path; public for tests.
+    void heard_wait(const std::string& service, const std::string& sha256);
+    size_t heard_waiting();
+    static constexpr int kHeardRecheckMs = 2000;
     // Frames handed down whose answer nobody is waiting for (the core stopped
     // before it came): each is settled from the controller's status.last
     // under the frame's sha256, on this object's thread, through the SIS
@@ -449,6 +537,20 @@ private:
     bool settle_now_ = false;
     int settle_wait_s_ = 270, settle_retry_ms_ = 2000;  // the link's (SisLinkConfig)
     void settle_pass();  // on the worker thread
+
+    // How received bursts were heard (set_sis_heard).
+    struct Wait {
+        unsigned long long id = 0;
+        std::string service, sha256;
+        int reads = 0;
+        std::chrono::steady_clock::time_point next{};
+    };
+    std::deque<Wait> heard_waits_;
+    unsigned long long heard_n_ = 0;
+    bool heard_kick_ = false;  // a wait came, or the floors are to be read
+    HeardMatcher matcher_;
+    SisHeard sis_heard_;
+    void heard_pass();  // on the worker thread
 
     std::shared_ptr<GaleKeyLink> link_;
     std::string outbox_;
