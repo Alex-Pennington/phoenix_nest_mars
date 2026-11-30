@@ -392,8 +392,8 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
         std::tie(it.frame_ack, it.frame_ack_reason) = frame_ack_of(bv, r.m.id);
         auto rc = bv.receipts.find(r.m.id);
         if (rc != bv.receipts.end()) it.receipt_id = rc->second;
-        // As qsl send=Y gates it: ACP 127 form, not an unverified decode, no live receipt.
-        it.takes_receipt = it.parsed && r.m.state != "unverified" && it.receipt_id.empty();
+        // As qsl send=Y gates it: received for us (mine), ACP 127 form, no live receipt.
+        it.takes_receipt = it.mine && it.parsed && it.receipt_id.empty();
     }
     return it;
 }
@@ -933,11 +933,20 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     std::string not_sent, receipt_id;
     if (send) {
         hold.lock();
-        // Plain or framed alike: a PNA1 row's body is the frame's payload, the ACP 127 text.
-        if (!received::parse(r->m.body, rm, nullptr)) {
-            not_sent = "only ACP 127 traffic takes a QSL receipt";
-        } else if (r->m.state == "unverified") {
+        // Only a message received for this station takes a receipt (docs/api.md,
+        // qsl): the row's state first. Plain or framed alike: a PNA1 row's body is
+        // the frame's payload, the ACP 127 text.
+        const bool acp127 = received::parse(r->m.body, rm, nullptr);
+        if (r->m.state == "unverified") {
             not_sent = "an unverified modem decode takes no receipt; K the message the core read from it";
+        } else if (r->m.state == "garbled") {
+            not_sent = "it was heard garbled; ask for a repeat, and K the good copy";
+        } else if (r->m.state == "overheard") {
+            not_sent = "it was not addressed to this station (overheard); no receipt is ours to send";
+        } else if (r->m.state != "received") {
+            not_sent = "it was not received for this station (" + r->m.state + "); no receipt is ours to send";
+        } else if (!acp127) {
+            not_sent = "only ACP 127 traffic takes a QSL receipt";
         } else if (auto live = live_receipt(db, r->m.id)) {
             receipt_id = live->first;
             not_sent = "a receipt for it was already sent: " + live->first + " is " + live->second;
@@ -1638,6 +1647,8 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
         Stmt s(db.get(), "SELECT sent_id FROM part_asks WHERE sent_id <> ''");
         while (s.step()) part_sent.insert(s.text(0));
     }
+    const BbsView bv = bbs_view(db);
+    const std::string me = core.station();
     auto qsl_answered = [&](const std::string& id) {
         Stmt s(db.get(), "SELECT 1 FROM events WHERE text LIKE ? LIMIT 1");
         s.bind(1, "%(QSL " + id + ")%");
@@ -1665,7 +1676,8 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
             ++kept["on_qru"];
             return true;
         }
-        if (f.done == "processed" && r.m.state == "received" && r.m.id.compare(0, 6, "PLAIN-") == 0 && !f.qsl_at &&
+        // Owed: processed, and it still takes a receipt (plain or framed, ours, none live).
+        if (f.done == "processed" && !f.qsl_at && make_item(r, flags, bv, me).takes_receipt &&
             !qsl_answered(r.m.id)) {
             ++kept["owed_qsl"];
             return true;
