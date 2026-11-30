@@ -9,8 +9,8 @@ LoopbackModem::LoopbackModem(int bps) : bps_(bps) {}
 LoopbackModem::~LoopbackModem() { stop(); }
 
 void LoopbackModem::connect(LoopbackModem& a, LoopbackModem& b) {
-    a.peers_ = {&b};
-    b.peers_ = {&a};
+    a.peers_ = {b.port_};
+    b.peers_ = {a.port_};
 }
 
 void LoopbackModem::share(const std::vector<LoopbackModem*>& all) {
@@ -19,20 +19,27 @@ void LoopbackModem::share(const std::vector<LoopbackModem*>& all) {
         m->channel_ = channel;
         m->peers_.clear();
         for (auto* o : all)
-            if (o != m) m->peers_.push_back(o);
+            if (o != m) m->peers_.push_back(o->port_);
     }
 }
 
 void LoopbackModem::start(Callbacks cb) {
     {
-        std::lock_guard<std::mutex> g(cb_mu_);
-        cb_ = std::move(cb);
+        std::lock_guard<std::recursive_mutex> g(port_->mu);
+        port_->cb = std::move(cb);
+        port_->open = true;
     }
     running_ = true;
     worker_ = std::thread([this] { run(); });
 }
 
 void LoopbackModem::stop() {
+    {
+        // Waits for a peer's delivery under way, and takes no more.
+        std::lock_guard<std::recursive_mutex> g(port_->mu);
+        port_->open = false;
+        port_->cb = Callbacks{};
+    }
     if (!running_.exchange(false)) return;
     cv_.notify_all();
     if (worker_.joinable()) worker_.join();
@@ -61,15 +68,11 @@ void LoopbackModem::deliver(const std::string& bytes) {
     }
     std::unique_lock<std::mutex> on_air;
     if (channel_) on_air = std::unique_lock<std::mutex>(*channel_);
-    for (auto* peer : peers_) {
-        Callbacks cb;
-        {
-            std::lock_guard<std::mutex> g(peer->cb_mu_);
-            cb = peer->cb_;
-        }
+    for (auto& peer : peers_) {
+        std::lock_guard<std::recursive_mutex> g(peer->mu);
+        if (!peer->open || !peer->cb.on_rx) continue;
         // Deliver in small chunks, as a modem data port does.
-        for (size_t off = 0; off < b.size(); off += 7)
-            if (cb.on_rx) cb.on_rx(b.substr(off, 7));
+        for (size_t off = 0; off < b.size(); off += 7) peer->cb.on_rx(b.substr(off, 7));
     }
 }
 
@@ -99,8 +102,8 @@ void LoopbackModem::run() {
         sending_ = false;
         Callbacks cb;
         {
-            std::lock_guard<std::mutex> g(cb_mu_);
-            cb = cb_;
+            std::lock_guard<std::recursive_mutex> g(port_->mu);
+            cb = port_->cb;
         }
         if (cb.on_tx_done) cb.on_tx_done(ok, err);
     }

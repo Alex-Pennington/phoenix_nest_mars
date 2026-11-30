@@ -9,6 +9,8 @@
 #include "check.h"
 #include "services_fixture.h"
 
+#include <sqlite3.h>
+
 #include <atomic>
 #include <chrono>
 #include <ctime>
@@ -238,6 +240,35 @@ int main() {
         auto nets = again.net_list(10);
         CHECK(nets.size() == 1 && nets[0].checkins.size() == 3 && nets[0].closed_at > 0);
         CHECK(!again.log_list(0, INT64_MAX, 500).empty());
+    }
+
+    // The book shares its file with the store, which writes from the core's
+    // own threads. A write of the store's landing between a net_open's reads
+    // and writes doesn't fail it: in WAL a connection still reading an older
+    // snapshot can't write, and SQLite says so at once (SQLITE_BUSY, no wait).
+    // The clock is read inside net_open, so it lands the store's write there
+    // (phoenix_nest_mars#9: test_sched:291, "not done: sqlite step").
+    {
+        std::string db = (dir / "shared.db").string();
+        Ops o("NCS-A", db);
+        sqlite3* store = nullptr;
+        CHECK(sqlite3_open(db.c_str(), &store) == SQLITE_OK);
+        sqlite3_busy_timeout(store, 2000);
+        CHECK(sqlite3_exec(store, "CREATE TABLE store_writes(n INTEGER)", nullptr, nullptr, nullptr) == SQLITE_OK);
+        int writes = 0;
+        o.set_clock([&] {
+            if (sqlite3_exec(store, "INSERT INTO store_writes VALUES(1)", nullptr, nullptr, nullptr) == SQLITE_OK) ++writes;
+            return static_cast<int64_t>(std::time(nullptr));
+        });
+        std::string err, id;
+        try {
+            id = o.net_open("BIG NET", {"STA-B", "STA-C"}, true, "", "", &err);
+        } catch (const std::exception& e) {
+            err = e.what();
+        }
+        if (id.empty()) std::cout << "net_open with a store write inside it: " << err << "\n";
+        CHECK(!id.empty() && o.net_get(id) && o.net_get(id)->name == "BIG NET" && writes > 0);
+        sqlite3_close(store);
     }
 
     fs::remove_all(dir);

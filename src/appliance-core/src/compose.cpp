@@ -137,13 +137,50 @@ bool valid_datetime(const std::string& s) {
 // by a number. Channel designators (M900) and temperatures (17.0C) pass.
 // The text with the cipher-group lines of any sealed block taken out: the
 // lines after a "GR n" line whose every word is a well-formed group.
+// A station card's FP line is taken out too: four groups of four letters and
+// figures from the fingerprint alphabet (station.cpp, kB32) read at random as a
+// number and a unit ("3MC4", "47HZ"), and a station whose keys made one could
+// never send its card (phoenix_nest_mars#9). A startup bundle names its
+// signer's fingerprint the same way ("SIGNER NCS-A 3MC4 ..."), and carries the
+// signer's card: its SIGNER line, and a card FP line in a later part whose
+// card head went in the part before, are taken out inside a bundle too. So are
+// a member handout's KEYMASTER and MEMBER lines: handout_import takes a handout
+// that came as a message.
+static bool fingerprint_at(const std::string& l, size_t at) {
+    static const std::string kFpChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    if (l.size() != at + 19) return false;
+    for (size_t i = at; i < l.size(); ++i)
+        if ((i - at) % 5 == 4 ? l[i] != ' ' : kFpChars.find(l[i]) == std::string::npos) return false;
+    return true;
+}
+
+static bool card_fp_line(const std::string& l) { return l.compare(0, 3, "FP ") == 0 && fingerprint_at(l, 3); }
+
+// "<key> <station> <fingerprint>": one word for the station, as bundle.cpp
+// writes SIGNER and station.cpp KEYMASTER and MEMBER.
+static bool station_fp_line(const std::string& l, const std::string& key) {
+    const size_t at = key.size() + 1;
+    if (l.size() <= at || l.compare(0, key.size(), key) != 0 || l[key.size()] != ' ') return false;
+    size_t sp = l.find(' ', at);
+    return sp != std::string::npos && sp > at && fingerprint_at(l, sp + 1);
+}
+
 static std::string without_cipher_groups(const std::string& text) {
     std::string out, line;
-    bool in_groups = false;
+    bool in_groups = false, in_card = false, in_bundle = false, in_handout = false;
     std::istringstream in(text);
     while (std::getline(in, line)) {
         std::string l = line;
         if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l == "PNA STATION CARD 1") in_card = true;
+        if (in_card && l == "END") in_card = false;
+        if (l == "PNA STARTUP BUNDLE 1") in_bundle = true;
+        if (in_bundle && (l == "END BUNDLE" || l.compare(0, 9, "END PART ") == 0 || l == "END PART")) in_bundle = false;
+        if ((in_card || in_bundle) && card_fp_line(l)) continue;
+        if (in_bundle && station_fp_line(l, "SIGNER")) continue;
+        if (l == "PNA MEMBER HANDOUT 1") in_handout = true;
+        if (in_handout && l == "END HANDOUT") in_handout = false;
+        if (in_handout && (station_fp_line(l, "KEYMASTER") || station_fp_line(l, "MEMBER"))) continue;
         if (in_groups) {
             std::vector<std::string> g;
             std::istringstream ws(l);
@@ -160,7 +197,10 @@ static std::string without_cipher_groups(const std::string& text) {
         // Random groups otherwise trip the check ("JNFREQY9" reads as FREQ
         // and a number), and a NET_TAPE copy to a member failed at random.
         parts::Head ph;
-        if (parts::head(l, ph)) in_groups = true;
+        if (parts::head(l, ph)) {
+            in_groups = true;
+            if (ph.kind == "BUNDLE") in_bundle = true;  // a later part starts with no bundle head
+        }
         out += line + "\n";
     }
     return out;

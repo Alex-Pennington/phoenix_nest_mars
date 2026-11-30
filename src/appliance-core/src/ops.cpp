@@ -543,9 +543,16 @@ std::string Ops::net_open(const std::string& name, const std::vector<std::string
             if (std::find(calls.begin(), calls.end(), c) == calls.end() && c != station_) calls.push_back(c);
     exec("INSERT OR IGNORE INTO ops_meta(key, value) VALUES('net', 0)");
     exec("UPDATE ops_meta SET value = value + 1 WHERE key = 'net'");
-    Stmt q(db_, "SELECT value FROM ops_meta WHERE key = 'net'");
-    q.step();
-    std::string id = "NET-" + std::to_string(q.i64(0));
+    // The read ends here, before the writes below. A statement left on its row
+    // holds this connection's read open, and in WAL a connection reading an
+    // older snapshot than the file's can't write: a store write landing in
+    // between failed the net at once (SQLITE_BUSY, phoenix_nest_mars#9).
+    std::string id;
+    {
+        Stmt q(db_, "SELECT value FROM ops_meta WHERE key = 'net'");
+        q.step();
+        id = "NET-" + std::to_string(q.i64(0));
+    }
     std::string control = ncs.empty() ? station_ : canonical(ncs);
     Stmt(db_, "INSERT INTO nets(id, name, ncs, exercise, opened_at, roster, note, channel) VALUES(?,?,?,?,?,?,?,?)")
         .bind(1, id)
