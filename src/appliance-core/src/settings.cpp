@@ -158,7 +158,7 @@ std::vector<Row> make_table() {
                    "gps-status", "health-file", "engine-status", "lqa-db", "favourites", "own-address", "scan-plan",
                    "radio-file", "radio-recordings", "radio-table", "store-root", "terminal-dir", "modem-rx", "modem-rx-fallback",
                    "keying-file", "web-root",
-                   "rx-schedule-dir", "services-dir"})
+                   "rx-schedule-dir", "services-dir", "roundtrip-dir", "roundtrip-trigger"})
         t.push_back(locked(k, "Paths", k));
     for (auto k : {"api-port", "web-port", "s5066-port", "appa-port"}) t.push_back(locked(k, "Ports", k, "int"));
     for (auto k : {"link", "link-socket", "scan-via", "link-poll-ms", "tuner-socket", "controller-socket", "controller-timeout-ms",

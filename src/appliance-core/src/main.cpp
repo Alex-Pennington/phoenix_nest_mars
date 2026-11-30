@@ -5,6 +5,7 @@
 //
 // See README.md for every option.
 #include "api_server.h"
+#include "api_roundtrip.h"
 #include "web_server.h"
 #include "net.h"
 #include "bbs.h"
@@ -165,6 +166,11 @@ void usage() {
         "  --rx-schedule-dir DIR  write gale-rx's net_schedule.txt and slot-channels.txt\n"
         "                        there from the net schedules, on every change (default:\n"
         "                        none written; docs/formats.md)\n"
+        "  --roundtrip-dir DIR   greybeard-ale's round-trip test summaries, read by\n"
+        "                        roundtrip_status (default /var/lib/gale-roundtrip)\n"
+        "  --roundtrip-trigger PATH  the file roundtrip_start creates to start\n"
+        "                        gale-roundtrip.service through its path unit (default\n"
+        "                        /run/gale-roundtrip/start)\n"
         "  --lock KIND           refuse every change to a kind of record from the kiosk\n"
         "                        (repeatable): channels, schedule, book, key-tape, cipher,\n"
         "                        cards, handouts, forms, guide, bbs-rules\n"
@@ -238,6 +244,7 @@ std::map<std::string, std::string> g_service_words, g_service_own;
 std::string g_scan_via = "controller";  // --scan-via: controller (with link = controller) or scanner  // --SERVICE-words, --SERVICE-own-address
 std::string g_tuner_socket;
 std::string g_rx_schedule_dir;          // ask 28: "" writes no gale-rx schedule file
+RoundtripConfig g_roundtrip;            // --roundtrip-dir, --roundtrip-trigger
 std::vector<std::string> g_lock_kinds;  // ask 26: kinds of record the host locked
 std::string g_gale_key_socket = kControllerSocket;  // the controller's socket (old name kept)
 int g_gale_key_timeout_ms = kControllerTimeoutMs;
@@ -502,6 +509,8 @@ int main(int argc, char** argv) {
             else if (a == "--acks") acks = true;
             else if (a == "--no-link-gate") link_gate = false;
             else if (a == "--rx-schedule-dir") g_rx_schedule_dir = next();
+            else if (a == "--roundtrip-dir") g_roundtrip.dir = next();
+            else if (a == "--roundtrip-trigger") g_roundtrip.trigger = next();
             else if (a == "--lock") g_lock_kinds.push_back(next());
             else if (a == "--world" || a == "--tx-world" || a == "--services" || a == "--ptt-line" || a == "--cat-ptt" ||
                      a == "--engineering-readouts" || a == "--keying-file" || a == "--book-auto-add-heard") {
@@ -685,6 +694,7 @@ int main(int argc, char** argv) {
         if (vp.captures.empty()) vp.captures = captures;
         vp.captures_fallback = captures_fallback;
         sv::set_paths(vp);
+        set_roundtrip_config(g_roundtrip);
     }
     {
         // The service tables, as read above.
