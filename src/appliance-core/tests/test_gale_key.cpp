@@ -381,6 +381,103 @@ int main() {
     fs::create_directories(base);
     const fs::path sock = base / "control.sock";
 
+    // ---- reception: status.heard read, and the match (docs/api.md, In box, "reception"). Every
+    //      label and name is made up; a dial in any field is dropped.
+    {
+        auto entry = [](long long seq, const std::string& boot, const std::string& data, const std::string& service,
+                        long long delivered, const std::string& extra = "") {
+            return "{\"seq\":" + std::to_string(seq) + ",\"boot\":\"" + boot + "\",\"sha256\":\"" + sha256_hex(data) +
+                   "\",\"bytes\":" + std::to_string(data.size()) + ",\"service\":\"" + service +
+                   "\",\"delivered\":" + std::to_string(delivered) + extra + "}";
+        };
+        auto heard = [](const std::vector<std::string>& es) {  // newest first
+            std::string t = "{\"ok\":true,\"heard\":[";
+            for (size_t i = 0; i < es.size(); ++i) t += (i ? "," : "") + es[i];
+            JsonValue v;
+            parse_json(t + "]}", v);
+            return heard_entries(v);
+        };
+        auto wait = [](unsigned long long id, const std::string& svc, const std::string& data, bool final = false) {
+            return HeardWait{id, svc, sha256_hex(data), final};
+        };
+        // Parsing: the fields, a dial dropped, malformed entries left out.
+        {
+            JsonValue v;
+            const std::string good = entry(1, "B", "X", "mars", 1,
+                                           ",\"channel\":\"CH-A\",\"radio\":\"7102 kHz\",\"waveform\":\"110A\",\"mode\":\"600S\","
+                                           "\"rate_bps\":600,\"interleave\":\"S\",\"quality_db\":null,"
+                                           "\"carrier_utc\":\"2099-01-01T00:00:00.000Z\",\"no_carrier_utc\":\"2099-01-01T00:00:02.000Z\"");
+            parse_json("{\"heard\":[" + good + ",{\"seq\":2,\"boot\":\"B\",\"sha256\":\"short\"},{\"boot\":\"B\"}]}", v);
+            bool has_list = false;
+            auto es = heard_entries(v, &has_list);
+            CHECK(has_list && es.size() == 1);
+            if (!es.empty()) {
+                CHECK(es[0].channel == "CH-A" && es[0].radio.empty() && es[0].mode == "600S" && es[0].has_rate &&
+                      es[0].rate_bps == 600 && es[0].interleave == "S" && !es[0].has_quality);
+                Reception r = reception_of(es[0]);
+                CHECK(r.report == "controller" && r.start_utc == "2099-01-01T00:00:00.000Z" &&
+                      r.end_utc == "2099-01-01T00:00:02.000Z");
+                JsonValue b;
+                CHECK(parse_json(reception_json(r), b) && str(b, "channel") == "CH-A" && b.get("radio") &&
+                      b.get("radio")->type == JsonValue::Type::Null && str(b, "quality_note") == kNoQuality);
+            }
+            parse_json("{\"ok\":true}", v);
+            heard_entries(v, &has_list);
+            CHECK(!has_list);
+            double rate = 0;
+            std::string il;
+            CHECK(mode_rate("1200L", &rate, &il) && rate == 1200 && il == "L");
+            CHECK(!mode_rate("110A", &rate, &il) && !mode_rate("S", &rate, &il));
+            CHECK(heard_none_why("mars") == "the controller's status named no burst with this sha256 on mars");
+            CHECK(iso_utc_ms(4102444801.25) == "2100-01-01T00:00:01.250Z" && iso_utc_ms(0).empty());
+            JsonValue n;
+            CHECK(parse_json(reception_json(reception_none("mars", kHeardNoAnswer)), n) && str(n, "report") == "none" &&
+                  str(n, "waveform") == "110A (assumed)" && str(n, "why") == kHeardNoAnswer);
+        }
+        // At start the newest delivered seq is the floor: an older entry is never taken.
+        {
+            HeardMatcher m;
+            std::vector<std::string> log;
+            auto es = heard({entry(3, "B1", "OLD", "mars", 1), entry(2, "B1", "OLDER", "mars", 1)});
+            CHECK(m.take(es, {}, &log).empty() && m.known() && m.floor("mars") == 3 && m.boot() == "B1");
+            CHECK(m.take(es, {wait(1, "mars", "OLD", true)}, &log).empty());
+            // Seq order, oldest first: the same bytes twice are taken in order.
+            es = heard({entry(5, "B1", "SAME", "mars", 1), entry(4, "B1", "SAME", "mars", 1), entry(3, "B1", "OLD", "mars", 1)});
+            auto t = m.take(es, {wait(2, "mars", "SAME"), wait(3, "mars", "SAME")}, &log);
+            CHECK(t.size() == 2 && t[0].id == 2 && t[0].entry.seq == 4 && t[1].id == 3 && t[1].entry.seq == 5);
+            CHECK(m.floor("mars") == 5);
+            // The sha256 tells two close bursts apart, past an entry the core never took.
+            es = heard({entry(8, "B1", "TWO", "mars", 1), entry(7, "B1", "ONE", "mars", 1), entry(6, "B1", "LOST", "mars", 1)});
+            t = m.take(es, {wait(4, "mars", "ONE"), wait(5, "mars", "TWO")}, &log);
+            CHECK(t.size() == 2 && t[0].entry.seq == 7 && t[1].entry.seq == 8);
+            CHECK(std::any_of(log.begin(), log.end(), [](const std::string& l) { return l.find("seq 6") != std::string::npos; }));
+            // delivered 0 is not taken yet, and holds the later waits of its service back.
+            es = heard({entry(10, "B1", "LATER", "mars", 1), entry(9, "B1", "FIRST", "mars", 0)});
+            CHECK(m.take(es, {wait(6, "mars", "FIRST"), wait(7, "mars", "LATER")}, &log).empty());
+            t = m.take(es, {wait(6, "mars", "FIRST", true), wait(7, "mars", "LATER")}, &log);
+            CHECK(t.size() == 1 && t[0].id == 7 && t[0].entry.seq == 10);
+            // Another service's entry under the burst's sha256: refused and logged.
+            log.clear();
+            es = heard({entry(11, "B1", "ELSEWHERE", "amateur", 1)});
+            CHECK(m.take(es, {wait(8, "mars", "ELSEWHERE", true)}, &log).empty());
+            CHECK(log.size() == 1 && log[0].find("names service amateur, not mars") != std::string::npos);
+            CHECK(m.floor("amateur") == 0);
+            // A new boot resets every floor.
+            log.clear();
+            es = heard({entry(1, "B2", "NEW RUN", "mars", 1), entry(10, "B1", "LATER", "mars", 1)});
+            t = m.take(es, {wait(9, "mars", "NEW RUN")}, &log);
+            CHECK(t.size() == 1 && t[0].entry.seq == 1 && m.boot() == "B2" && m.floor("mars") == 1);
+            CHECK(!log.empty() && log[0].find("started again (boot B2, was B1)") != std::string::npos);
+        }
+        // An indication already waiting at the first read: the floor sits below that many newest entries.
+        {
+            HeardMatcher m;
+            auto es = heard({entry(4, "B1", "MINE", "mars", 1), entry(3, "B1", "OLD", "mars", 1)});
+            auto t = m.take(es, {wait(1, "mars", "MINE")}, nullptr);
+            CHECK(t.size() == 1 && t[0].entry.seq == 4);
+        }
+    }
+
     // ---- the kiosk never gets a frequency: a bare Hz figure or one with a
     // unit is withheld; a burst's name or a path's number is not one.
     {
