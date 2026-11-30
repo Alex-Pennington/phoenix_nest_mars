@@ -4,13 +4,18 @@
 // the amateur service, which allows no automatic ACKs: X receives a PNA1 frame
 // holding ACP 127 text and its ACK is refused. K queues one receipt; K again
 // says "already sent", also after X restarts; a cancelled receipt lets K queue
-// a new one. Every call here is made up.
+// a new one. Only a message for this station takes one: an overheard or a
+// garbled row is refused by name, and send=N still marks it. purge keeps a
+// processed message that still takes a receipt (owed_qsl), framed or plain.
+// Every call here is made up.
 #include "../src/api_server.h"
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
 #include "check.h"
 #include "services_fixture.h"
+
+#include <sqlite3.h>
 
 #include <chrono>
 #include <filesystem>
@@ -172,6 +177,93 @@ int main() {
         CHECK(str(n, "not_sent") == "only ACP 127 traffic takes a QSL receipt");
         CHECK(outgoing(*x) == before && !flag(row(*x, bare), "takes_receipt"));
     }
+
+    // ---- overheard: not ours to answer; send=N still marks it ----
+    const std::string other =
+        "VZCZC\r\nRR TEST-AMZ DE TEST-AMY #0003 3331200\r\nR 291200Z NOV 2099\r\nFM TEST-AMY\r\nTO TEST-AMZ\r\nBT\r\n"
+        "UNCLAS\r\nFOR ANOTHER STATION\r\nBT\r\nNNNN\r\n";
+    const std::string heard = y.submit("TEST-AMZ", 'R', other, &e, SendOpts::in("amateur"));
+    CHECK(!heard.empty());
+    CHECK(wait_for([&] { auto m = x->get(heard); return m && m->state == "overheard"; }));
+    // A garbled copy of a message for us, as the core stores one (id-G...).
+    const std::string garbled = "TEST-AMY-0099-G1";
+    {
+        sqlite3* h = nullptr;
+        sqlite3_open(xdb.c_str(), &h);
+        sqlite3_busy_timeout(h, 5000);
+        sqlite3_stmt* st = nullptr;
+        sqlite3_prepare_v2(h,
+                           "INSERT INTO messages (id, direction, src, dst, prec, body, state, created_at, updated_at,"
+                           " world) VALUES (?, 'in', 'TEST-AMY', 'TEST-AMX', 'R', ?, 'garbled', 1, 1, 'amateur')",
+                           -1, &st, nullptr);
+        sqlite3_bind_text(st, 1, garbled.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_blob(st, 2, comspot.data(), static_cast<int>(comspot.size()), SQLITE_TRANSIENT);
+        CHECK(sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        sqlite3_close(h);
+    }
+    auto not_ours = [&](const std::string& mid, const std::string& why) {
+        const int before = outgoing(*x);
+        JsonValue n = call(*x, {{"cmd", "qsl"}, {"id", mid}, {"send", "Y"}});
+        CHECK(flag(n, "ok") && n.get("marked") && !flag(n, "marked") && !flag(n, "sent") && str(n, "out_id").empty());
+        CHECK(str(n, "not_sent") == why);
+        if (str(n, "not_sent") != why) std::cerr << "  not_sent: " << str(n, "not_sent") << "\n";
+        CHECK(outgoing(*x) == before);
+        JsonValue r = row(*x, mid);
+        CHECK(!flag(r, "mine") && !flag(r, "takes_receipt") && str(r, "state") != "QSL");
+        // send=N marks it: the mark is local and sends nothing.
+        JsonValue m = call(*x, {{"cmd", "qsl"}, {"id", mid}});
+        CHECK(flag(m, "ok") && flag(m, "marked") && !flag(m, "sent") && outgoing(*x) == before);
+        CHECK(str(row(*x, mid), "state") == "QSL");
+    };
+    not_ours(heard, "it was not addressed to this station (overheard); no receipt is ours to send");
+    not_ours(garbled, "it was heard garbled; ask for a repeat, and K the good copy");
+
+    // ---- purge keeps a processed framed message that still takes a receipt ----
+    const std::string owed = y.submit("TEST-AMX", 'R',
+                                      "VZCZC\r\nRR TEST-AMX DE TEST-AMY #0004 3331200\r\nBT\r\nUNCLAS\r\nOWED A RECEIPT\r\n"
+                                      "BT\r\nNNNN\r\n",
+                                      &e, SendOpts::in("amateur"));
+    CHECK(wait_for([&] { auto m = x->get(owed); return m && m->state == "received"; }));
+    CHECK(flag(row(*x, owed), "takes_receipt") && str(row(*x, owed), "frame_ack") != "not framed");
+    // Overheard ACP 127 with no QSL mark: it takes no receipt, so it is owed none.
+    std::string other2 = other;
+    other2.replace(other2.find("#0003"), 5, "#0005");
+    const std::string heard2 = y.submit("TEST-AMZ", 'R', other2, &e, SendOpts::in("amateur"));
+    CHECK(wait_for([&] { auto m = x->get(heard2); return m && m->state == "overheard"; }));
+    for (auto& mid : {owed, heard, heard2, garbled, bare})
+        CHECK(flag(call(*x, {{"cmd", "mark"}, {"id", mid}, {"state", "processed"}}), "ok"));
+    auto age = [&] {
+        sqlite3* h = nullptr;
+        sqlite3_open(xdb.c_str(), &h);
+        sqlite3_busy_timeout(h, 5000);
+        sqlite3_exec(h, "UPDATE inbox_flags SET done_at = done_at - 864000 WHERE done_at > 0", nullptr, nullptr, nullptr);
+        sqlite3_close(h);
+    };
+    age();
+    auto picked = [&](const JsonValue& p, const std::string& mid) {
+        const JsonValue* a = p.get("items");
+        if (a && a->is_array())
+            for (auto& it : a->arr)
+                if (str(it, "id") == mid) return true;
+        return false;
+    };
+    {
+        JsonValue p = call(*x, {{"cmd", "purge"}, {"dry_run", "Y"}, {"days", "1"}});
+        CHECK(flag(p, "ok"));
+        const JsonValue* k = p.get("kept");
+        const JsonValue* o = k ? k->get("owed_qsl") : nullptr;
+        CHECK(o && o->n >= 1);
+        // Owed: never picked. The rest as before: overheard and garbled (marked
+        // QSL here, and taking none) and non-ACP 127 go.
+        CHECK(!picked(p, owed));
+        CHECK(picked(p, heard) && picked(p, heard2) && picked(p, garbled) && picked(p, bare));
+    }
+    // Its receipt queued (and the QSL mark set), it is owed nothing.
+    x->set_emcon(true);
+    CHECK(flag(call(*x, {{"cmd", "qsl"}, {"id", owed}, {"send", "Y"}}), "sent"));
+    age();
+    CHECK(picked(call(*x, {{"cmd", "purge"}, {"dry_run", "Y"}, {"days", "1"}}), owed));
 
     x->stop();
     y.stop();
