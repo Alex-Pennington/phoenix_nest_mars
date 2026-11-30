@@ -110,17 +110,23 @@ public:
                                    : step == "dummy_load_clear" ? "CLEAR"
                                    : step == "ptt_line"         ? "IT KEYED"
                                    : step == "bench"            ? "y"
+                                   : step == "ale_answer"       ? "ALE ANSWER"
                                                                 : "ON AIR";
         const std::string question = step == "bench" ? "This keys the radio into the dummy load: a 1000 Hz tone for 5 s on " +
                                                            channel + " (" + service + "), PTT rts."
                                      : step == "dummy_load_clear" ? "Clear the DUMMY LOAD confirmation? Type CLEAR"
-                                                                  : "The step's question.";
+                                     : step == "ale_answer"
+                                         ? "Answer ALE calls to this station's own address, under automatic control, until "
+                                           "the run ends or it is turned off."
+                                         : "The step's question.";
         const std::string token = step == "dummy_load_clear" ? kClearToken : kToken;
         std::string confirm = R"({"kind":")" + std::string(keys ? (step == "bench" ? "bench" : "first") : "step") +
                               R"(","step":")" + step + R"(","question":")" + question + R"(","phrase":")" + phrase + "\"";
         if (keys)
             confirm += R"(,"service":")" + service + R"(","channel":")" + channel +
                        R"(","ptt":"rts","tone_hz":1000,"tone_s":5,"dial_hz":1111000)";
+        // ale_answer is for one service; a ptt or tone the controller gives is not shown.
+        if (step == "ale_answer") confirm += R"(,"service":")" + service + R"(","ptt":"rts","tone_hz":1000)";
         confirm += "}";
         return R"({"ok":true,"exit":0,"step":")" + step + R"(","token":")" + token + R"(","expires_s":)" +
                std::to_string(expires_s) + R"(,"question":")" + question + R"(","phrase":")" + phrase +
@@ -290,19 +296,31 @@ int main() {
         v = parsed(api(*core, R"({"cmd":"step_confirm","answer":"y","confirm":"Y"})"));
         CHECK(!okv(v) && contains(err_of(v), "prepare_id"));
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"tune"})"));
-        CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air");
+        CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line, first_on_air or ale_answer");
         // Near the clear's name is still not a step.
         for (const char* q : {R"({"cmd":"step_prepare","step":"dummy_load_clearx"})",
                               R"({"cmd":"step_prepare","step":"DUMMY_LOAD_CLEAR"})",
                               R"({"cmd":"step_prepare","step":"clear"})", R"({"cmd":"step_prepare","step":"dummy_load_"})",
                               R"({"cmd":"step_prepare"})"}) {
             v = parsed(api(*core, q));
-            CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air");
+            CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line, first_on_air or ale_answer");
         }
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench"})"));
         CHECK(!okv(v) && contains(err_of(v), "(service)"));
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"first_on_air"})"));
         CHECK(!okv(v) && contains(err_of(v), "(service)"));
+        // ale_answer is for one service: refused without one, nothing sent.
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"ale_answer"})"));
+        CHECK(!okv(v) && err_of(v) == "give the service the ALE answer is for (service)");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"ale_answer","service":""})"));
+        CHECK(!okv(v) && contains(err_of(v), "(service)"));
+        // Near its name is still not a step.
+        for (const char* q : {R"({"cmd":"step_prepare","step":"ale","service":"amateur"})",
+                              R"({"cmd":"step_prepare","step":"ALE_ANSWER","service":"amateur"})",
+                              R"({"cmd":"step_prepare","step":"ale_answerx","service":"amateur"})"}) {
+            v = parsed(api(*core, q));
+            CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line, first_on_air or ale_answer");
+        }
         CHECK(ctl->step_calls() == 0);
     }
 
@@ -391,6 +409,49 @@ int main() {
         // Spent: the same prepare_id never goes down twice.
         v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
         CHECK(!okv(v) && ctl->count("step") == 1);
+    }
+
+    // ---- ale_answer: relayed with its service; the controller's question and
+    // typed answer passed on unchanged; no channel, ptt or tone; keys nothing;
+    // refused under EMCON, still held.
+    ctl->clear();
+    {
+        std::string r = api(*core, R"({"cmd":"step_prepare","step":"ale_answer","service":"amateur","channel":"PRAC-TWO"})");
+        pna::JsonValue v = parsed(r);
+        const std::string apid = str(v, "prepare_id");
+        CHECK(okv(v) && apid.rfind("SP-", 0) == 0);
+        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"ale_answer","service":"amateur"})");
+        const pna::JsonValue& c = sub(v, "confirm");
+        CHECK(str(c, "kind") == "step" && str(c, "step") == "ale_answer" && str(c, "phrase") == "ALE ANSWER");
+        CHECK(str(c, "question") ==
+              "Answer ALE calls to this station's own address, under automatic control, until the run ends or it is "
+              "turned off.");
+        CHECK(str(c, "service") == "amateur" && !has(c, "channel") && !has(c, "ptt") && !has(c, "tone_hz") &&
+              !has(c, "tone_s"));
+        CHECK(!contains(r, kToken) && !contains(r, "token"));
+        CHECK(gk->held_step(apid) == "ale_answer");
+        clock.add(1);
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"Y"})"))));
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + apid + R"(","answer":"ALE ANSWER","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON") && gk->held_step(apid) == "ale_answer");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"ale_answer","service":"amateur"})"));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON"));
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
+        CHECK(ctl->count("step") == 0);
+        const std::string before = ctl->replies.count("step") ? ctl->replies["step"] : std::string();
+        ctl->replies["step"] = R"({"ok":true,"exit":0,"step":"ale_answer"})";
+        r = api(*core, R"({"cmd":"step_confirm","prepare_id":")" + apid + R"(","answer":"ALE ANSWER","confirm":"Y"})");
+        v = parsed(r);
+        CHECK(okv(v) && str(v, "step") == "ale_answer" && !has(v, "keyed") && !contains(r, kToken));
+        CHECK(ctl->last_got() == R"({"cmd":"step","step":"ale_answer","token":")" + kToken + R"(","phrase":"ALE ANSWER"})");
+        CHECK(ctl->last_timeout() == pna::kStepActMs && ctl->count("step_cancel") == 0);
+        // A summary naming another service is not held, and nothing is claimed to release.
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("ale_answer", "mars", "");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"ale_answer","service":"amateur"})"));
+        CHECK(!okv(v) && contains(err_of(v), "another service than amateur"));
+        ctl->replies.erase("step_prepare");
+        if (before.empty()) ctl->replies.erase("step");
+        else ctl->replies["step"] = before;
     }
 
     // ---- first_on_air: its marker, or null with marker_why; a cut key passed on.

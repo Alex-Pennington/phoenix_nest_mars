@@ -15,16 +15,26 @@ namespace {
 
 constexpr const char* kNoController =
     "no station controller is set up for this station (controller-socket): no step is taken";
-constexpr const char* kStepNames = "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air";
+constexpr const char* kStepNames =
+    "step is dummy_load, dummy_load_clear, bench, ptt_line, first_on_air or ale_answer";
 
 // dummy_load_clear is the operator's clear of the dummy-load confirmation, which
 // holds until it is cleared (greybeard-ale ROADMAP 4.1 rule 8). It keys nothing,
 // has no service, and is passed on as dummy_load is, with its own token.
 bool known_step(const std::string& s) {
-    return s == "dummy_load" || s == "dummy_load_clear" || s == "bench" || s == "ptt_line" || s == "first_on_air";
+    return s == "dummy_load" || s == "dummy_load_clear" || s == "bench" || s == "ptt_line" || s == "first_on_air" ||
+           s == "ale_answer";
 }
 // The steps that key the radio, under a claim of the controller's own.
 bool keys(const std::string& s) { return s == "bench" || s == "first_on_air"; }
+// ale_answer is the operator's grant of the ALE answer (the standing mode ale)
+// through the steps walk: it keys nothing itself and has no tone or channel,
+// but it is for one service, and it is not granted under EMCON.
+bool ale_answer(const std::string& s) { return s == "ale_answer"; }
+// The steps that are for one service: those that key, and ale_answer.
+bool for_service(const std::string& s) { return keys(s) || ale_answer(s); }
+// The steps EMCON refuses: those that key, and the grant that lets a key go.
+bool emcon_refuses(const std::string& s) { return keys(s) || ale_answer(s); }
 
 std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -185,10 +195,13 @@ std::string steps_reply(Core& core, GaleKey& gk) {
 std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string step = req["step"];
     if (!known_step(step)) return err(kStepNames);
-    const std::string service = keys(step) ? req["service"] : std::string();
+    const std::string service = for_service(step) ? req["service"] : std::string();
     const std::string channel = keys(step) ? req["channel"] : std::string();
     if (keys(step) && service.empty()) return err("give the service the " + step + " step keys in (service)");
+    if (ale_answer(step) && service.empty()) return err("give the service the ALE answer is for (service)");
     if (keys(step) && core.emcon()) return err("EMCON is on: no step keys until it is off; nothing sent");
+    if (ale_answer(step) && core.emcon())
+        return err("EMCON is on: the ALE answer is not granted until it is off; nothing sent");
 
     JsonWriter q;
     q.begin_object().field("cmd", "step_prepare").field("step", step);
@@ -220,7 +233,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (token.empty()) why = "the controller answered ok but gave no token: nothing to confirm";
     else if (phrase.empty() || question.empty()) why = "the controller gave no question or typed answer: nothing to confirm";
     else if (!got_step.empty() && got_step != step) why = "the controller's summary names another step than " + step;
-    else if (keys(step) && got_service != service) why = "the controller's summary names another service than " + service;
+    else if (for_service(step) && got_service != service) why = "the controller's summary names another service than " + service;
     else if (keys(step) && !channel.empty() && got_channel != channel)
         why = "the controller's summary names another channel than " + channel;
     else if (keys(step) && got_channel.empty()) why = "the controller's summary names no channel";
@@ -249,12 +262,16 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("question", shown(question, call))
         .field("phrase", phrase);
     if (keys(step)) w.field("service", service).field("channel", shown(got_channel, call));
+    else if (ale_answer(step)) w.field("service", service);
     const std::string ptt = str_of(c, "ptt");
-    if (ptt == "rts" || ptt == "dtr") w.field("ptt", ptt);
+    if (!ale_answer(step) && (ptt == "rts" || ptt == "dtr")) w.field("ptt", ptt);
     for (const char* k : {"tone_hz", "tone_s"})
-        if (const JsonValue* x = member(c, k); x && x->type == JsonValue::Type::Number) w.raw(k, text(*x));
+        if (const JsonValue* x = member(c, k); !ale_answer(step) && x && x->type == JsonValue::Type::Number)
+            w.raw(k, text(*x));
     w.end_object().end_object();
-    core.note("step " + step + (keys(step) ? " (" + service + ", " + got_channel + ")" : std::string()) +
+    core.note("step " + step +
+              (keys(step) ? " (" + service + ", " + got_channel + ")"
+                          : ale_answer(step) ? " (" + service + ")" : std::string()) +
               " prepared by the station controller for the operator's answer");
     return w.str();
 }
@@ -266,8 +283,10 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (req["confirm"] != "Y" && req["confirm"] != "y")
         return err("confirm=Y is the operator's y; nothing sent, the step is still held");
     // Read before the token is taken, so the step stays held.
-    if (keys(gk.held_step(id)) && core.emcon())
-        return err("EMCON is on: no step keys until it is off; nothing sent, still held");
+    if (emcon_refuses(gk.held_step(id)) && core.emcon())
+        return err(ale_answer(gk.held_step(id))
+                       ? "EMCON is on: the ALE answer is not granted until it is off; nothing sent, still held"
+                       : "EMCON is on: no step keys until it is off; nothing sent, still held");
     GaleKey::Held h;
     std::string why;
     if (!gk.take(id, h, &why, true)) return err(why);
