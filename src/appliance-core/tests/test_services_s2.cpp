@@ -248,6 +248,41 @@ int main() {
         const std::string id2 = core->submit("TEST-HM1", 'R', "FROM TESTAM2", &err, pna::SendOpts::in("amateur", "", "PLAIN"));
         CHECK(!id2.empty() && core->get(id2) && core->get(id2)->src == "TESTAM2");
         for (const std::string& id : {ida, idm, id2}) core->cancel(id, &err);
+
+        // A station card sent in a service (send_block): its DE and FM are that
+        // service's address, with the table's prefix on FM.
+        write(gale / "amateur/own_address.txt", "TESTAM1\n");
+        auto me = std::make_shared<pna::station::Identity>();
+        CHECK(pna::station::make_identity("STA-A", static_cast<int64_t>(std::time(nullptr)), *me, &err));
+        core->set_identity(me, (s.dir / "sta-a.id").string());
+        c = parsed(api(*core, R"({"cmd":"card_send","service":"amateur","to":"TEST-HM1"})"));
+        CHECK(okv(c));
+        if (auto m = core->get(str(c, "id"))) {
+            CHECK(m->src == "TESTAM1" && contains(m->body, "\nDE TESTAM1 ") && contains(m->body, "FM TESTAM1\r") &&
+                  !contains(m->body, "STA-A #"));
+            core->cancel(m->id, &err);
+        } else {
+            CHECK(false);
+        }
+        c = parsed(api(*core, R"({"cmd":"card_send","service":"mars","to":"STA-B"})"));
+        if (auto m = core->get(str(c, "id"))) {
+            CHECK(m->src == "STA-A" && contains(m->body, "\nDE STA-A ") && contains(m->body, "FM MARS STATION STA-A\r"));
+            core->cancel(m->id, &err);
+        } else {
+            CHECK(false);
+        }
+        core->set_identity(nullptr, "");
+        // An ACP 126 call-up in a service: DE is that service's address.
+        const std::string hn = ops->net_open("HAM NET", {"TEST-HM1"}, false, "", "", &err);
+        CHECK(!hn.empty());
+        c = parsed(api(*core, R"({"cmd":"net_callup","service":"amateur"})"));
+        CHECK(okv(c) && contains(str(c, "message"), "TEST-HM1 DE TESTAM1 NR "));
+        if (okv(c)) core->cancel(str(c, "id"), &err);
+        // With no address of its own, the call-up is refused too.
+        fs::remove(gale / "amateur/own_address.txt");
+        c = parsed(api(*core, R"({"cmd":"net_callup","service":"amateur"})"));
+        CHECK(!okv(c) && str(c, "error") == no_file);
+        CHECK(ops->net_close(hn, &err));
         // The amateur file goes again: the identity section below checks it is untouched.
         fs::remove(gale / "amateur/own_address.txt");
     }
