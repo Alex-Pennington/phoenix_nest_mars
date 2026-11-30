@@ -16,6 +16,10 @@
 //      list and queue. A field the reply has and the file does not declare
 //      fails, and so does a required field it lacks or a field of the wrong
 //      type. Each declared reply must be seen ok at least once.
+//   5. Every command it classes read changes nothing: each is asked, in its
+//      read form, of a loopback station holding traffic and records, and the
+//      station's tables, files and in-memory queue state must be as before
+//      (reads_change_nothing, below). A read it refuses fails as well.
 //
 // The checker is tried on a made-up reply too: a get whose reception sits
 // inside messages[0] (the shape gale-web's stub and MSG-VIEW read, T3 run 5)
@@ -23,16 +27,23 @@
 #include "../src/api_server.h"
 #include "../src/core.h"
 #include "../src/json.h"
+#include "../src/keys.h"
 #include "../src/loopback_modem.h"
+#include "../src/ops.h"
+#include "../src/station.h"
 #include "check.h"
 #include "services_fixture.h"
 
+#include <sqlite3.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -269,6 +280,297 @@ std::string acp127(const std::string& to, const std::string& de, const std::stri
            "\r\nTO " + to + "\r\nBT\r\nUNCLAS\r\n" + text + "\r\nBT\r\nNNNN\r\n";
 }
 
+// ---- 5. a read changes nothing ----
+//
+// Every command the file classes read is asked of a station that holds
+// something to disturb (an unread message in, a message held by EMCON, a
+// file message, one open net with a check-in, an operator on duty, a
+// schedule, a log line, a book entry, a link format, another station's card,
+// a key tape), in its read form: none of its change_when fields. After each
+// one the station must be as it was: every table of every SQLite file under
+// its directory, every other file there, and what the core holds in memory
+// (queue counts, ACKs and orderwires waiting, EMCON, overdue, link formats).
+// A read the station refuses fails too, unless kRefusedHere says why it
+// cannot answer on a loopback test station: a refused read was not shown to
+// change nothing.
+
+std::string db_dump(const fs::path& file) {
+    sqlite3* db = nullptr;
+    std::string out;
+    if (sqlite3_open_v2(file.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        sqlite3_close(db);
+        return file.string() + ": can't open\n";
+    }
+    sqlite3_busy_timeout(db, 5000);
+    std::vector<std::string> tables;
+    {
+        sqlite3_stmt* s = nullptr;
+        sqlite3_prepare_v2(db, "SELECT name, sql FROM sqlite_master ORDER BY type, name", -1, &s, nullptr);
+        while (s && sqlite3_step(s) == SQLITE_ROW) {
+            const char* n = reinterpret_cast<const char*>(sqlite3_column_text(s, 0));
+            const char* q = reinterpret_cast<const char*>(sqlite3_column_text(s, 1));
+            out += std::string("schema ") + (n ? n : "") + ": " + (q ? q : "") + "\n";
+            if (q && std::string(q).rfind("CREATE TABLE", 0) == 0) tables.push_back(n);
+        }
+        sqlite3_finalize(s);
+    }
+    for (auto& t : tables) {
+        sqlite3_stmt* s = nullptr;
+        if (sqlite3_prepare_v2(db, ("SELECT * FROM \"" + t + "\"").c_str(), -1, &s, nullptr) != SQLITE_OK) {
+            out += t + ": can't read\n";
+            continue;
+        }
+        std::vector<std::string> rows;
+        while (sqlite3_step(s) == SQLITE_ROW) {
+            std::string r = t + ":";
+            for (int i = 0; i < sqlite3_column_count(s); ++i) {
+                const void* b = sqlite3_column_blob(s, i);
+                r += " |" + (b ? std::string(static_cast<const char*>(b), sqlite3_column_bytes(s, i)) : std::string("NULL"));
+            }
+            rows.push_back(r);
+        }
+        sqlite3_finalize(s);
+        std::sort(rows.begin(), rows.end());
+        for (auto& r : rows) out += r + "\n";
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+// One line per fact; two snapshots compare line by line.
+std::vector<std::string> snapshot(Core& core, const fs::path& root) {
+    std::string all;
+    std::vector<fs::path> files;
+    for (auto& e : fs::recursive_directory_iterator(root))
+        if (e.is_regular_file()) files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    for (auto& p : files) {
+        const std::string n = p.filename().string();
+        auto ends = [&](const std::string& s) { return n.size() >= s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0; };
+        // The WAL and its index change as the file is read; the tables say what it holds.
+        if (ends("-wal") || ends("-shm") || ends("-journal")) continue;
+        if (ends(".db")) {
+            all += "db " + p.lexically_relative(root).string() + "\n" + db_dump(p);
+            continue;
+        }
+        all += "file " + p.lexically_relative(root).string() + " " + std::to_string(std::hash<std::string>{}(read_file(p))) + "\n";
+    }
+    CoreStatus s = core.status();
+    const QueueCounts& q = s.counts;
+    char b[512];
+    std::snprintf(b, sizeof b,
+                  "counts queued %d sending %d sent %d acked %d failed %d received %d unacked %d held %d cancelled %d "
+                  "overheard %d garbled %d unverified %d written %d receipted %d unacked_not_receipted %d\n"
+                  "acks_waiting %d emcon %d held_for_link %d sending %s\n",
+                  q.queued, q.sending, q.sent, q.acked, q.failed, q.received, q.unacked, q.held, q.cancelled, q.overheard,
+                  q.garbled, q.unverified, q.written, q.receipted, q.unacked_not_receipted, s.acks_waiting, s.emcon ? 1 : 0,
+                  s.held_for_link, s.sending.c_str());
+    all += b;
+    for (auto& id : core.overdue()) all += "overdue " + id + "\n";
+    for (auto& [st, f] : core.link_formats()) all += "link " + st + " " + f + "\n";
+    std::vector<std::string> lines;
+    std::istringstream in(all);
+    for (std::string l; std::getline(in, l);) lines.push_back(l);
+    return lines;
+}
+
+// The first lines that differ, for the failure message.
+std::string first_difference(const std::vector<std::string>& was, const std::vector<std::string>& now) {
+    std::set<std::string> a(was.begin(), was.end()), b(now.begin(), now.end());
+    std::string out;
+    int n = 0;
+    for (auto& l : a)
+        if (!b.count(l) && n++ < 3) out += "\n    was: " + l.substr(0, 200);
+    for (auto& l : b)
+        if (!a.count(l) && n++ < 6) out += "\n    now: " + l.substr(0, 200);
+    if (out.empty() && was != now) out = "\n    the same lines in another order";
+    return out;
+}
+
+// Reads a loopback test station cannot answer ok, and why. Each is shown to
+// change nothing all the same; it is not shown on its working path.
+const std::map<std::string, std::string> kRefusedHere = {
+    {"scanner_plan", "retired: it always refuses (station_view.cpp, scanner_plan)"},
+    {"key_status", "asks the station controller (gale-key), and a test station has none"},
+    {"steps", "asks the station controller (gale-key), and a test station has none"},
+    {"capture_audio", "plays one recording by its id, and a test station has no recordings directory"},
+};
+
+void reads_change_nothing(const Contract& c, const fs::path& dir) {
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto make = [&](const std::string& call, const fs::path& sub) {
+        fs::create_directories(sub);
+        CoreConfig cc{call, (sub / (call + ".db")).string(), 3, 1, true};
+        cc.rx_service = "amateur";
+        cc.ack_timeout_s = 1;
+        cc.ack_retries = 50;
+        cc.loose_quiet_s = 1;
+        const fs::path own = sub / (call + "-own.txt");
+        std::ofstream(own) << call << "\n";
+        cc.own_address_files["amateur"] = own.string();
+        return cc;
+    };
+    auto mr = std::make_unique<LoopbackModem>(0);
+    auto ms = std::make_unique<LoopbackModem>(0);
+    LoopbackModem::share({mr.get(), ms.get()});
+    // R is the station read; S, the far station, sits outside R's directory.
+    const fs::path rdir = dir / "r", sdir = dir / "s";
+    Core r(make("TEST-APR", rdir), std::move(mr));
+    Core s(make("TEST-APS", sdir), std::move(ms));
+    std::string err;
+    auto keyring = std::make_shared<keys::Keyring>((rdir / "TEST-APR.keys").string());
+    keyring->load(&err);
+    r.set_keyring(keyring);
+    for (auto* x : {&r, &s}) {
+        x->set_services(test_services());
+        x->set_ops(std::make_shared<Ops>(x->station(), x->db_path()));
+        auto id = std::make_shared<station::Identity>();
+        const fs::path base = (x == &r ? rdir : sdir) / x->station();
+        CHECK(station::make_identity(x->station(), static_cast<int64_t>(std::time(nullptr)), *id, &err));
+        CHECK(station::save_identity(base.string() + ".id", *id, &err));
+        x->set_identity(id, base.string() + ".id");
+        x->start();
+    }
+    auto call = [&](Core& core, const std::string& line) {
+        JsonValue v;
+        const std::string text = ApiServer::handle(core, line);
+        parse_json(text, v);
+        const JsonValue* okv = v.get("ok");
+        if (!(okv && okv->type == JsonValue::Type::Bool && okv->b))
+            std::printf("reads fixture: %s was refused: %s\n", line.c_str(), text.substr(0, 200).c_str());
+        CHECK(okv && okv->type == JsonValue::Type::Bool && okv->b);
+        return v;
+    };
+    auto text_of = [](const JsonValue& v, const char* k) {
+        const JsonValue* x = v.get(k);
+        return x && x->type == JsonValue::Type::String ? x->s : std::string();
+    };
+    auto quoted = [](const std::string& t) {
+        JsonWriter w;
+        w.begin_object().field("t", t).end_object();
+        const std::string o = w.str();  // {"t":"..."}
+        return o.substr(6, o.size() - 8);
+    };
+
+    // An unread message in, acked, so S is done with it.
+    const std::string in = s.submit("TEST-APR", 'R', acp127("TEST-APR", "TEST-APS", "0021", "READ ME"), &err,
+                                    SendOpts::in("amateur"));
+    CHECK(!in.empty());
+    CHECK(wait_for([&] { auto m = r.get(in); return m && m->state == "received"; }));
+    // Done with on S's side: sent (a service without ACKs) or acked.
+    CHECK(wait_for([&] { auto m = s.get(in); return m && (m->state == "sent" || m->state == "acked"); }));
+    // Both stations hold their traffic from here on: nothing more goes either way.
+    s.set_emcon(true);
+    r.set_emcon(true);
+    // A message and a file message of R's, held by EMCON.
+    const std::string held = text_of(call(r, R"({"cmd":"send_acp127","to_station":"TEST-APS","service":"amateur",)"
+                                             R"("from":"TEST-APR","to":"TEST-APS","channel":"AAA","text":"HELD")"
+                                             R"(,"originator_ri":"RXX","routing":"RXX"})"),
+                                     "id");
+    const std::string file = text_of(call(r, R"({"cmd":"send_file","to_station":"TEST-APS","service":"amateur",)"
+                                             R"("from":"TEST-APR","to":"TEST-APS","channel":"AAA","originator_ri":"RXX","routing":"RXX",)"
+                                             R"("text":"A FILE","file_name":"A.TXT","file_b64":"SEVMTE8K"})"),
+                                     "id");
+    CHECK(!held.empty() && !file.empty());
+    // The station's books: an entry, an operator on duty, one open net with a
+    // check-in, a log line, a schedule, a link format, S's card.
+    call(r, R"({"cmd":"book_put","name":"TEST-APS","kind":"station","call":"TEST-APS","service":"amateur"})");
+    call(r, R"({"cmd":"duty_on","operator":"TEST-OP"})");
+    call(r, R"({"cmd":"net_open","name":"TEST NET","roster":"TEST-APS"})");
+    call(r, R"({"cmd":"net_checkin","station":"TEST-APS"})");
+    call(r, R"({"cmd":"log_add","text":"A LINE"})");
+    call(r, R"({"cmd":"sched_put","name":"TEST SKED","days":"daily","time":"1900","minutes":"60"})");
+    call(r, R"({"cmd":"link_format","station":"TEST-APS","format":"pna1"})");
+    const std::string card = text_of(call(s, R"({"cmd":"station_card"})"), "card");
+    call(r, "{\"cmd\":\"card_import\",\"text\":\"" + quoted(card) + "\"}");
+    // A key tape, as pna-keymaster gives one, for tape_seal.
+    keys::Tape tape;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    CHECK(keys::make_tape("TEST NET", now - now % 86400, 2, 24, now, tape, &err));
+    const std::string tape_text = keys::format_tape(tape);
+
+    // The read form of each read that needs an argument; every other is asked bare.
+    const std::map<std::string, std::string> args = {
+        {"get", "\"id\":\"" + in + "\""},
+        {"get_file", "\"id\":\"" + file + "\""},
+        {"parse_acp127", "\"id\":\"" + held + "\""},
+        {"parse_traffic", "\"id\":\"" + in + "\""},
+        {"bbs_qsl", "\"id\":\"" + in + "\""},
+        {"reply_draft", "\"id\":\"" + in + "\""},
+        {"book_get", "\"name\":\"TEST-APS\""},
+        {"book_resolve", "\"to\":\"TEST-APS\""},
+        {"link_format", "\"station\":\"TEST-APS\""},
+        {"tape_seal", "\"to\":\"TEST-APS\",\"text\":\"" + quoted(tape_text) + "\""},
+        {"compose_form", "\"template\":\"FREE_FORM\""},
+        {"form_get", "\"form\":\"CHANNEL\""},
+        {"form_check", "\"form\":\"CHANNEL\""},
+        {"form_template_get", "\"form\":\"CHANNEL\""},
+        {"guide_get", "\"id\":\"START\""},
+        {"guide_page_get", "\"id\":\"START\""},
+        {"guide_help", "\"screen\":\"MSG-COMPOSE\""},
+        {"report", "\"kind\":\"station_log\""},
+    };
+    // What a station does on its first look at its in-box and its BBS engine
+    // (their tables, made once), done here so the sweep sees only what a read does.
+    call(r, R"({"cmd":"status"})");
+    call(r, R"({"cmd":"list","dir":"in"})");
+
+    // Quiet first: two looks with no call between them must agree.
+    std::vector<std::string> base = snapshot(r, rdir);
+    bool quiet = wait_for([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto again = snapshot(r, rdir);
+        bool same = again == base;
+        base = again;
+        return same;
+    }, 15000);
+    if (!quiet) std::printf("reads: the station never went quiet, so no read can be judged\n");
+    CHECK(quiet);
+    if (!quiet) return;
+
+    int reads = 0, asked_ok = 0;
+    for (auto& [name, e] : c.commands->obj) {
+        const JsonValue* cls = e.get("class");
+        if (!cls || cls->s != "read") continue;
+        ++reads;
+        auto a = args.find(name);
+        std::string line = "{\"cmd\":\"" + name + "\"" + (a == args.end() ? "" : "," + a->second) + "}";
+        if (const JsonValue* cw = e.get("change_when"))
+            for (auto& f : cw->arr)
+                if (line.find("\"" + f.s + "\":") != std::string::npos) {
+                    std::printf("reads: %s's request carries %s, which its change_when names\n", name.c_str(), f.s.c_str());
+                    CHECK(false);
+                }
+        JsonValue v;
+        const std::string text = ApiServer::handle(r, line);
+        parse_json(text, v);
+        const JsonValue* okv = v.get("ok");
+        const bool ok = okv && okv->type == JsonValue::Type::Bool && okv->b;
+        if (ok) ++asked_ok;
+        if (!ok && !kRefusedHere.count(name)) {
+            std::printf("reads: %s is classed read and was refused here, so it was not shown to change nothing: %s\n",
+                        line.c_str(), text.substr(0, 200).c_str());
+            CHECK(false);
+        }
+        if (ok && kRefusedHere.count(name)) {
+            std::printf("reads: %s answers ok now: take it out of kRefusedHere\n", name.c_str());
+            CHECK(false);
+        }
+        auto after = snapshot(r, rdir);
+        if (after != base) {
+            std::printf("reads: %s is classed read and changed the station:%s\n", line.c_str(),
+                        first_difference(base, after).c_str());
+            CHECK(false);
+            base = after;
+        }
+    }
+    std::printf("reads: %d commands classed read, %d answered ok and changed nothing\n", reads, asked_ok);
+    CHECK(reads > 0);
+    r.stop();
+    s.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -425,6 +727,8 @@ int main() {
         if (!seen_ok.count(name)) std::printf("core-api.json declares %s's reply, and no ok reply was checked\n", name.c_str());
         CHECK(seen_ok.count(name));
     }
+
+    reads_change_nothing(c, dir / "reads");
 
     fs::remove_all(dir);
     return check::report("test_core_api");
