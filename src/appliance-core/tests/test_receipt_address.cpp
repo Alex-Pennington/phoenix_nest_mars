@@ -2,8 +2,9 @@
 // address on a send"; core.cpp, submit: the source is the service's own
 // address, never a station-wide one). Test stations mirror the real shapes,
 // with made-up calls and addresses:
-//   - A, the two-service station: amateur and MARS, each with an address of
-//     its own, and a call that differs from both;
+//   - A, the two-service station (tests/fixtures/services-gangleri-shape):
+//     amateur and MARS, both tables naming an identity file, each address its
+//     own, and a call that differs from both;
 //   - its peers, one-service stations whose call is their address: one in
 //     MARS, one in amateur.
 // Both ways in each service, the message goes out under the sender's address
@@ -29,7 +30,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <thread>
 #include <unistd.h>
 
@@ -86,28 +86,17 @@ static std::string acp127(const std::string& to, const std::string& de, const st
            to + "\r\nBT\r\nUNCLAS\r\n" + text + "\r\nBT\r\nNNNN\r\n";
 }
 
-// A copy of the fixture tables named in `only` (all when empty), mode 0644 as
-// the loader wants. mars_identity: the MARS table names an identity file, so
-// MARS has an address of its own; else MARS's address is the station's call.
-static std::shared_ptr<const Services> tables_in(const fs::path& dir, const std::vector<std::string>& only,
-                                                 bool mars_identity) {
+// A copy of the tables in fixtures/<set>, those named in `only` (all when
+// empty), mode 0644 as the loader wants.
+static std::shared_ptr<const Services> tables_in(const fs::path& dir, const std::string& set,
+                                                 const std::vector<std::string>& only) {
     fs::create_directories(dir);
-    for (auto& e : fs::directory_iterator(test_services_source_dir())) {
+    for (auto& e : fs::directory_iterator(std::string(PNA_SOURCE_DIR) + "/tests/fixtures/" + set)) {
         if (e.path().extension() != ".json") continue;
         const std::string stem = e.path().stem().string();
         if (!only.empty() && std::find(only.begin(), only.end(), stem) == only.end()) continue;
-        std::ifstream in(e.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        std::string t = ss.str();
-        if (stem == "mars" && mars_identity) {
-            const std::string from = "\"identity_file\": null", to = "\"identity_file\": \"mars/own_address.txt\"";
-            size_t p = t.find(from);
-            CHECK(p != std::string::npos);
-            if (p != std::string::npos) t.replace(p, from.size(), to);
-        }
         const fs::path out = dir / e.path().filename();
-        std::ofstream(out) << t;
+        fs::copy_file(e.path(), out, fs::copy_options::overwrite_existing);
         fs::permissions(out, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
                                  fs::perms::others_read);
     }
@@ -203,9 +192,11 @@ int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_ra_" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);
-    auto two = tables_in(dir / "svc-two", {}, true);
-    auto mars_only = tables_in(dir / "svc-mars", {"mars"}, false);
-    auto amateur_only = tables_in(dir / "svc-amateur", {"amateur"}, false);
+    // A: the two-service shape, both tables naming an identity file.
+    auto two = tables_in(dir / "svc-two", "services-gangleri-shape", {});
+    // The peers: one table each, from the shared fixture.
+    auto mars_only = tables_in(dir / "svc-mars", "services", {"mars"});
+    auto amateur_only = tables_in(dir / "svc-amateur", "services", {"amateur"});
     CHECK(two && two->find("mars") && two->find("amateur"));
     CHECK(mars_only && mars_only->find("mars") && !mars_only->find("amateur"));
     CHECK(amateur_only && amateur_only->find("amateur") && !amateur_only->find("mars"));
