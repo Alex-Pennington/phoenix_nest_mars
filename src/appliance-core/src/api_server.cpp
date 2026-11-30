@@ -273,6 +273,26 @@ std::string send_chat(Core& core, std::map<std::string, std::string>& req) {
 
 // ---- compose (see compose.h and docs/api.md) ----
 
+// One keypair, one call (docs/api.md, Services, "One keypair, one call"): the
+// station's keypair names one call, so it signs only in a service whose address
+// is that call. "" when it may (or there is no keypair, or the service has no
+// address, which submit refuses with its own reason); else "the S service's
+// address A is not this station's keypair C". service "" is the route
+// function's for `to`, as the send works it out.
+std::string keypair_mismatch(Core& core, std::string service, const std::string& to = "") {
+    const station::Identity* me = core.identity();
+    if (!me) return "";
+    if (service.empty() && !to.empty()) service = core.route_for("", to).service;
+    if (service.empty()) return "";
+    const std::string addr = core.service_address(service);
+    if (addr.empty() || addr == me->station) return "";
+    return "the " + service + " service's address " + addr + " is not this station's keypair " + me->station;
+}
+// The refusal for a document the keypair signs, seals or carries.
+std::string keypair_refusal(const std::string& mismatch) {
+    return "refused: " + mismatch + "; per-service keys are not built yet";
+}
+
 // service: the service whose table gives the form's identity defaults (its own
 // address for $CALL, the FM line and MSGID signer's prefix, the channel letters;
 // docs/api.md, compose_form and Services, "Each service's address on a send").
@@ -516,8 +536,13 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
     // Signed by this station (station.h) unless the operator says not to.
     // Codress is signed inside, before it is enciphered.
     // PLAIN is the operator's text alone: never signed.
-    const bool signed_msg =
+    // Only in a service whose address is the keypair's call: anywhere else the
+    // [SIG] would name another call than DE, FM and the frame source.
+    const bool would_sign =
         core.identity() && req["sign"] != "N" && r.procedure != "ACP201_CHAT" && r.procedure != "PLAIN";
+    const std::string mismatch = would_sign ? keypair_mismatch(core, msg_service) : std::string();
+    const std::string unsigned_why = mismatch.empty() ? std::string() : mismatch + ": sent unsigned";
+    const bool signed_msg = would_sign && mismatch.empty();
     if (signed_msg) r.message = station::sign(r.message, *core.identity());
     // One copy for each station: a collective from the station book fans out.
     std::string err;
@@ -558,6 +583,7 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
         }
         if (!id.empty()) {
             ids.push_back(id);
+            if (!unsigned_why.empty()) core.note_on(id, unsigned_why);
         } else {
             refused.push_back(t + ": " + e);
             err = e;
@@ -569,6 +595,7 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
     w.begin_object().field("ok", true).field("id", ids[0]).field("procedure", r.procedure).field("message", sent_text);
     if (!r.codress_key.empty()) w.field("codress_key", r.codress_key).field("clear", r.message);
     w.field("signed", signed_msg);
+    if (!unsigned_why.empty()) w.field("unsigned_why", unsigned_why);
     w.begin_array("ids");
     for (auto& i : ids) w.field("", i);
     w.end_array().begin_array("to_targets");
@@ -791,6 +818,13 @@ std::string parse_acp127(Core& core, std::map<std::string, std::string>& req) {
 // service: the message's (the request's, or its source's); "" takes the book's.
 std::string send_block(Core& core, const std::string& to, const std::string& text, std::string* error,
                        bool held = false, const std::string& service = "") {
+    // Every block sent here is the station keypair's: its card, a tape sealed
+    // by it, a bundle signed and sealed by it, or a part of one. Nothing goes in
+    // a service whose address is not the keypair's call.
+    if (std::string mm = keypair_mismatch(core, service, to); !mm.empty()) {
+        if (error) *error = keypair_refusal(mm);
+        return "";
+    }
     std::map<std::string, std::string> req = {{"hold", held ? "Y" : "N"},{"service", service},{"template", "FREE_FORM"},
                                               {"procedure", "ACP127_PLAINDRESS"},
                                               {"prec", "R"},
@@ -2225,6 +2259,13 @@ std::optional<std::string> station_cmd(Core& core, const std::string& cmd, std::
     if (!kCmds.count(cmd)) return std::nullopt;
     const station::Identity* me = core.identity();
     if (!me && cmd != "station_restore" && cmd != "cards_list") return error_reply("this station has no keys of its own");
+    // The calls that send the keypair's documents: refused at once in a named
+    // service whose address is not the keypair's call (send_block refuses each
+    // send whose service comes from its station).
+    static const std::set<std::string> kSends = {"card_send",     "net_tape",      "tape_seal",       "bundle_send",
+                                                 "parts_request", "parts_resend", "parts_queue_send"};
+    if (kSends.count(cmd) && !req["service"].empty())
+        if (std::string mm = keypair_mismatch(core, req["service"]); !mm.empty()) return error_reply(keypair_refusal(mm));
     std::string err;
     auto card_for = [&](const std::string& c) { return core.card_for(c); };
 
