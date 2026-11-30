@@ -249,21 +249,62 @@ int main() {
         CHECK(!id2.empty() && core->get(id2) && core->get(id2)->src == "TESTAM2");
         for (const std::string& id : {ida, idm, id2}) core->cancel(id, &err);
 
-        // A station card sent in a service (send_block): its DE and FM are that
-        // service's address, with the table's prefix on FM.
+        // ---- one keypair, one call (docs/api.md, Services, "One keypair, one call") --
+        // STA-A's keypair names STA-A; its amateur address is TESTAM1.
         write(gale / "amateur/own_address.txt", "TESTAM1\n");
         auto me = std::make_shared<pna::station::Identity>();
         CHECK(pna::station::make_identity("STA-A", static_cast<int64_t>(std::time(nullptr)), *me, &err));
         core->set_identity(me, (s.dir / "sta-a.id").string());
-        c = parsed(api(*core, R"({"cmd":"card_send","service":"amateur","to":"TEST-HM1"})"));
-        CHECK(okv(c));
-        if (auto m = core->get(str(c, "id"))) {
-            CHECK(m->src == "TESTAM1" && contains(m->body, "\nDE TESTAM1 ") && contains(m->body, "FM TESTAM1\r") &&
-                  !contains(m->body, "STA-A #"));
-            core->cancel(m->id, &err);
-        } else {
-            CHECK(false);
+        auto on_message = [&](const std::string& id, const std::string& text) {
+            for (auto& ev : core->events(0, 100000))
+                if (ev.msg_id == id && ev.text == text) return true;
+            return false;
+        };
+        const std::string comspot = R"("template":"COMSPOT","procedure":"ACP127_PLAINDRESS","routing":"UHAAAA",)"
+                                    R"("to":"UHAAAA/TEST NET","area":"AREA 1","remarks":"TEST")";
+        const std::string why_am = "the amateur service's address TESTAM1 is not this station's keypair STA-A";
+        // An amateur COMSPOT goes unsigned, and says why, on the reply and the message.
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","to_station":"TEST-HM1",)" + comspot + "}"));
+        CHECK(okv(c) && c.get("signed") && !bl(c, "signed") && str(c, "unsigned_why") == why_am + ": sent unsigned");
+        CHECK(!contains(str(c, "message"), "[SIG:") && contains(str(c, "message"), "\nDE TESTAM1 "));
+        CHECK(on_message(str(c, "id"), why_am + ": sent unsigned"));
+        core->cancel(str(c, "id"), &err);
+        // A MARS one is signed by the keypair, and carries no unsigned_why.
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"mars","to_station":"STA-B",)" + comspot + "}"));
+        CHECK(okv(c) && bl(c, "signed") && !c.get("unsigned_why") && contains(str(c, "message"), "[SIG:STA-A:"));
+        core->cancel(str(c, "id"), &err);
+        // sign N and PLAIN stay as they were: unsigned, with no unsigned_why.
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","to_station":"TEST-HM1","sign":"N",)" +
+                                  comspot + "}"));
+        CHECK(okv(c) && !bl(c, "signed") && !c.get("unsigned_why"));
+        core->cancel(str(c, "id"), &err);
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","template":"PLAIN","procedure":"PLAIN",)"
+                               R"("to_station":"TEST-HM1","text":"HELLO"})"));
+        CHECK(okv(c) && !bl(c, "signed") && !c.get("unsigned_why"));
+        core->cancel(str(c, "id"), &err);
+
+        // The keypair's documents are refused in amateur, and nothing is queued.
+        const std::string refusal = "refused: " + why_am + "; per-service keys are not built yet";
+        const int before = core->status().counts.queued;
+        for (const std::string line :
+             {R"({"cmd":"card_send","service":"amateur","to":"TEST-HM1"})",
+              R"({"cmd":"bundle_send","service":"amateur","to":"TEST-HM1"})",
+              R"({"cmd":"tape_seal","service":"amateur","to":"TEST-HM1","tape":"X"})",
+              R"({"cmd":"net_tape","service":"amateur","to":"TEST-HM1"})",
+              R"({"cmd":"parts_request","service":"amateur","id":"X"})",
+              R"({"cmd":"parts_resend","service":"amateur","id":"X"})",
+              R"({"cmd":"parts_queue_send","service":"amateur"})"}) {
+            c = parsed(api(*core, line));
+            CHECK(!okv(c) && str(c, "error") == refusal);
+            if (str(c, "error") != refusal) std::cerr << "  " << line << ": " << str(c, "error") << "\n";
         }
+        CHECK(core->status().counts.queued == before);
+        // With no service named, the service is the station's (send_block): refused the same.
+        CHECK(okv(parsed(api(*core, R"({"cmd":"book_put","name":"HAM ONE","call":"TEST-HM1","service":"amateur"})"))));
+        c = parsed(api(*core, R"({"cmd":"card_send","to":"TEST-HM1"})"));
+        CHECK(!okv(c) && str(c, "error") == refusal);
+        CHECK(core->status().counts.queued == before);
+        // card_send in MARS works: DE STA-A, FM with the table's prefix.
         c = parsed(api(*core, R"({"cmd":"card_send","service":"mars","to":"STA-B"})"));
         if (auto m = core->get(str(c, "id"))) {
             CHECK(m->src == "STA-A" && contains(m->body, "\nDE STA-A ") && contains(m->body, "FM MARS STATION STA-A\r"));
@@ -271,6 +312,15 @@ int main() {
         } else {
             CHECK(false);
         }
+        // Where the amateur address is the keypair's call, amateur stays signed.
+        write(gale / "amateur/own_address.txt", "STA-A\n");
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","to_station":"TEST-HM1",)" + comspot + "}"));
+        CHECK(okv(c) && bl(c, "signed") && !c.get("unsigned_why") && contains(str(c, "message"), "[SIG:STA-A:"));
+        core->cancel(str(c, "id"), &err);
+        c = parsed(api(*core, R"({"cmd":"card_send","service":"amateur","to":"TEST-HM1"})"));
+        CHECK(okv(c));
+        if (okv(c)) core->cancel(str(c, "id"), &err);
+        write(gale / "amateur/own_address.txt", "TESTAM1\n");
         core->set_identity(nullptr, "");
         // An ACP 126 call-up in a service: DE is that service's address.
         const std::string hn = ops->net_open("HAM NET", {"TEST-HM1"}, false, "", "", &err);

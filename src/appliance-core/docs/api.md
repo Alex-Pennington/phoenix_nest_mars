@@ -469,6 +469,24 @@ greybeard-ale's `tools/services.py` refuses it.
 
   A frame sent to any of this station's addresses is this station's: the station's call, or
   any address in a service's identity file.
+- **One keypair, one call.** The station has one keypair, and it belongs to one call: the
+  station's call (`station_card`'s `station`, the same as `--station`). Its signature line
+  `[SIG]` and its card name that call. So the keypair signs only in a service whose address
+  (above) is that call. In a service whose address differs, a signature naming the keypair's
+  call beside a DE, FM and frame source naming the service's address would cross services,
+  so the core never sends one:
+  - `compose_send` sends the message unsigned, as `compose_send` above says.
+  - The calls that send a document the keypair signs, seals or carries refuse the send in
+    such a service, and nothing is queued: `refused: the S service's address A is not this
+    station's keypair C; per-service keys are not built yet`. They are `card_send`,
+    `bundle_send`, `tape_seal` and `net_tape` when they send, `parts_request`,
+    `parts_resend` and `parts_queue_send`.
+  - Where the service's address is the keypair's call, nothing changes.
+
+  **Still to come: per-service keypairs.** Each service will have its own keypair, named by
+  that service's address, and its `[SIG]` signer will be the service's address. Until it is
+  built, a service whose address is not the station's call sends unsigned and sends no
+  document signed or sealed by the station's keypair.
 - **`service` on every record.** Every address-book entry (`book_put`, `book_get`,
   `book_list`, and a `service` column in `book_import`/`book_export`), routing rule
   (`route_list`, `route_set`), channel (`channels_list`, `channels_get_full`, `channel_put`) and
@@ -774,7 +792,11 @@ A collective queues one copy per station: `ids` and `to_targets` line up, and
 
 Every message except chat carries the MSC digest and is signed with this
 station's key; `"sign":"N"` sends it unsigned, and `signed` in the reply says
-which. Codress (`ACP127_CODRESS`) takes `key`, one of the indicators
+which. A message is signed only in a service whose address is the keypair's call
+(Services, "One keypair, one call"). In any other service it goes unsigned,
+`signed` is false, and the reply carries `unsigned_why`: "the S service's address
+A is not this station's keypair C: sent unsigned". The same line is logged on
+each copy. Codress (`ACP127_CODRESS`) takes `key`, one of the indicators
 `compose_form` offers, and each copy is enciphered under it; `codress_key` in
 the reply names the key used. `"hold":"Y"` queues it held, to go when it is
 released (as the resend queue does for a net slot).
