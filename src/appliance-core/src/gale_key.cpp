@@ -156,7 +156,7 @@ GaleKeyReply GaleKeySocket::call_within(const std::string& request, int timeout_
 // ------------------------------------------------------------------ helpers
 
 const std::vector<std::string>& core_standing_modes() {
-    static const std::vector<std::string> m = {"machine", "routing", "auto_qsl"};
+    static const std::vector<std::string> m = {"machine", "routing", "auto_qsl", "ale"};
     return m;
 }
 
@@ -679,7 +679,7 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
     TellGone tg{*this};
     Prepared p;
     if (!core_standing_mode(mode)) {
-        p.error = "mode is machine, routing or auto_qsl";
+        p.error = "mode is machine, routing, auto_qsl or ale";
         return p;
     }
     // The table decides (docs/api.md, "Automatic modes come from the table").

@@ -176,6 +176,10 @@ bool Service::allows(const std::string& mode) const {
     return std::find(automatic_modes.begin(), automatic_modes.end(), mode) != automatic_modes.end();
 }
 
+bool Service::core_sends_automatic() const {
+    return std::any_of(automatic_modes.begin(), automatic_modes.end(), [](const std::string& m) { return m != "ale"; });
+}
+
 std::string no_table(const std::string& name) {
     if (name.empty()) return "no service named";
     return "no table for service `" + (valid_service_name(name) ? name : std::string("(not a service name)")) + "`";

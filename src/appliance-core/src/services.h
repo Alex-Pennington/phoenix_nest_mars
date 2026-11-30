@@ -59,6 +59,9 @@ struct Service {
     std::string captures;                      // data.captures (a folder: the scanner's captures of its channels)
     std::string fallback;                      // data.fallback (a folder: captures/ in it while the store fails)
     bool allows(const std::string& automatic_mode) const;  // messages.automatic_modes lists it
+    // Lists a mode the core itself sends (any but ale, the controller's ALE
+    // answer): the service needs the core's automatic sender, SAP 14.
+    bool core_sends_automatic() const;
     bool acks_traffic() const { return acks != "none"; }
 };
 

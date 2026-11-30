@@ -995,12 +995,13 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 // One SIS connection per service whose table transmits: SAP 13,
-                // and SAP 14 where its table allows any automatic mode.
+                // and SAP 14 where its table allows an automatic mode the core
+                // sends (ale is the controller's answer, not the core's).
                 auto link = std::make_shared<SisControllerLink>(sis);
                 for (const Service* x : g_services->all())
                     if (x->transmit) {
                         link->add(x->name, false);
-                        if (!x->automatic_modes.empty()) link->add(x->name, true);
+                        if (x->core_sends_automatic()) link->add(x->name, true);
                     }
                 g_gale_key = std::make_shared<GaleKey>(
                     std::make_shared<GaleKeySocket>(g_gale_key_socket, g_gale_key_timeout_ms), g.outbox_dir);

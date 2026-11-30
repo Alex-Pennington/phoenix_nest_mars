@@ -508,11 +508,12 @@ struct Station {
         sc.answer_grace_s = 1;
         if (tweak) tweak(sc);
         link = std::make_shared<SisControllerLink>(sc);
-        // As main.cpp: each service that transmits; SAP 14 for MARS only until stage 5.
+        // As main.cpp: each service that transmits; SAP 14 where its table lists a
+        // mode the core sends (MARS only until stage 5; amateur lists only ale).
         for (const Service* x : test_services()->all())
             if (x->transmit) {
                 link->add(x->name, false);
-                if (x->name == "mars") link->add(x->name, true);
+                if (x->core_sends_automatic()) link->add(x->name, true);
             }
         gk = std::make_shared<GaleKey>(std::make_shared<GaleKeySocket>((sock_dir / "control.sock").string(), 2000),
                                        gc.outbox_dir);

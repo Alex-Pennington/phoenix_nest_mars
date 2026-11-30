@@ -177,7 +177,8 @@ public:
     std::string call_service(const std::string& call, std::string* why = nullptr) const;
     // The automatic modes are the tables' (docs/api.md, "Automatic modes come
     // from the table"). Why an automatic send of `service` in `mode`
-    // (routing, machine, auto_qsl, or "ack" for the core's ACKs and answers)
+    // (routing, machine, auto_qsl, or "ack" for the core's ACKs and answers;
+    // never ale, which the core does not send)
     // to `call` may not go ("" when it may): the service has no table, is
     // off, or does not allow the mode, or the station is of a service that
     // does not. Operator sends never ask this: the route function decides them.
