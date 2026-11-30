@@ -55,6 +55,9 @@ struct Event {
 struct QueueCounts {
     int queued = 0, sending = 0, sent = 0, acked = 0, failed = 0, received = 0;
     int unacked = 0, held = 0, cancelled = 0, overheard = 0, garbled = 0, unverified = 0, written = 0;
+    // Transport, beside the link states (docs/api.md, status): messages of ours
+    // with a QSL receipt back, and unacked ones with none (the operator's count).
+    int receipted = 0, unacked_not_receipted = 0;
 };
 
 class Store {

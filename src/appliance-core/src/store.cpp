@@ -344,6 +344,12 @@ QueueCounts Store::counts() {
         else if (st == "unverified") c.unverified = n;
         else if (st == "written") c.written = n;
     }
+    Stmt r(db_, "SELECT COUNT(*) FROM messages m JOIN out_receipts r ON r.out_id = m.id WHERE m.direction = 'out'");
+    if (r.step()) c.receipted = static_cast<int>(r.i64(0));
+    Stmt u(db_,
+           "SELECT COUNT(*) FROM messages m WHERE m.direction = 'out' AND m.state = 'unacked'"
+           " AND NOT EXISTS (SELECT 1 FROM out_receipts r WHERE r.out_id = m.id)");
+    if (u.step()) c.unacked_not_receipted = static_cast<int>(u.i64(0));
     return c;
 }
 

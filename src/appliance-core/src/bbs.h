@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -217,6 +218,7 @@ private:
     // Routed messages whose outgoing copy failed or went unacked: on to the
     // rule's next ALE address, or failed when none is left.
     void next_ale();
+    std::set<std::string> told_receipted_;  // routed copies said once to be receipted
     int64_t next_due(const std::string& sched, int64_t now);
 
     Core& core_;

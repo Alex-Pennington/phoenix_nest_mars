@@ -2726,6 +2726,7 @@ void write_training(JsonWriter& w, Core& core, const std::shared_ptr<Training>& 
         .field("queued", s.counts.queued)
         .field("written", s.counts.written)
         .field("unacked", s.counts.unacked)
+        .field("unacked_not_receipted", s.counts.unacked_not_receipted)
         .field("emcon", s.emcon)
         .end_object();
 }
@@ -3005,6 +3006,9 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
             .field("garbled", s.counts.garbled)
             .field("unverified", s.counts.unverified)
             .field("written", s.counts.written)
+            // Transport: unacked stays the Data link count (docs/api.md, status).
+            .field("receipted", s.counts.receipted)
+            .field("unacked_not_receipted", s.counts.unacked_not_receipted)
             .field("emcon", s.emcon)
             .field("acks_waiting", s.acks_waiting)
             .field("frames_dropped", static_cast<long long>(s.frames_dropped));

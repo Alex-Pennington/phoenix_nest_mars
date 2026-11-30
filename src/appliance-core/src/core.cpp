@@ -1840,10 +1840,37 @@ bool Core::release(const std::string& id, std::string* error) {
     return true;
 }
 
+namespace {
+std::string up_call(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    while (!s.empty() && (s.back() == '/' || s.back() == ',')) s.pop_back();
+    if (s.size() > 3 && s.compare(s.size() - 3, 3, "-CM") == 0) s.resize(s.size() - 3);
+    return s;
+}
+// A station serial as a number: "0007" and "7" are one serial; none is 0.
+long serial_number(const std::string& s) {
+    if (s.empty()) return 0;
+    for (char c : s)
+        if (c < '0' || c > '9') return -1;
+    return s.size() > 9 ? -1 : std::stol(s);
+}
+std::string utc_text(int64_t t) {
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+    gmtime_r(&tt, &tm);
+    char b[32];
+    std::strftime(b, sizeof b, "%Y-%m-%d %H:%MZ", &tm);
+    return b;
+}
+}  // namespace
+
 bool Core::requeue(const std::string& id, std::string* error) {
     std::lock_guard<std::mutex> g(mu_);
     auto m = store_.get(id);
     if (!m || m->direction != "out") return refuse(error, "no message " + id + " of ours");
+    // Delivered end to end (Transport): nothing is owed, so it never goes again.
+    if (auto r = store_.out_receipt(id))
+        return refuse(error, "receipted by " + r->by + " at " + utc_text(r->at) + ": it was delivered");
     if (m->state != "failed" && m->state != "unacked" && m->state != "cancelled" && m->state != "held" &&
         m->state != "expired" && m->state != "written")
         return refuse(error, id + " is " + m->state +
@@ -2076,29 +2103,6 @@ void Core::cut_loose(bool flush) {
     }
 }
 
-namespace {
-std::string up_call(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    while (!s.empty() && (s.back() == '/' || s.back() == ',')) s.pop_back();
-    if (s.size() > 3 && s.compare(s.size() - 3, 3, "-CM") == 0) s.resize(s.size() - 3);
-    return s;
-}
-// A station serial as a number: "0007" and "7" are one serial; none is 0.
-long serial_number(const std::string& s) {
-    if (s.empty()) return 0;
-    for (char c : s)
-        if (c < '0' || c > '9') return -1;
-    return s.size() > 9 ? -1 : std::stol(s);
-}
-std::string utc_text(int64_t t) {
-    std::time_t tt = static_cast<std::time_t>(t);
-    std::tm tm{};
-    gmtime_r(&tt, &tm);
-    char b[32];
-    std::strftime(b, sizeof b, "%Y-%m-%d %H:%MZ", &tm);
-    return b;
-}
-}  // namespace
 
 // Caller holds mu_. A QSL receipt received for this station, framed or plain:
 // matched to the message of ours it answers (docs/api.md, "A receipt back").

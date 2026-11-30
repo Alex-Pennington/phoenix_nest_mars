@@ -1421,6 +1421,14 @@ void Engine::next_ale() {
     for (auto& q : qs) {
         auto m = core_.get(q.out_id);
         if (!m || (m->state != "failed" && m->state != "unacked" && m->state != "expired")) continue;
+        // Receipted: delivered end to end, whatever its link state. Its copy is
+        // not cancelled and the next address is not called (docs/api.md, BBS).
+        if (auto r = core_.out_receipt(q.out_id)) {
+            if (told_receipted_.insert(q.out_id).second)
+                core_.note("BBS: routed " + q.msg_id + " was receipted by " + r->by + " (" + q.out_id +
+                           "): delivered, so the rule's next ALE address is not called");
+            continue;
+        }
         std::optional<Rule> rule;
         for (auto& r : rules())
             if (r.id == q.rule) rule = r;
