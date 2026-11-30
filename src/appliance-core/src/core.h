@@ -201,6 +201,10 @@ public:
     // True when a frame to `call` is this station's: its call, or an address
     // in any service's identity file.
     bool is_own_address(const std::string& call) const;
+    // A QSL receipt back (docs/api.md, "A receipt back"): for a message of
+    // ours, and the message a received receipt answers.
+    std::optional<Store::OutReceipt> out_receipt(const std::string& out_id);
+    std::optional<Store::OutReceipt> receipt_for(const std::string& receipt_id);
     const std::string& db_path() const { return cfg_.db_path; }
     int parts_hold_s() const { return cfg_.parts_hold_s; }
     int parts_resend_per_hour() const { return cfg_.parts_resend_per_hour; }
@@ -438,6 +442,8 @@ private:
     void cut_loose(bool flush);
     void plain_unit(const std::string& unit, bool complete);
     void plain_chat(const std::string& text);
+    // A QSL receipt received (row rid): matched to the message of ours it answers.
+    void receipt_in(const std::string& rid, const std::string& text);
     bool for_us(const std::string& call) const;
     // A service's identity file for this core: its own_address_files entry, else the host's.
     std::string own_file(const Service& sv, const sv::Paths& p) const;

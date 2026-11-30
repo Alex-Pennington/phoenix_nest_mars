@@ -147,6 +147,21 @@ public:
     void requeue(const std::string& id, bool keep_sends = false);
     // Outgoing messages to dst in one state.
     std::vector<Message> out_to(const std::string& dst, const std::string& state);
+    // A QSL receipt back for a message of ours (Transport, docs/api.md "A
+    // receipt back"): the message, the received receipt's row, who sent it, when.
+    struct OutReceipt {
+        std::string out_id, receipt_id, by;
+        int64_t at = 0;
+    };
+    // Every outgoing message to dst (its first word), newest first.
+    std::vector<Message> out_for(const std::string& dst);
+    // False when that message was receipted already (the first stays).
+    bool add_out_receipt(const OutReceipt& r);
+    std::optional<OutReceipt> out_receipt(const std::string& out_id);
+    std::optional<OutReceipt> receipt_for(const std::string& receipt_id);  // by the received receipt's row
+    // A receipted message goes no more by itself: its ack timer is cleared,
+    // and a resend the timer queued goes back to sent (true when one did).
+    bool stop_resend(const std::string& id);
     // The outgoing message whose body starts with prefix (a CP chat's ID).
     std::optional<Message> out_with_prefix(const std::string& prefix);
 

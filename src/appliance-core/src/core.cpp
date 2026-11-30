@@ -758,6 +758,16 @@ std::vector<Event> Core::events(int64_t after, int limit) {
     return store_.events(after, limit);
 }
 
+std::optional<Store::OutReceipt> Core::out_receipt(const std::string& out_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    return store_.out_receipt(out_id);
+}
+
+std::optional<Store::OutReceipt> Core::receipt_for(const std::string& receipt_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    return store_.receipt_for(receipt_id);
+}
+
 std::optional<Message> Core::get(const std::string& id) {
     std::lock_guard<std::mutex> g(mu_);
     return store_.get(id);
@@ -1679,6 +1689,8 @@ void Core::handle_rx(const std::string& bytes) {
             if (station::sealed_head(f.body, sh) && id_ && sh.to == id_->station)
                 log(f.id, "a sealed key tape for " + sh.net + " from " + sh.from + " came in: open it with keys open " + f.id);
         }
+        // A QSL receipt in a frame: its body is the chat line (Transport).
+        receipt_in(f.id, f.body);
         // Nobody acks a broadcast: every station on the net would answer at once.
         if (cfg_.send_acks && !to_all) {
             Answer a;
@@ -1908,6 +1920,7 @@ void Core::heard(const std::string& who) {
     size_t again = 0;
     for (auto& m : un) {
         if (waits_for_y(m.id)) continue;  // the operator's requeue sends it, never the core by itself
+        if (store_.out_receipt(m.id)) continue;  // receipted: delivered end to end, never sent again by itself
         Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
         if (!rt.ok && !rt.no_table) {
             store_.set_state(m.id, "failed", rt.refusal);
@@ -2063,11 +2076,92 @@ void Core::cut_loose(bool flush) {
     }
 }
 
+namespace {
+std::string up_call(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    while (!s.empty() && (s.back() == '/' || s.back() == ',')) s.pop_back();
+    if (s.size() > 3 && s.compare(s.size() - 3, 3, "-CM") == 0) s.resize(s.size() - 3);
+    return s;
+}
+// A station serial as a number: "0007" and "7" are one serial; none is 0.
+long serial_number(const std::string& s) {
+    if (s.empty()) return 0;
+    for (char c : s)
+        if (c < '0' || c > '9') return -1;
+    return s.size() > 9 ? -1 : std::stol(s);
+}
+std::string utc_text(int64_t t) {
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+    gmtime_r(&tt, &tm);
+    char b[32];
+    std::strftime(b, sizeof b, "%Y-%m-%d %H:%MZ", &tm);
+    return b;
+}
+}  // namespace
+
+// Caller holds mu_. A QSL receipt received for this station, framed or plain:
+// matched to the message of ours it answers (docs/api.md, "A receipt back").
+// The receipt is Transport; nothing here touches the frame ACK's state.
+void Core::receipt_in(const std::string& rid, const std::string& text) {
+    acp201::Chat c;
+    if (!acp201::parse(text, c, nullptr) || c.kind != acp201::Kind::Receipt) return;
+    const std::string from = up_call(first_word(c.from));
+    if (auto done = store_.receipt_for(rid)) {
+        log(rid, "the receipt from " + from + " heard again: it is " + done->out_id + "'s already");
+        return;
+    }
+    std::set<std::string> by;
+    for (auto& b : c.receipt_by) by.insert(up_call(b));
+    const std::string of = up_call(c.receipt_of);
+    const long serial = serial_number(c.receipt_serial);
+    const std::string what = "QSL _" + std::string(1, c.prec) + "_" + c.receipt_of + " #" + c.receipt_serial + " " +
+                             c.receipt_time + " from " + from;
+    // The station it went to sent it, and names itself as a receiving station.
+    std::optional<Message> hit, taken;
+    for (const Message& m : store_.out_for(from)) {
+        const std::string to = up_call(first_word(m.dst));
+        if (from != to || !by.count(to)) continue;
+        received::Message rm;
+        if (!received::parse(m.body, rm, nullptr)) continue;
+        if (rm.time_filed != c.receipt_time || serial < 0 || serial_number(rm.serial) != serial) continue;
+        // Its originator is the address the message went out under.
+        const std::string de = up_call(first_word(rm.originator));
+        if (of != de && of != up_call(m.src) && of != up_call(cfg_.station)) continue;
+        // Newest first (list's order): the newest not yet receipted takes it.
+        if (store_.out_receipt(m.id)) {
+            if (!taken) taken = m;
+            continue;
+        }
+        hit = m;
+        break;
+    }
+    if (!hit) {
+        if (taken) {
+            auto r = store_.out_receipt(taken->id);
+            log(rid, "a second receipt for " + taken->id + " (" + what + "): it was receipted by " + r->by + " at " +
+                         utc_text(r->at) + " (" + r->receipt_id + "); nothing changes");
+            log(taken->id, "another receipt from " + from + " (" + rid + "): receipted already, nothing changes");
+        } else {
+            log(rid, "a receipt for no message of ours (" + what + "): nothing changes");
+        }
+        return;
+    }
+    const int64_t at = now_utc();
+    if (!store_.add_out_receipt({hit->id, rid, from, at})) return;
+    const bool dropped = store_.stop_resend(hit->id);
+    log(hit->id, "receipted by " + from + " at " + utc_text(at) + ": resends stopped" +
+                     (dropped ? " (the resend the ack timer queued is dropped)" : "") + "; receipt " + rid);
+    log(rid, "the receipt for " + hit->id + ", our message to " + hit->dst);
+}
+
 void Core::plain_chat(const std::string& text) {
     acp201::Chat c;
     if (!acp201::parse(text, c, nullptr)) return;
     std::string dst = first_word(c.to);
-    const bool mine = for_us(dst) || is_broadcast(dst) || dst.compare(0, 4, "ALL-") == 0;
+    // Ours: to this station's call, or (a receipt to the originator) to an
+    // address of ours in a service, -CM taken off.
+    const bool mine = for_us(dst) || is_own_address(up_call(dst)) || is_broadcast(dst) || dst.compare(0, 4, "ALL-") == 0;
     std::string id = c.cp_id.empty() ? crc_id("CHAT-", text) : "CHAT-" + c.cp_id;
     if (store_.exists(id)) {
         log(id, "heard the chat from " + c.from + " again");
@@ -2076,6 +2170,7 @@ void Core::plain_chat(const std::string& text) {
                  std::string(mine ? "received chat from " : "overheard chat from ") + c.from +
                      (mine ? "" : " for " + dst) + (c.cp_id.empty() ? "" : " (CP chat form)"));
     }
+    if (mine && store_.get(id) && store_.get(id)->state == "received") receipt_in(id, text);
     heard(c.from);
     // CP answers chat to its own call, never to ALL, and answers a repeat again.
     if (!c.cp_id.empty() && dst == cfg_.station && cfg_.send_acks) {

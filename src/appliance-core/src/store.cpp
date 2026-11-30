@@ -150,6 +150,12 @@ Store::Store(const std::string& path, bool durable) {
     exec("CREATE TABLE IF NOT EXISTS reception (msg_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL,"
          " report TEXT NOT NULL DEFAULT '', block TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS reception_sha ON reception(sha256)");
+    // Each message of ours a QSL receipt came back for (Transport): one row per
+    // message, the received receipt's row id, who sent it and when (docs/api.md,
+    // "A receipt back").
+    exec("CREATE TABLE IF NOT EXISTS out_receipts (out_id TEXT PRIMARY KEY, receipt_msg_id TEXT NOT NULL,"
+         " by TEXT NOT NULL, at INTEGER NOT NULL)");
+    exec("CREATE INDEX IF NOT EXISTS out_receipts_rx ON out_receipts(receipt_msg_id)");
     exec("CREATE INDEX IF NOT EXISTS messages_queue ON messages(direction, state, prec, created_at)");
 }
 
@@ -466,6 +472,7 @@ std::optional<std::string> Store::id_by_burst(const std::string& burst) {
 std::vector<Message> Store::overdue_acks(int64_t now) {
     Stmt s(db_, (std::string("SELECT ") + kCols +
                  " FROM messages WHERE direction = 'out' AND state = 'sent' AND next_try_at > 0 AND next_try_at <= ?"
+                 " AND NOT EXISTS (SELECT 1 FROM out_receipts r WHERE r.out_id = messages.id)"
                  " ORDER BY next_try_at")
                     .c_str());
     s.bind(1, now);
@@ -492,6 +499,52 @@ std::vector<Message> Store::out_to(const std::string& dst, const std::string& st
     std::vector<Message> out;
     while (s.step()) out.push_back(row(s));
     return out;
+}
+
+std::vector<Message> Store::out_for(const std::string& dst) {
+    Stmt s(db_, (std::string("SELECT ") + kCols +
+                 " FROM messages WHERE direction = 'out' AND (upper(dst) = upper(?) OR upper(dst) LIKE upper(?) || ' %')"
+                 " ORDER BY rowid DESC")
+                    .c_str());
+    s.bind(1, dst).bind(2, dst);
+    std::vector<Message> out;
+    while (s.step()) out.push_back(row(s));
+    return out;
+}
+
+bool Store::add_out_receipt(const OutReceipt& r) {
+    Stmt s(db_, "INSERT OR IGNORE INTO out_receipts (out_id, receipt_msg_id, by, at) VALUES (?, ?, ?, ?)");
+    s.bind(1, r.out_id).bind(2, r.receipt_id).bind(3, r.by).bind(4, r.at);
+    s.step();
+    return sqlite3_changes(db_) == 1;
+}
+
+std::optional<Store::OutReceipt> Store::out_receipt(const std::string& out_id) {
+    Stmt s(db_, "SELECT out_id, receipt_msg_id, by, at FROM out_receipts WHERE out_id = ?");
+    s.bind(1, out_id);
+    if (!s.step()) return std::nullopt;
+    return OutReceipt{s.text(0), s.text(1), s.text(2), s.i64(3)};
+}
+
+std::optional<Store::OutReceipt> Store::receipt_for(const std::string& receipt_id) {
+    Stmt s(db_, "SELECT out_id, receipt_msg_id, by, at FROM out_receipts WHERE receipt_msg_id = ?");
+    s.bind(1, receipt_id);
+    if (!s.step()) return std::nullopt;
+    return OutReceipt{s.text(0), s.text(1), s.text(2), s.i64(3)};
+}
+
+bool Store::stop_resend(const std::string& id) {
+    // The ack timer's due time goes, and a resend the timer queued (it went
+    // whole before: sends > 0) goes back to sent.
+    Stmt a(db_, "UPDATE messages SET next_try_at = 0 WHERE id = ? AND direction = 'out' AND state = 'sent'");
+    a.bind(1, id);
+    a.step();
+    Stmt b(db_,
+           "UPDATE messages SET state = 'sent', next_try_at = 0, updated_at = ? WHERE id = ? AND direction = 'out'"
+           " AND state = 'queued' AND sends > 0");
+    b.bind(1, now_utc()).bind(2, id);
+    b.step();
+    return sqlite3_changes(db_) == 1;
 }
 
 std::optional<Message> Store::out_with_prefix(const std::string& prefix) {
