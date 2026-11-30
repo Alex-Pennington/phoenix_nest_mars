@@ -19,6 +19,9 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
 sed -e "s|^TX_ENABLE_FILE=.*|TX_ENABLE_FILE=$T/tx-enabled|" \
+    -e "s|^TX_ENABLE_RADIO=.*|TX_ENABLE_RADIO=test-radio|" \
+    -e "s|^TX_ENABLE_HOST=.*|TX_ENABLE_HOST=test-host|" \
+    -e "s|^TX_ENABLE_OWNER=.*|TX_ENABLE_OWNER=$(id -un)|" \
     -e "s|^TX_SPOOL=.*|TX_SPOOL=$T/tx|" \
     -e "s|^RX_SPOOL=.*|RX_SPOOL=$T/rx|" \
     -e "s|^RX_FILE_SECONDS=.*|RX_FILE_SECONDS=2|" \
@@ -29,6 +32,14 @@ printf '# test list\n1234560 TEST1 test-svc\n' > "$T/channels"
 export DRAWS_ENV="$T/station.env" DRAWS_DRY_RUN=1 DRAWS_LOCK="$T/tx.lock" TMPDIR="$T" DRAWS_CHANNELS="$T/channels"
 
 fail() { echo "FAIL: $*"; exit 1; }
+# A current dummy-load interlock in the enable file (gale-key's format; the
+# age and day rules are tests/interlock-test.sh's).
+enable() {
+    local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'marker = DUMMY_LOAD_CONFIRMED\nradio = test-radio\nhost = test-host\ndate = %s\nwritten = %s\n' \
+        "${now%%T*}" "$now" > "$T/tx-enabled"
+    chmod 0644 "$T/tx-enabled"
+}
 pass() { echo "ok   $*"; }
 
 # A stand-in burst: 2 s of 1800 Hz at 8 kHz mono, like gale-tx's format.
@@ -45,7 +56,7 @@ pass "draws-txwav refused without the enable file"
 [[ "$("$HERE/bin/draws-ptt" off)" == "DRY: pinctrl set 12 op dl" ]] || fail "ptt off"
 pass "draws-ptt off drives BCM12 low"
 
-touch "$T/tx-enabled"
+enable
 
 # 3. Over-long WAV refused before keying.
 out="$("$HERE/bin/draws-txwav" "$T/long.wav" 2>&1 || true)"
@@ -178,7 +189,7 @@ rc=0; out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/
 [[ -z "$(ls -A "$T/tx")" ]] || fail "send left a file in the spool: $(ls -A "$T/tx")"
 pass "draws-send without the enable file: draws-txwav's refusal (exit 3) comes back, nothing keyed, spool empty"
 
-touch "$T/tx-enabled"
+enable
 rc=0; out="$(CORRUPT_COPY=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" 2>&1)" || rc=$?
 [[ $rc == 10 && "$out" == *"does not match"* && "$out" != *"op dh"* ]] || fail "send with a bad copy: rc=$rc $out"
 [[ -z "$(ls -A "$T/tx")" ]] || fail "bad copy left in the spool: $(ls -A "$T/tx")"
