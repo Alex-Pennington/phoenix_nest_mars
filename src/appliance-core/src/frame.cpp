@@ -197,6 +197,15 @@ std::vector<Frame> FrameParser::take_garbled() {
     return out;
 }
 
+size_t FrameParser::cut_short() {
+    const size_t n = buf_.size();
+    if (n) {
+        buf_.clear();
+        ++dropped_;
+    }
+    return n;
+}
+
 std::string FrameParser::take_loose() {
     std::string out;
     out.swap(loose_);

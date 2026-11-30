@@ -1620,6 +1620,14 @@ void Core::handle_rx(const std::string& bytes) {
     rx_service_ = loose_service_ = svc;
     rx_sha_ = loose_sha_ = sha;
     auto frames = parser_.feed(bytes);
+    // A decode's bytes (a sha256 came with them) are one whole burst: a frame
+    // still short at its end never gets the rest, so it is dropped here and
+    // the next decode starts clean. Bytes a link gives in pieces (no decode)
+    // keep the frame waiting for its next piece.
+    if (!sha.empty())
+        if (size_t n = parser_.cut_short())
+            log("DEC-" + sha.substr(0, 12), "the burst ended inside a PNA1 frame: its last " + std::to_string(n) +
+                                                " bytes dropped, not carried into the next decode");
     for (const Frame& f : parser_.take_garbled()) {
         // The header checked, the body didn't: keep what came, ack nothing,
         // so the sender's ack timer sends it again.
