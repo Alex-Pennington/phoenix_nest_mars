@@ -139,7 +139,26 @@ int main() {
     };
     // A's message, receipted by B: fields, the receipt's row, the log, no more sends.
     auto receipted_by_b = [&](const std::string& id) {
-        CHECK(wait_for([&] { return flag(msg(*a, id), "receipted"); }));
+        const bool got = wait_for([&] { return flag(msg(*a, id), "receipted"); });
+        CHECK(got);
+        if (!got) {
+            // Say why: A's log and B's, for the message and every receipt line.
+            for (Core* x : {a.get(), &b})
+                for (auto& ev : x->events(0, 100000))
+                    if (ev.msg_id == id || has(ev.text, "receipt") || has(ev.text, "QSL"))
+                        std::cerr << "  " << (x == &b ? "B" : "A") << " " << ev.msg_id << ": " << ev.text << "\n";
+            for (auto& m : b.list(500))
+                if (m.id.rfind("PLAIN-", 0) == 0) {
+                    std::string body = m.body;
+                    for (auto& ch : body)
+                        if (ch == '\r' || ch == '\n') ch = '|';
+                    std::cerr << "  B row " << m.id << " " << m.state << ": " << body << "\n";
+                }
+            for (auto& m : a->list(500))
+                if (m.id.rfind("CHAT-", 0) == 0) std::cerr << "  A row " << m.id << " " << m.state << ": " << m.body << "\n";
+            for (auto& ev : b.events(0, 100000))
+                if (ev.msg_id.rfind("PLAIN-", 0) == 0) std::cerr << "  B " << ev.msg_id << ": " << ev.text << "\n";
+        }
         JsonValue m = msg(*a, id);
         const JsonValue* r = m.get("receipt");
         CHECK(r && str(*r, "by") == "TEST-RXB" && r->get("at") && r->get("at")->n > 0);
@@ -234,9 +253,33 @@ int main() {
     const std::string unknown = b.submit("TEST-RXA", 'R', receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA", "9999", "TEST-RXB"),
                                          &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
     CHECK(wait_for([&] { return logged(*a, unknown, "a receipt for no message of ours"); }));
+    // The miss names the condition each message of ours failed.
+    CHECK(logged(*a, unknown, f1 + ": serial 0011, not 9999"));
     CHECK(!flag(msg(*a, f3), "receipted") && str(msg(*a, unknown), "receipt_for").empty());
     // ---- plain: the message and its receipt as bare text ----
     CHECK(a->set_link_format("TEST-RXB", "plain", &e) && b.set_link_format("TEST-RXA", "plain", &e));
+    // Two plain lines back to back are two messages: each burst ends its line,
+    // so A's cutter doesn't run them into one (they once came as one CHAT row,
+    // and the second receipt in it was never read).
+    {
+        b.set_emcon(true);
+        const std::string l1 = "TEST-RXA-CM DE TEST-RXB-CM // BACK TO BACK ONE // 1200Z K";
+        const std::string l2 = "TEST-RXA-CM DE TEST-RXB-CM // BACK TO BACK TWO // 1200Z K";
+        CHECK(!b.submit("TEST-RXA", 'R', l1, &e, SendOpts::in("amateur", "", "ACP201_CHAT")).empty());
+        CHECK(!b.submit("TEST-RXA", 'R', l2, &e, SendOpts::in("amateur", "", "ACP201_CHAT")).empty());
+        b.set_emcon(false);
+        auto rows = [&](const std::string& t) {
+            int n = 0, both = 0;
+            for (auto& m : a->list(1000))
+                if (m.direction == "in" && has(m.body, t)) {
+                    ++n;
+                    both += has(m.body, "ONE") && has(m.body, "TWO");
+                }
+            return both ? -1 : n;
+        };
+        CHECK(wait_for([&] { return rows("BACK TO BACK ONE") >= 1 && rows("BACK TO BACK TWO") >= 1; }, 4000));
+        CHECK(rows("BACK TO BACK ONE") >= 1 && rows("BACK TO BACK TWO") >= 1);  // never one row holding both
+    }
     const std::string p1 = a->submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0012", "PLAIN FOR A RECEIPT"), &e,
                                      SendOpts::in("amateur"));
     CHECK(!p1.empty());
@@ -270,6 +313,8 @@ int main() {
         const std::string r = b.submit("TEST-RXA", 'R', line, &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
         CHECK(!r.empty());
         CHECK(wait_for([&] { return logged(*a, r, "a receipt for no message of ours"); }));
+        CHECK(logged(*a, r, "the receipt's receiving stations don't name TEST-RXB") ||
+              logged(*a, r, f3 + ": time filed 3331200, not 3331201"));
     }
     CHECK(!flag(msg(*a, f3), "receipted"));
 
