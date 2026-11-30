@@ -1,22 +1,22 @@
 // Each service's address, end to end (docs/api.md, Services, "Each service's
 // address on a send"; core.cpp, submit: the source is the service's own
 // address, never a station-wide one). Test stations mirror the real shapes,
-// with made-up calls and addresses:
+// with made-up values only:
 //   - A, the two-service station (tests/fixtures/services-gangleri-shape):
-//     amateur and MARS, both tables naming an identity file, each address its
-//     own, and a call that differs from both;
+//     both tables name an identity file; its MARS address is its call, and
+//     its amateur address is the call plus a digit;
 //   - its peers, one-service stations whose call is their address: one in
-//     MARS, one in amateur.
-// Both ways in each service, the message goes out under the sender's address
-// there, the far station takes it as its own, the far station's ACK and its
-// operator's QSL receipt come back from the far station's address in that
-// service, and the sender matches each one:
-//   - MARS, framed (PNA1): the message, its frame ACK, the receipt;
-//   - MARS, CP chat (plain): the chat and CP's ack|ID;
-//   - amateur, plain ACP 127: the message and the receipt (amateur sends no
-//     automatic ACKs).
-// A never answers under its call.
+//     amateur, one in MARS.
+// Amateur, where A's address is not its call, is where a station-wide source
+// shows: both ways, framed and plain ACP 127, the message goes out under the
+// sender's amateur address, the far station takes it as its own, and the far
+// operator's QSL receipt comes back from the far station's amateur address
+// and is matched. The amateur table allows no automatic ACKs: A's frame ACK
+// there is refused by the table. MARS, where A's address is its call, shows
+// nothing changed: the message, its frame ACK and the receipt both ways, CP
+// chat and its ack|ID, and the BBS's automatic QSL.
 #include "../src/api_server.h"
+#include "../src/bbs.h"
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
@@ -113,11 +113,13 @@ struct Station {
     std::string call;
     std::map<std::string, std::string> own;
 };
-// The two-service station: neither address is its call.
-static const Station kA{"TEST-RXA", {{"amateur", "TEST-AMA"}, {"mars", "TEST-MRA"}}};
+// Made-up values. The two-service station: MARS address = call, amateur
+// address = call plus a digit.
+static const std::string kCallA = "TEST-GA";
+static const Station kA{kCallA, {{"mars", kCallA}, {"amateur", kCallA + "1"}}};
 // One-service peers: the call is the address.
-static const Station kM{"TEST-MRB", {}};                          // MARS: its table names no identity file
-static const Station kH{"TEST-AMB", {{"amateur", "TEST-AMB"}}};  // amateur: its identity file holds the call
+static const Station kHam{"TEST-HA", {{"amateur", "TEST-HA"}}};  // amateur: its identity file holds the call
+static const Station kMars{"TEST-HM", {}};                        // MARS: its table names no identity file
 
 static CoreConfig config(const fs::path& dir, const Station& s, const std::string& rx_service) {
     CoreConfig c{s.call, (dir / (s.call + "-" + rx_service + ".db")).string(), 3, 1, true};
@@ -134,8 +136,8 @@ static CoreConfig config(const fs::path& dir, const Station& s, const std::strin
 }
 
 // The operator at `at` presses K on a message in: the receipt goes from
-// `addr`, its address in the message's service, and never names `call`
-// unless that is the address. Returns the receipt's out id.
+// `addr`, its address in the message's service, and never under the
+// station's call unless that is the address. Returns the receipt's out id.
 static std::string k_at(Core& at, const std::string& id, const std::string& addr, const std::string& own_call) {
     JsonValue q = call(at, {{"cmd", "qsl"}, {"id", id}, {"send", "Y"}});
     CHECK(flag(q, "sent") && !str(q, "out_id").empty());
@@ -144,7 +146,9 @@ static std::string k_at(Core& at, const std::string& id, const std::string& addr
     auto r = at.get(out);
     CHECK(r && r->src == addr);
     CHECK(r && has(r->body, " DE " + addr + "-CM") && has(r->body, "/" + addr));
-    if (own_call != addr) CHECK(r && !has(r->body, own_call));
+    // Never under the call, when the call is not the address (the address may
+    // begin with the call).
+    if (own_call != addr) CHECK(r && !has(r->body, " DE " + own_call + "-CM") && !has(r->body, "/" + own_call + " "));
     if (r) std::cerr << "  receipt from " << addr << ": " << r->body << "\n";
     return out;
 }
@@ -188,6 +192,13 @@ static std::pair<std::string, std::string> send_in(Core& from, Core& to, const s
     return {id, at};
 }
 
+// An in-box field of a message (get's `inbox` row).
+static std::string inbox_field(Core& c, const std::string& id, const char* k) {
+    JsonValue g = call(c, {{"cmd", "get"}, {"id", id}});
+    const JsonValue* in = g.get("inbox");
+    return in && in->is_array() && !in->arr.empty() ? str(in->arr[0], k) : "";
+}
+
 int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_ra_" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -195,94 +206,120 @@ int main() {
     // A: the two-service shape, both tables naming an identity file.
     auto two = tables_in(dir / "svc-two", "services-gangleri-shape", {});
     // The peers: one table each, from the shared fixture.
-    auto mars_only = tables_in(dir / "svc-mars", "services", {"mars"});
     auto amateur_only = tables_in(dir / "svc-amateur", "services", {"amateur"});
+    auto mars_only = tables_in(dir / "svc-mars", "services", {"mars"});
     CHECK(two && two->find("mars") && two->find("amateur"));
-    CHECK(mars_only && mars_only->find("mars") && !mars_only->find("amateur"));
     CHECK(amateur_only && amateur_only->find("amateur") && !amateur_only->find("mars"));
+    CHECK(mars_only && mars_only->find("mars") && !mars_only->find("amateur"));
     if (!two || !mars_only || !amateur_only) return check::report("test_receipt_address");
-    const std::string a_mars = kA.own.at("mars"), a_am = kA.own.at("amateur");
+    const std::string a_am = kA.own.at("amateur"), a_mars = kA.own.at("mars");
     std::string e;
 
-    // ---- MARS: A and its one-service peer M ----
-    {
-        auto ma = std::make_unique<LoopbackModem>(0);
-        auto mm = std::make_unique<LoopbackModem>(0);
-        LoopbackModem::share({ma.get(), mm.get()});
-        Core a(config(dir, kA, "mars"), std::move(ma));
-        Core m(config(dir, kM, "mars"), std::move(mm));
-        a.set_services(two);
-        m.set_services(mars_only);
-        // A: two services, two addresses, neither its call. M: its call.
-        CHECK(a.service_address("mars") == a_mars && a.service_address("amateur") == a_am);
-        CHECK(a_mars != kA.call && a_am != kA.call);
-        CHECK(m.service_address("mars") == kM.call);
-        a.start();
-        m.start();
-
-        // A sends framed: M's ACK and M's receipt come back, and A matches each.
-        auto [a1, a1_at_m] = send_in(a, m, "mars", a_mars, kM.call, "0021", "MARS FROM A");
-        CHECK(wait_for([&] { return state_of(a, a1) == "acked"; }));
-        k_at(m, a1_at_m, kM.call, kM.call);
-        receipted(a, m, a1, kM.call);
-
-        // M sends framed to A's MARS address: A's ACK and A's receipt, from
-        // that address, and M matches each.
-        auto [m1, m1_at_a] = send_in(m, a, "mars", kM.call, a_mars, "0022", "MARS FROM M");
-        const bool m1_acked = wait_for([&] { return state_of(m, m1) == "acked"; });
-        CHECK(m1_acked);
-        if (!m1_acked) dump("M", m);
-        k_at(a, m1_at_a, a_mars, kA.call);
-        receipted(m, a, m1, a_mars);
-
-        // CP chat, plain both ways: each side's ack|ID comes back.
-        CHECK(a.set_link_format(kM.call, "plain", &e) && m.set_link_format(a_mars, "plain", &e));
-        JsonValue r = call(m, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", a_mars}, {"station", kM.call},
-                               {"text", "HOW COPY A"}, {"to_station", a_mars}});
-        CHECK(flag(r, "ok") && str(r, "message").compare(0, 5, "chat|") == 0);
-        const std::string mchat = str(r, "id");
-        const bool mchat_acked = wait_for([&] { return state_of(m, mchat) == "acked"; });
-        CHECK(mchat_acked);
-        if (!mchat_acked) {
-            dump("A", a);
-            dump("M", m);
-        }
-        r = call(a, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", kM.call}, {"station", a_mars},
-                     {"text", "HOW COPY M"}, {"to_station", kM.call}});
-        CHECK(flag(r, "ok"));
-        const std::string achat = str(r, "id");
-        CHECK(a.get(achat) && a.get(achat)->src == a_mars);
-        CHECK(wait_for([&] { return state_of(a, achat) == "acked"; }));
-        a.stop();
-        m.stop();
-    }
-
-    // ---- amateur, plain ACP 127: A and its one-service peer H ----
+    // ---- amateur: A's address is not its call ----
     {
         auto ma = std::make_unique<LoopbackModem>(0);
         auto mh = std::make_unique<LoopbackModem>(0);
         LoopbackModem::share({ma.get(), mh.get()});
         Core a(config(dir, kA, "amateur"), std::move(ma));
-        Core h(config(dir, kH, "amateur"), std::move(mh));
+        Core h(config(dir, kHam, "amateur"), std::move(mh));
         a.set_services(two);
         h.set_services(amateur_only);
-        CHECK(h.service_address("amateur") == kH.call);
+        // A: two services; the MARS address is the call, the amateur one is not.
+        CHECK(a.service_address("mars") == kCallA && a.service_address("amateur") == a_am && a_am != kCallA);
+        CHECK(h.service_address("amateur") == kHam.call);
         a.start();
         h.start();
-        CHECK(a.set_link_format(kH.call, "plain", &e) && h.set_link_format(a_am, "plain", &e));
 
-        // A sends: H's receipt comes back, and A matches it.
-        auto [a1, a1_at_h] = send_in(a, h, "amateur", a_am, kH.call, "0031", "AMATEUR FROM A");
-        k_at(h, a1_at_h, kH.call, kH.call);
-        receipted(a, h, a1, kH.call);
+        // Framed, A to H: H's receipt comes back, and A matches it.
+        auto [a1, a1_at_h] = send_in(a, h, "amateur", a_am, kHam.call, "0011", "AMATEUR FRAMED FROM A");
+        k_at(h, a1_at_h, kHam.call, kHam.call);
+        receipted(a, h, a1, kHam.call);
 
-        // H sends to A's amateur address: A takes it as its own, and its
-        // receipt from that address is matched at H.
-        auto [h1, h1_at_a] = send_in(h, a, "amateur", kH.call, a_am, "0032", "AMATEUR FROM H");
-        k_at(a, h1_at_a, a_am, kA.call);
+        // Framed, H to A's amateur address: A takes it as its own; its frame
+        // ACK is the table's to refuse; its receipt, from A's amateur address,
+        // is matched at H.
+        auto [h1, h1_at_a] = send_in(h, a, "amateur", kHam.call, a_am, "0012", "AMATEUR FRAMED FROM H");
+        CHECK(wait_for([&] { return inbox_field(a, h1_at_a, "frame_ack") == "refused"; }));
+        k_at(a, h1_at_a, a_am, kCallA);
         receipted(h, a, h1, a_am);
+
+        // retransmit's de may name A's amateur address.
+        JsonValue rt = call(a, {{"cmd", "retransmit"}, {"id", h1_at_a}, {"to", kHam.call}, {"de", a_am}, {"confirm", "Y"}});
+        CHECK(flag(rt, "ok"));
+        if (!flag(rt, "ok")) std::cerr << "  retransmit de: " << str(rt, "error") << "\n";
+
+        // Plain ACP 127, both ways.
+        CHECK(a.set_link_format(kHam.call, "plain", &e) && h.set_link_format(a_am, "plain", &e));
+        auto [a2, a2_at_h] = send_in(a, h, "amateur", a_am, kHam.call, "0013", "AMATEUR PLAIN FROM A");
+        k_at(h, a2_at_h, kHam.call, kHam.call);
+        receipted(a, h, a2, kHam.call);
+        auto [h2, h2_at_a] = send_in(h, a, "amateur", kHam.call, a_am, "0014", "AMATEUR PLAIN FROM H");
+        CHECK(h2_at_a.rfind("PLAIN-", 0) == 0);
+        k_at(a, h2_at_a, a_am, kCallA);
+        receipted(h, a, h2, a_am);
         a.stop();
         h.stop();
+    }
+
+    // ---- MARS: A's address is its call; nothing changes ----
+    {
+        auto ma = std::make_unique<LoopbackModem>(0);
+        auto mm = std::make_unique<LoopbackModem>(0);
+        LoopbackModem::share({ma.get(), mm.get()});
+        Core a(config(dir, kA, "mars"), std::move(ma));
+        Core m(config(dir, kMars, "mars"), std::move(mm));
+        a.set_services(two);
+        m.set_services(mars_only);
+        CHECK(m.service_address("mars") == kMars.call);
+        a.start();
+        m.start();
+
+        // Framed both ways: each frame ACK and each receipt is matched.
+        auto [a1, a1_at_m] = send_in(a, m, "mars", a_mars, kMars.call, "0021", "MARS FROM A");
+        CHECK(wait_for([&] { return state_of(a, a1) == "acked"; }));
+        k_at(m, a1_at_m, kMars.call, kMars.call);
+        receipted(a, m, a1, kMars.call);
+        auto [m1, m1_at_a] = send_in(m, a, "mars", kMars.call, a_mars, "0022", "MARS FROM M");
+        CHECK(wait_for([&] { return state_of(m, m1) == "acked"; }));
+        k_at(a, m1_at_a, a_mars, kCallA);
+        receipted(m, a, m1, a_mars);
+
+        // CP chat, plain both ways: each side's ack|ID comes back.
+        CHECK(a.set_link_format(kMars.call, "plain", &e) && m.set_link_format(a_mars, "plain", &e));
+        JsonValue r = call(m, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", a_mars}, {"station", kMars.call},
+                               {"text", "HOW COPY A"}, {"to_station", a_mars}});
+        CHECK(flag(r, "ok") && str(r, "message").compare(0, 5, "chat|") == 0);
+        const std::string mchat = str(r, "id");
+        CHECK(wait_for([&] { return state_of(m, mchat) == "acked"; }));
+        r = call(a, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", kMars.call}, {"station", a_mars},
+                     {"text", "HOW COPY M"}, {"to_station", kMars.call}});
+        CHECK(flag(r, "ok"));
+        const std::string achat = str(r, "id");
+        CHECK(a.get(achat) && a.get(achat)->src == a_mars);
+        CHECK(wait_for([&] { return state_of(a, achat) == "acked"; }));
+
+        // The BBS's automatic QSL for plain traffic, from A's MARS address.
+        bbs::Engine& bbs_a = bbs::engine(a);
+        JsonValue bs = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}});
+        CHECK(flag(bs, "ok") && flag(bs, "machine_mode"));
+        auto [m2, m2_at_a] = send_in(m, a, "mars", kMars.call, a_mars, "0023", "MARS PLAIN FROM M");
+        CHECK(m2_at_a.rfind("PLAIN-", 0) == 0);
+        const bool auto_qsl = wait_for([&] {
+            bbs_a.pump();
+            return flag(msg(m, m2), "receipted");
+        });
+        CHECK(auto_qsl);
+        if (!auto_qsl) {
+            dump("A", a);
+            dump("M", m);
+        }
+        {
+            const JsonValue x = msg(m, m2);
+            const JsonValue* rr = x.get("receipt");
+            CHECK(rr && str(*rr, "by") == a_mars);
+        }
+        a.stop();
+        m.stop();
     }
 
     fs::remove_all(dir);
