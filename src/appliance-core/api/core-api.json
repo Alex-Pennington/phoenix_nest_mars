@@ -13,6 +13,11 @@
  },
  "commands": {
   "activity_counters": {"class": "read"},
+  "ale_call_cancel": {"class": "change"},
+  "ale_call_confirm": {"class": "change"},
+  "ale_call_prepare": {"class": "change"},
+  "ale_call_release": {"class": "change"},
+  "ale_calls": {"class": "read"},
   "alias_del": {"class": "change"},
   "alias_list": {"class": "read"},
   "alias_set": {"class": "change"},

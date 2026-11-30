@@ -2,6 +2,7 @@
 #include "api_bbs.h"
 #include "api_key.h"
 #include "api_roundtrip.h"
+#include "api_ale.h"
 #include "api_steps.h"
 #include "api_inbox.h"
 #include "bbs.h"
@@ -2946,6 +2947,8 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
             if (auto r = handle_guide(core, cmd, req, true)) return mark_training(*r);
         // The station's steps key the real station's radio: refused, nothing sent.
         if (is_step_call(cmd)) return mark_training(error_reply(kStepsTraining));
+        // An ALE call keys the real station's radio: refused, nothing sent.
+        if (is_ale_call(cmd)) return mark_training(error_reply(kAleTraining));
         // The round-trip test is the real station's: its status is read as
         // outside training, and its start is refused, nothing written.
         if (auto r = handle_roundtrip(core, cmd, req, true)) return mark_training(*r);
@@ -2973,6 +2976,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (auto r = handle_bbs(core, cmd, req)) return *r;
     if (auto r = handle_key(core, cmd, req)) return *r;
     if (auto r = handle_steps(core, cmd, req)) return *r;
+    if (auto r = handle_ale(core, cmd, req)) return *r;
     if (auto r = handle_roundtrip(core, cmd, req, false)) return *r;
     if (auto r = handle_inbox(core, cmd, req)) return *r;
     // The tuner (tuner.h): forwarded to greybeard-ale's ldg-tuner daemon. A
