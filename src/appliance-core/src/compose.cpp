@@ -143,7 +143,9 @@ bool valid_datetime(const std::string& s) {
 // never send its card (phoenix_nest_mars#9). A startup bundle names its
 // signer's fingerprint the same way ("SIGNER NCS-A 3MC4 ..."), and carries the
 // signer's card: its SIGNER line, and a card FP line in a later part whose
-// card head went in the part before, are taken out inside a bundle too.
+// card head went in the part before, are taken out inside a bundle too. So are
+// a member handout's KEYMASTER and MEMBER lines: handout_import takes a handout
+// that came as a message.
 static bool fingerprint_at(const std::string& l, size_t at) {
     static const std::string kFpChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     if (l.size() != at + 19) return false;
@@ -154,16 +156,18 @@ static bool fingerprint_at(const std::string& l, size_t at) {
 
 static bool card_fp_line(const std::string& l) { return l.compare(0, 3, "FP ") == 0 && fingerprint_at(l, 3); }
 
-// "SIGNER <station> <fingerprint>": one word for the station, as bundle.cpp writes it.
-static bool bundle_signer_line(const std::string& l) {
-    if (l.compare(0, 7, "SIGNER ") != 0) return false;
-    size_t sp = l.find(' ', 7);
-    return sp != std::string::npos && sp > 7 && fingerprint_at(l, sp + 1);
+// "<key> <station> <fingerprint>": one word for the station, as bundle.cpp
+// writes SIGNER and station.cpp KEYMASTER and MEMBER.
+static bool station_fp_line(const std::string& l, const std::string& key) {
+    const size_t at = key.size() + 1;
+    if (l.size() <= at || l.compare(0, key.size(), key) != 0 || l[key.size()] != ' ') return false;
+    size_t sp = l.find(' ', at);
+    return sp != std::string::npos && sp > at && fingerprint_at(l, sp + 1);
 }
 
 static std::string without_cipher_groups(const std::string& text) {
     std::string out, line;
-    bool in_groups = false, in_card = false, in_bundle = false;
+    bool in_groups = false, in_card = false, in_bundle = false, in_handout = false;
     std::istringstream in(text);
     while (std::getline(in, line)) {
         std::string l = line;
@@ -173,7 +177,10 @@ static std::string without_cipher_groups(const std::string& text) {
         if (l == "PNA STARTUP BUNDLE 1") in_bundle = true;
         if (in_bundle && (l == "END BUNDLE" || l.compare(0, 9, "END PART ") == 0 || l == "END PART")) in_bundle = false;
         if ((in_card || in_bundle) && card_fp_line(l)) continue;
-        if (in_bundle && bundle_signer_line(l)) continue;
+        if (in_bundle && station_fp_line(l, "SIGNER")) continue;
+        if (l == "PNA MEMBER HANDOUT 1") in_handout = true;
+        if (in_handout && l == "END HANDOUT") in_handout = false;
+        if (in_handout && (station_fp_line(l, "KEYMASTER") || station_fp_line(l, "MEMBER"))) continue;
         if (in_groups) {
             std::vector<std::string> g;
             std::istringstream ws(l);

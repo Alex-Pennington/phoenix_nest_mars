@@ -337,6 +337,20 @@ int main() {
         const std::string after_bundle =
             api(*core, fp_send + R"(PNA STARTUP BUNDLE 1\nEND BUNDLE\nSIGNER STA-A 3MC4 ABCD EFGH JKLM"})");
         CHECK(!okv(parsed(after_bundle)) && contains(after_bundle, "Text looks like it holds a frequency."));
+        // A member handout sent as a message (handout_import takes one by id)
+        // names its keymasters and members by fingerprint: those lines go. The
+        // same lines outside a handout are still refused.
+        c = parsed(api(*core, fp_send + R"(PNA MEMBER HANDOUT 1\nNET PRACTICE NET\nFOR STA-B\nBY STA-A\n)"
+                                        R"(KEYMASTER STA-A 3MC4 ABCD EFGH JKLM\nMEMBER STA-B 47HZ ABCD EFGH JKLM\nEND HANDOUT\n"})"));
+        CHECK(okv(c));
+        if (okv(c)) core->cancel(str(c, "id"), &err);
+        for (const char* line : {"KEYMASTER STA-A 3MC4 ABCD EFGH JKLM", "MEMBER STA-B 47HZ ABCD EFGH JKLM"}) {
+            const std::string bare = api(*core, fp_send + line + R"("})");
+            CHECK(!okv(parsed(bare)) && contains(bare, "Text looks like it holds a frequency."));
+        }
+        const std::string after_handout = api(
+            *core, fp_send + R"(PNA MEMBER HANDOUT 1\nEND HANDOUT\nKEYMASTER STA-A 3MC4 ABCD EFGH JKLM"})");
+        CHECK(!okv(parsed(after_handout)) && contains(after_handout, "Text looks like it holds a frequency."));
         // Where the amateur address is the keypair's call, amateur stays signed.
         write(gale / "amateur/own_address.txt", "STA-A\n");
         c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","to_station":"TEST-HM1",)" + comspot + "}"));
