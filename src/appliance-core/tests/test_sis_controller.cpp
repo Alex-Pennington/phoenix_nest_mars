@@ -32,6 +32,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -129,6 +130,19 @@ struct FakeController {
     std::vector<Req> reqs;
     std::vector<JsonValue> json;  // every local request
     std::vector<std::string> last;  // status.last entries, JSON text, newest first
+    // status.heard (docs/api.md, In box, "reception"): the bursts gale-rx heard, newest first.
+    struct Heard {
+        long long seq = 0;
+        std::string boot = "BOOT-1", data, service = "mars";
+        std::string channel = "CH-A", radio = "rx-1", waveform = "110A", mode = "600S", interleave = "S";
+        long long rate_bps = 600;
+        std::string quality = "12.5";  // JSON text: a number, or "null"
+        std::string carrier = "2099-01-01T00:00:01.250Z", last_data = "2099-01-01T00:00:03.500Z",
+                    no_carrier = "2099-01-01T00:00:03.750Z";
+        long long delivered = 1;
+    };
+    std::vector<Heard> heard;
+    bool status_silent = false;  // status gets no answer
     std::atomic<bool> run{false};
     std::vector<int> lfds;
     std::vector<std::string> lnames;  // the service of each SIS listener ("" the local socket)
@@ -230,6 +244,25 @@ struct FakeController {
         out.pop_back();  // the closing brace: "last" goes in by hand
         out += ",\"last\":[";
         for (size_t i = 0; i < last.size(); ++i) out += (i ? "," : "") + last[i];
+        out += "],\"heard\":[";
+        for (size_t i = 0; i < heard.size(); ++i) {
+            const Heard& h = heard[i];
+            JsonWriter e;
+            e.begin_object()
+                .field("seq", h.seq)
+                .field("boot", h.boot)
+                .field("sha256", sha256_hex(h.data))
+                .field("bytes", static_cast<long long>(h.data.size()))
+                .field("service", h.service);
+            if (h.channel.empty()) e.field_null("channel");
+            else e.field("channel", h.channel);
+            e.field("radio", h.radio).field("waveform", h.waveform).field("mode", h.mode).field("rate_bps", h.rate_bps)
+                .field("interleave", h.interleave).raw("quality_db", h.quality).field("carrier_utc", h.carrier)
+                .field("last_data_utc", h.last_data).field("no_carrier_utc", h.no_carrier).field("time_basis", "rtcp")
+                .field("delivered", h.delivered)
+                .end_object();
+            out += (i ? "," : "") + e.str();
+        }
         out += "]}";
         return out;
     }
@@ -249,6 +282,10 @@ struct FakeController {
             std::lock_guard<std::mutex> g(mu);
             json.push_back(req);
             const std::string cmd = str(req, "cmd");
+            if (cmd == "status" && status_silent) {
+                ::close(c);
+                return;
+            }
             if (cmd == "status") reply = status_text();
             else if (cmd == "prepare" && str(req, "kind").rfind("standing:", 0) == 0) {
                 // Stays local: gale-key's standing prepare, passed on with its token.
@@ -376,6 +413,18 @@ struct FakeController {
         }
     }
 
+    // As gale-rx: an entry written before its indication, newest first.
+    void put_heard(const Heard& h) {
+        std::lock_guard<std::mutex> g(mu);
+        heard.insert(heard.begin(), h);
+        if (heard.size() > 20) heard.pop_back();
+    }
+    // And `delivered` set after it.
+    void set_delivered(long long seq, const std::string& boot, long long n) {
+        std::lock_guard<std::mutex> g(mu);
+        for (auto& h : heard)
+            if (h.seq == seq && h.boot == boot) h.delivered = n;
+    }
     size_t count_json(const std::string& cmd) {
         std::lock_guard<std::mutex> g(mu);
         size_t n = 0;
@@ -1184,6 +1233,283 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         auto n3 = rows_with("CAPTURE THEN SIS");
         CHECK(n3["DEC"] == 1 && n3["PLAIN"] == 1 && n3["other"] == 0);
+        f.stop();
+    }
+
+    // ---- reception (docs/api.md, In box, "reception"): how each burst was heard, from gale-rx's
+    //      status.heard, matched by the socket's service and the U_PDU's full sha256 in seq order.
+    {
+        FakeController f;
+        f.dir = base;
+        // Heard before this core started: the floor, never taken.
+        FakeController::Heard old;
+        old.seq = 3;
+        old.data = "HEARD BEFORE THE CORE STARTED";
+        f.heard.push_back(old);
+        f.start({"mars", "amateur"});
+        const fs::path sdir = base / "RC";
+        auto st = std::make_unique<Station>(sdir, base);
+        CHECK(wait_for([&] { return st->link->bound("mars", false) && st->link->bound("mars", true); }, 5000));
+        auto ind = [](uint8_t sap, const std::string& data) {
+            return s5066::unidata_indication(0, sap, s5066::kBroadcastAddress, s5066::kNonArqBroadcast, 0, 0, data);
+        };
+        auto dec_id = [](const std::string& data) { return "DEC-" + sha256_hex(data).substr(0, 12); };
+        auto get = [&](const std::string& id) { return parsed(call(*st->core, {{"cmd", "get"}, {"id", id}})); };
+        auto rec = [&](const std::string& id) { return sub(get(id), "reception"); };
+        auto is_null = [](const JsonValue& v, const char* k) {
+            const JsonValue* x = v.is_object() ? v.get(k) : nullptr;
+            return x && x->type == JsonValue::Type::Null;
+        };
+        auto settled = [&](const std::string& id) {
+            return wait_for([&] {
+                JsonValue r = rec(id);
+                return r.is_object() && !(str(r, "report") == "none" && str(r, "why") == kHeardWaiting);
+            }, 6000);
+        };
+        auto plain_of = [&](const std::string& text) -> std::string {
+            for (auto& m : st->core->list(500))
+                if (m.id.rfind("PLAIN-", 0) == 0 && has(m.body, text)) return m.id;
+            return "";
+        };
+        auto count_in = [](const std::string& all, const std::string& p) {
+            size_t n = 0;
+            for (size_t at = 0; (at = all.find(p, at)) != std::string::npos; ++at) ++n;
+            return n;
+        };
+        auto dec_events = [&](const std::string& id) {
+            std::string all;
+            JsonValue g = get(id);
+            if (const JsonValue* e = g.get("events"); e && e->is_array())
+                for (auto& x : e->arr) all += str(x, "text") + "\n";
+            return all;
+        };
+        // The block's keys, in order: both paths give one shape.
+        auto keys_of = [](const JsonValue& v) {
+            std::set<std::string> k;
+            for (auto& [n, x] : v.obj) k.insert(n);
+            k.erase("why");
+            return k;
+        };
+        // No field carries a frequency.
+        auto no_dial = [](const JsonValue& v) {
+            for (auto& [n, x] : v.obj)
+                if (x.type == JsonValue::Type::String && (no_frequency(x.s) != x.s || has(x.s, "kHz") || has(x.s, "khz")))
+                    return false;
+            return true;
+        };
+
+        // One live burst and its heard entry: written before the indication with delivered 0,
+        // delivered set after it, so the second read finds it. Report controller, every field.
+        const std::string a = "VZCZC\r\nRR AAA DE FARSTN #0041 3300100\r\nBT\r\nUNCLAS\r\nRECEPTION ONE\r\nBT\r\nNNNN\r\n";
+        FakeController::Heard ha;
+        ha.seq = 4;
+        ha.data = a;
+        ha.delivered = 0;
+        f.put_heard(ha);
+        CHECK(f.indicate("mars", 13, ind(13, a)));
+        CHECK(wait_for([&] { return st->core->get(dec_id(a)).has_value(); }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        f.set_delivered(4, "BOOT-1", 1);
+        CHECK(settled(dec_id(a)));
+        JsonValue ra = rec(dec_id(a));
+        CHECK(str(ra, "report") == "controller" && !ra.get("why"));
+        CHECK(str(ra, "service") == "mars" && str(ra, "channel") == "CH-A" && str(ra, "radio") == "rx-1");
+        CHECK(str(ra, "waveform") == "110A" && str(ra, "mode") == "600S" && num(ra, "rate_bps") == 600);
+        CHECK(str(ra, "interleave") == "S" && ra.get("quality_db") && ra.get("quality_db")->n == 12.5);
+        CHECK(!ra.get("quality_note"));
+        CHECK(str(ra, "start_utc") == "2099-01-01T00:00:01.250Z" && str(ra, "end_utc") == "2099-01-01T00:00:03.750Z");
+        CHECK(no_dial(ra));
+        JsonValue pa = sub(get(dec_id(a)), "props");
+        CHECK(str(pa, "data_rate") == "600 bps" && str(pa, "interleave") == "short");
+        CHECK(str(pa, "props_note") == "from the station controller's report of this burst");
+        // The PLAIN- row read from the same bytes carries the same block.
+        const std::string pid = plain_of("RECEPTION ONE");
+        CHECK(!pid.empty());
+        JsonValue rp = rec(pid);
+        CHECK(str(rp, "report") == "controller" && str(rp, "channel") == "CH-A" && str(rp, "mode") == "600S");
+        CHECK(str(sub(get(pid), "props"), "data_rate") == "600 bps");
+        CHECK(has(dec_events(dec_id(a)), "reception, from the station controller's status for mars: report controller"));
+        const JsonValue keys_live = ra;
+
+        // Two close bursts with different bytes, behind the entry of an indication the core
+        // dropped (SAP 14 on the operator's SAP 13 socket): each matches its own entry by sha256.
+        const std::string dropped = "DROPPED BY THE LINK";
+        FakeController::Heard hd;
+        hd.seq = 5;
+        hd.data = dropped;
+        hd.mode = "75S";
+        f.put_heard(hd);
+        CHECK(f.indicate("mars", 13, ind(14, dropped)));
+        const std::string b1 = "CLOSE BURST ONE", b2 = "CLOSE BURST TWO";
+        FakeController::Heard h1, h2;
+        h1.seq = 6;
+        h1.data = b1;
+        h1.mode = "1200L";
+        h1.rate_bps = 1200;
+        h1.interleave = "L";
+        h2.seq = 7;
+        h2.data = b2;
+        h2.mode = "300S";
+        h2.rate_bps = 300;
+        h2.radio = "rx-2";
+        f.put_heard(h1);
+        f.put_heard(h2);
+        CHECK(f.indicate("mars", 13, ind(13, b1)));
+        CHECK(f.indicate("mars", 13, ind(13, b2)));
+        CHECK(settled(dec_id(b1)) && settled(dec_id(b2)));
+        JsonValue r1 = rec(dec_id(b1)), r2 = rec(dec_id(b2));
+        CHECK(str(r1, "report") == "controller" && str(r1, "mode") == "1200L" && num(r1, "rate_bps") == 1200 &&
+              str(r1, "interleave") == "L");
+        CHECK(str(r2, "report") == "controller" && str(r2, "mode") == "300S" && str(r2, "radio") == "rx-2");
+        CHECK(str(sub(get(dec_id(b1)), "props"), "interleave") == "long");
+        CHECK(has(st->events_text(), "heard entry seq 5 on mars matched no indication the core took"));
+
+        // The same bytes twice: one DEC- row, the first report its block, the second in its events.
+        const std::string twice = "THE SAME BYTES TWICE";
+        FakeController::Heard t1, t2;
+        t1.seq = 8;
+        t1.data = twice;
+        t1.radio = "rx-1";
+        t2.seq = 9;
+        t2.data = twice;
+        t2.radio = "rx-3";
+        // Both entries are there at the first read: they are taken in seq order.
+        f.put_heard(t1);
+        f.put_heard(t2);
+        CHECK(f.indicate("mars", 13, ind(13, twice)));
+        CHECK(wait_for([&] { return st->core->get(dec_id(twice)).has_value(); }, 5000));
+        CHECK(f.indicate("mars", 13, ind(13, twice)));
+        CHECK(wait_for([&] { return count_in(dec_events(dec_id(twice)), "reception") == 2; }, 6000));
+        {
+            size_t n = 0;
+            for (auto& m : st->core->list(500))
+                if (m.id.rfind("DEC-", 0) == 0 && has(m.body, twice)) ++n;
+            CHECK(n == 1);
+        }
+        const std::string te = dec_events(dec_id(twice));
+        CHECK(count_in(te, "report controller") == 2 && has(te, "reception: a second report of the same bytes"));
+        CHECK(has(te, "radio rx-3") && str(rec(dec_id(twice)), "radio") == "rx-1");
+
+        // No entry: report none with why, only after the second read.
+        const std::string lone = "NOBODY REPORTED THIS ONE";
+        CHECK(f.indicate("mars", 13, ind(13, lone)));
+        CHECK(wait_for([&] { return st->core->get(dec_id(lone)).has_value(); }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        CHECK(str(rec(dec_id(lone)), "why") == kHeardWaiting);  // the first read has been, the second not yet
+        CHECK(settled(dec_id(lone)));
+        JsonValue rn = rec(dec_id(lone));
+        CHECK(str(rn, "report") == "none" &&
+              str(rn, "why") == "the controller's status named no burst with this sha256 on mars");
+        CHECK(str(rn, "service") == "mars" && str(rn, "waveform") == "110A (assumed)");
+        for (const char* k : {"channel", "radio", "mode", "rate_bps", "interleave", "quality_db", "start_utc", "end_utc"})
+            CHECK(is_null(rn, k));
+        CHECK(str(rn, "quality_note") == kNoQuality);
+        CHECK(keys_of(rn) == keys_of(keys_live) || keys_of(rn).count("quality_note"));
+        CHECK(str(sub(get(dec_id(lone)), "props"), "props_note") == "the station controller gave no report of this burst");
+        CHECK(str(sub(get(dec_id(lone)), "props"), "data_rate").empty());
+
+        // An entry under the burst's sha256 in another service: refused and logged, never taken.
+        const std::string wrong = "WRONG SERVICE ENTRY";
+        FakeController::Heard hw;
+        hw.seq = 10;
+        hw.data = wrong;
+        hw.service = "amateur";
+        f.put_heard(hw);
+        CHECK(f.indicate("mars", 13, ind(13, wrong)));
+        CHECK(settled(dec_id(wrong)));
+        CHECK(str(rec(dec_id(wrong)), "report") == "none");
+        CHECK(has(st->events_text(), "heard entry seq 10 names service amateur, not mars whose socket the burst came on; refused"));
+
+        // A new boot (gale-rx restarted): seq counts from 1 again, below the old floor, and is taken.
+        const std::string reboot = "AFTER GALE-RX RESTARTED";
+        FakeController::Heard hb;
+        hb.seq = 1;
+        hb.boot = "BOOT-2";
+        hb.data = reboot;
+        hb.mode = "150L";
+        hb.channel = "";  // null: no table label
+        f.put_heard(hb);
+        CHECK(f.indicate("mars", 13, ind(13, reboot)));
+        CHECK(settled(dec_id(reboot)));
+        JsonValue rb = rec(dec_id(reboot));
+        CHECK(str(rb, "report") == "controller" && str(rb, "mode") == "150L" && is_null(rb, "channel"));
+        CHECK(has(st->events_text(), "the station controller started again (boot BOOT-2, was BOOT-1)"));
+
+        // No field ever carries a kHz value: a channel or radio that reads as a frequency is null.
+        const std::string dial = "A DIAL IN THE CHANNEL FIELD";
+        FakeController::Heard hk;
+        hk.seq = 2;
+        hk.boot = "BOOT-2";
+        hk.data = dial;
+        hk.channel = "7102.5 kHz";
+        hk.radio = "14070000";
+        hk.quality = "null";
+        f.put_heard(hk);
+        CHECK(f.indicate("mars", 13, ind(13, dial)));
+        CHECK(settled(dec_id(dial)));
+        JsonValue rk = rec(dec_id(dial));
+        CHECK(str(rk, "report") == "controller" && is_null(rk, "channel") && is_null(rk, "radio"));
+        CHECK(is_null(rk, "quality_db") && str(rk, "quality_note") == kNoQuality);
+        CHECK(no_dial(rk) && !has(call(*st->core, {{"cmd", "get"}, {"id", dec_id(dial)}}), "7102"));
+
+        // Status does not answer: report none, "did not answer".
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.status_silent = true;
+        }
+        const std::string silent = "STATUS DID NOT ANSWER";
+        CHECK(f.indicate("mars", 13, ind(13, silent)));
+        CHECK(settled(dec_id(silent)));
+        CHECK(str(rec(dec_id(silent)), "why") == "the controller's status did not answer");
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.status_silent = false;
+        }
+
+        // A capture: report capture, in the same shape, from its listing and sidecar.
+        const std::string capd = "VZCZC\r\nRR AAA DE FARSTN #0042 3300110\r\nBT\r\nUNCLAS\r\nRECEPTION BY CAPTURE\r\nBT\r\nNNNN\r\n";
+        {
+            const fs::path cap(st->gc.captures_dir);
+            fs::create_directories(cap);
+            const std::string nm = "20990102T030405Z_net-2";
+            std::ofstream(cap / (nm + ".m110a.0.bin"), std::ios::binary) << capd;
+            std::ofstream(cap / (nm + ".json"), std::ios::binary)
+                << R"({"label":"CH-B","service":"mars","radio":"rx-4","start_utc":"2099-01-02T03:04:05.000Z"})";
+            std::ofstream(cap / (nm + ".modems.json"), std::ios::binary)
+                << "{\"files\":[{\"file\":\"" << nm << ".m110a.0.bin\",\"bytes\":" << capd.size() << ",\"sha256\":\""
+                << sha256_hex(capd) << "\",\"waveform\":\"110A\",\"mode\":\"600L\",\"start_s\":1.5,\"end_s\":2.25}]}";
+        }
+        CHECK(wait_for([&] { return rec(dec_id(capd)).is_object(); }, 6000));
+        JsonValue rc = rec(dec_id(capd));
+        CHECK(str(rc, "report") == "capture" && !rc.get("why"));
+        CHECK(str(rc, "service") == "mars" && str(rc, "channel") == "CH-B" && str(rc, "radio") == "rx-4");
+        CHECK(str(rc, "waveform") == "110A" && str(rc, "mode") == "600L" && num(rc, "rate_bps") == 600 &&
+              str(rc, "interleave") == "L");
+        CHECK(is_null(rc, "quality_db") && str(rc, "quality_note") == kNoQuality);
+        CHECK(str(rc, "start_utc") == "2099-01-02T03:04:06.500Z" && str(rc, "end_utc") == "2099-01-02T03:04:07.250Z");
+        CHECK(keys_of(rc) == keys_of(rn));  // one shape (quality_note both, since both have no quality)
+        {
+            std::set<std::string> live = keys_of(keys_live);
+            live.insert("quality_note");
+            CHECK(keys_of(rc) == live);
+        }
+        CHECK(no_dial(rc));
+        CHECK(str(sub(get(dec_id(capd)), "props"), "props_note") == "from the capture's listing");
+        CHECK(wait_for([&] { return !plain_of("RECEPTION BY CAPTURE").empty(); }, 5000));
+        CHECK(str(rec(plain_of("RECEPTION BY CAPTURE")), "report") == "capture");
+        // A row with no block: a message this station sent.
+        const std::string out_id = st->written("FARSTN", "SENT FROM HERE");
+        CHECK(is_null(get(out_id), "reception"));
+        CHECK(str(sub(get(out_id), "props"), "data_rate").empty());
+
+        // The block survives a restart.
+        const std::string block_before = json_text(rec(dec_id(a)));
+        st.reset();
+        st = std::make_unique<Station>(sdir, base);
+        CHECK(json_text(rec(dec_id(a))) == block_before && str(rec(dec_id(a)), "report") == "controller");
+        CHECK(str(rec(pid), "mode") == "600S");
+        CHECK(str(rec(dec_id(capd)), "report") == "capture");
+        st.reset();
         f.stop();
     }
 

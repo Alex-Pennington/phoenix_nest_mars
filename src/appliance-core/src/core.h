@@ -294,6 +294,9 @@ public:
     std::vector<Store::PendingHandout> pending_handouts();
     std::vector<Message> list(int limit);
     std::optional<Message> get(const std::string& id);
+    // How a received row's burst was heard (docs/api.md, In box,
+    // "reception"): its stored row, or nothing for a row with no block.
+    std::optional<Store::ReceptionRow> reception(const std::string& id);
     std::vector<Message> queue(int limit);
     std::vector<Message> written_out(int limit);  // written, waiting for their key
     std::vector<Event> events(int64_t after, int limit);
@@ -417,6 +420,16 @@ private:
     bool for_us(const std::string& call) const;
     void store_in(const std::string& id, const std::string& src, const std::string& dst, char prec,
                   const std::string& body, const std::string& state, const std::string& what);
+    // reception (docs/api.md, In box): a row read from the bytes being read
+    // now (rx_sha_) takes their burst's block. Caller holds mu_.
+    void tie_reception(const std::string& id);
+    // A report of how the burst with this sha256 was heard: the block of each
+    // row read from it that has none yet (or only "none"), and a line in the
+    // DEC- row's events. Caller holds mu_.
+    void put_reception(const std::string& sha256, const Reception& r, const std::string& how);
+    // The controller's status: the one receive-only radio it names for the
+    // scanner, "" when it names none or more than one. Never under mu_.
+    std::string scanner_radio();
 
     CoreConfig cfg_;
     std::unique_ptr<ModemDriver> modem_;
@@ -457,6 +470,10 @@ private:
     // thread: the modem's reader and the SIS link each give a decode and then
     // its bytes on their own thread, and one's never takes the other's.
     std::map<std::thread::id, std::string> pending_service_;
+    // The same for a decode's sha256, and the sha256 of the bytes being read
+    // now and of the bare text held in loose_ ("" for bytes with no decode).
+    std::map<std::thread::id, std::string> pending_sha_;
+    std::string rx_sha_, loose_sha_;
     // The service of the bare text held in loose_: a capture of another
     // service flushes it first, so two captures' text is never mixed.
     std::string loose_service_;

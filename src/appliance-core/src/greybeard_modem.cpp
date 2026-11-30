@@ -72,6 +72,30 @@ std::string abs_dir(const std::string& d) {
     return s;
 }
 
+// "YYYY-MM-DDTHH:MM:SS[.fff]Z" as unix seconds; -1 when it is not one.
+double iso_unix(const std::string& s) {
+    struct tm tm {};
+    const char* end = strptime(s.c_str(), "%Y-%m-%dT%H:%M:%S", &tm);
+    if (!end) return -1;
+    double frac = 0;
+    if (*end == '.') {
+        double scale = 0.1;
+        for (++end; *end >= '0' && *end <= '9'; ++end, scale /= 10) frac += (*end - '0') * scale;
+    }
+    if (*end != 'Z' || end[1] != 0) return -1;
+    return static_cast<double>(timegm(&tm)) + frac;
+}
+
+// A capture name's leading YYYYMMDDTHHMMSSZ as unix seconds; -1 when it has none.
+double name_unix(const std::string& name) {
+    if (name.size() < 16 || name[8] != 'T' || name[15] != 'Z') return -1;
+    struct tm tm {};
+    const std::string head = name.substr(0, 16);
+    const char* end = strptime(head.c_str(), "%Y%m%dT%H%M%SZ", &tm);
+    if (!end || *end != 0) return -1;
+    return static_cast<double>(timegm(&tm));
+}
+
 const JsonValue* first_of(const JsonValue& e, std::initializer_list<const char*> keys) {
     for (const char* k : keys)
         if (const JsonValue* v = e.get(k)) return v;
@@ -424,7 +448,8 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
     }
     auto entries = entries_of(v);
     // The capture's sidecar, beside its listing: its channel's label and service.
-    std::string side_label, side_service;
+    std::string side_label, side_service, side_radio;
+    double cap_start = -1;  // the capture's start, unix seconds (docs/api.md, "reception")
     {
         const std::string base = name.substr(0, name.size() - kListing.size());
         std::string st;
@@ -434,6 +459,11 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
             for (const char* k : {"service", "world"})
                 if (const JsonValue* x = sv.get(k); x && x->type == JsonValue::Type::String && side_service.empty())
                     side_service = x->s;
+            if (const JsonValue* x = sv.get("radio"); x && x->type == JsonValue::Type::String) side_radio = x->s;
+            if (const JsonValue* x = sv.get("start_utc"); x && x->type == JsonValue::Type::String)
+                cap_start = iso_unix(x->s);
+            if (const JsonValue* x = sv.get("utc_start_unix"); x && x->type == JsonValue::Type::Number && cap_start <= 0)
+                cap_start = x->n;
         }
         // A listing with no sidecar beside it may carry the service and label itself.
         if (v.is_object()) {
@@ -441,7 +471,11 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
                 side_label = l->s;
             if (const JsonValue* x = v.get("service"); x && x->type == JsonValue::Type::String && side_service.empty())
                 side_service = x->s;
+            if (const JsonValue* x = v.get("radio"); x && x->type == JsonValue::Type::String && side_radio.empty())
+                side_radio = x->s;
         }
+        // Else the capture name's leading YYYYMMDDTHHMMSSZ.
+        if (cap_start <= 0) cap_start = name_unix(base);
     }
     std::vector<ModemDecode> payloads;
     size_t listed = 0;
@@ -490,6 +524,23 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
         d.bytes = std::move(data);
         d.label = side_label;
         d.service = side_service;
+        d.radio = side_radio;
+        // The entry's own fields only; never a free-text line.
+        auto num = [&](const char* k, double* out) {
+            const JsonValue* x = e->get(k);
+            if (!x || x->type != JsonValue::Type::Number) return false;
+            *out = x->n;
+            return true;
+        };
+        if (const JsonValue* m = e->get("mode"); m && m->type == JsonValue::Type::String) d.mode = m->s;
+        if (const JsonValue* il = e->get("interleave"); il && il->type == JsonValue::Type::String) d.interleave = il->s;
+        d.has_rate = num("rate_bps", &d.rate_bps) && d.rate_bps > 0;
+        d.has_quality = num("quality_db", &d.quality_db);
+        double a = -1, b = -1;
+        if (cap_start > 0 && num("start_s", &a) && a >= 0) {
+            d.start_unix = cap_start + a;
+            if (num("end_s", &b) && b >= a) d.end_unix = cap_start + b;
+        }
         payloads.push_back(std::move(d));
     }
     for (auto& p : payloads) {
