@@ -202,6 +202,11 @@ The station's steps (Steps) are the real station's radio: every step call is ref
 training, "training: the station's steps are not taken in practice", and nothing is sent to the
 controller.
 
+The round-trip test (Round-trip test, below) keys the real radios. In training `roundtrip_status`
+answers as it does outside training, from the real station's files and unit, and writes nothing.
+`roundtrip_start` is refused, "training: the round-trip test keys the real radios and is not run in
+practice", and nothing is written.
+
 ## status
 
 `{"cmd":"status"}` →
@@ -3499,6 +3504,77 @@ controller ends a held step with its claim, at most 120 s after the prepare.
 
 In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
 "training: the station's steps are not taken in practice", and nothing is sent.
+
+## Round-trip test: roundtrip_status, roundtrip_start (Application)
+
+The kiosk's STEPS entry "Run test" runs greybeard-ale's round-trip test, `gale-roundtrip.service`
+(greybeard-ale ROADMAP.md stage 3 item 10, section 4.1 rules 4 and 9). The test keys both radios
+into their dummy loads. The core does not run the test. It reads the summaries the harness writes,
+and it starts the unit through a trigger file. The core needs no sudo and passes nothing to the
+unit, which reads everything from `/etc/greybeard-ale/gale-roundtrip.env`.
+
+Two host settings (appliance.conf, or the command line) say where the files are:
+
+- `roundtrip-dir DIR`: the harness's summaries (default `/var/lib/gale-roundtrip`). greybeard-ale
+  makes the directory 0755 and its files 0644.
+- `roundtrip-trigger PATH`: the trigger file (default `/run/gale-roundtrip/start`). greybeard-ale
+  makes the file's directory writable by the core's user (tmpfiles) and ships
+  `gale-roundtrip-start.path`, a root path unit that watches the trigger and starts
+  `gale-roundtrip.service`. The unit's ExecStartPre removes the trigger.
+
+### roundtrip_status
+
+`{"cmd":"roundtrip_status"}` (read only) →
+
+    {"ok":true,"dir":"/var/lib/gale-roundtrip","unit":"inactive",
+     "preflight":{"run_id":"...Z","tier":"T3","result":"pass","started":"...Z","ended":"...Z",
+                  "first_failure":null,"text":"PASS PREFLIGHT (10 s)\n"},
+     "last":null,"last_why":"no run yet"}
+
+- `preflight` comes from `<dir>/preflight.json` and `last` from `<dir>/last.json`, each with the
+  `.txt` of the same name beside it. `text` is that `.txt` as the harness wrote it: at most 40
+  lines, already masked, written by rename. `first_failure` is the harness's object, or null. A
+  field missing from the file, or not of its kind (a string, or an object for `first_failure`), is
+  null.
+- A summary is null, with `preflight_why` or `last_why` beside it, when its `.json` or its `.txt`
+  is missing, is over 16 KB, is not a plain file or can't be read, or when the `.json` is not a JSON
+  object. A missing `.json` gives "no run yet". The why is there only when its summary is null.
+- `unit` is `gale-roundtrip.service`'s state. The core runs
+  `/usr/bin/systemctl show -p ActiveState --value gale-roundtrip.service` with no shell and waits
+  for it at most 2 s. The state is `active`, `inactive`, `failed`, `activating` or another
+  state systemd names. When systemd does not answer, `unit` is null and `unit_why` says why: the
+  program can't be run, exits with an error, gives no state, or takes longer than 2 s.
+- Every string passes through the scrub that all text from another program gets: printable ASCII
+  only, and a string that names a frequency is replaced by a fixed line. `text` is scrubbed line by
+  line.
+- It writes nothing. In training it answers as it does outside training, with `"training":true`.
+
+### roundtrip_start
+
+`{"cmd":"roundtrip_start","confirm":"Y"}` → `{"ok":true,"unit":"activating"}`
+
+The core creates the trigger file. It writes a new file in the trigger's directory and renames it
+onto the trigger path. It answers at once and does not wait for the unit. The screen follows the
+run through `roundtrip_status`. gale-web classes the call TRAFFIC, so it is sent only after the
+keyboard y.
+
+It is refused, and nothing is written, in this order:
+
+1. without `confirm` of `Y`: "confirm=Y is the operator's y: nothing is started";
+2. in training: "training: the round-trip test keys the real radios and is not run in practice";
+3. under EMCON: "EMCON is on: nothing keys";
+4. when the station's steps (`steps`, above) do not give `dummy_load.ok` true: "the dummy load
+   is not confirmed on this station: confirm it on STEPS (Dummy load confirmed, Enter) first".
+   When the steps can't be read (no controller socket, or the controller refuses or does not
+   answer), the refusal is "the dummy load's confirmation can't be read: WHY";
+5. when `unit` is `activating` or `active`: "a round-trip test is already running". When
+   systemd does not answer, the refusal is "the round-trip unit's state can't be read: WHY";
+6. when the trigger's directory does not exist (a station with no round-trip unit, such as Har):
+   "this station has no round-trip unit".
+
+A symbolic link, or anything but a plain file, at the trigger path is refused, and nothing is
+written: "the round-trip trigger PATH is not a plain file: nothing is written". A trigger that
+can't be written is refused with "the round-trip trigger can't be written: WHY".
 
 ## References
 
