@@ -2524,11 +2524,125 @@ messages the same way. `list` without `dir` is the plain call above.
 `get` adds `inbox` (one row), `events` (the message's own log, oldest
 first: `seq`, `ts`, `text`), `props` (`precedence`, `compress`, `encrypt`,
 `key` (the indicator, never key material), `source`, `destination`, `ale`,
-`data_rate`, `interleave` (both empty: they belong to the modem),
-`checksum` (`pass`/`fail`/`none`, the MSC digest)), `decoded` (the clear
+`data_rate`, `interleave`, `checksum` (`pass`/`fail`/`none`, the MSC
+digest) and `props_note`), `reception` (below), `decoded` (the clear
 text of a message in our cipher when this station holds the key, else empty,
 with `decoded_note` "No key for this message on this station.") and
 `corrected_text`. `{"read":"Y"}` marks it read (MSG-VIEW opening it).
+
+`data_rate` and `interleave` come from the row's `reception` block:
+`data_rate` is its `rate_bps` as `"600 bps"`, and `interleave` is `"short"`
+for `S` and `"long"` for `L`. Each is `""` when the block does not give it,
+and on a row with no block (a message this station sent, or one typed in).
+`props_note` says which: "from the station controller's report of this
+burst", "from the capture's listing", "the station controller gave no
+report of this burst", or, with no block, "the station controller does not
+report data rate or interleave for this row".
+
+### reception: how a received burst was heard (Data link, Network management)
+
+`get` on a row read from a received burst adds `reception`. The `DEC-` row
+carries it, and so does each `PLAIN-`, chat or frame row read from the same
+bytes. It is `null` on every other row. `list` rows carry no details, so
+they carry no block. **There is no frequency in any field.** `channel` is a
+table label or null, never a dial.
+
+```
+"reception":{"report":"controller"|"capture"|"none","why":"…"?,"service":"S",
+  "channel":"<LABEL>"|null,"radio":"<radio table name>"|null,"waveform":"110A",
+  "mode":"600S"|null,"rate_bps":600|null,"interleave":"S"|"L"|null,
+  "quality_db":X|null,"quality_note":"…"?,"start_utc":"…Z"|null,"end_utc":"…Z"|null}
+```
+
+| Field | Unit and meaning |
+|---|---|
+| `report` | Where the block came from: `controller` (gale-rx's `status.heard`), `capture` (the capture's listing), or `none` (no report). |
+| `why` | Present only when `report` is `none`, and says why. |
+| `service` | The service the burst was heard in. For SIS this is the socket's service. For a capture it is the sidecar's, or the listing's. |
+| `channel` | The channel table's label, or null. Never a dial: a value that reads as a frequency is null. |
+| `radio` | The radio table's name for the receiver, or null. |
+| `waveform` | `110A`, as reported. With no report it is `"110A (assumed)"`, because SIS carries only 110A bursts. |
+| `mode` | The modem's mode name, for example `600S`, or null. |
+| `rate_bps` | The data rate in bits per second, or null. |
+| `interleave` | `S` (short) or `L` (long), or null. |
+| `quality_db` | The modem's quality figure in dB, or null. It is a number only when the report or listing gives one as a number. The core never reads it from free text. |
+| `quality_note` | Present when `quality_db` is null: "the modem does not report quality". |
+| `start_utc`, `end_utc` | ISO 8601 UTC with milliseconds, or null. |
+
+**Sources.**
+
+- **`controller`.** These fields come from the entry in gale-rx's `status`
+  reply on the controller socket (greybeard-ale `docs/station-controller.md`)
+  that matched the indication:
+  `"heard":[{"seq","boot","sha256","bytes","service","channel","radio","waveform","mode","rate_bps","interleave","quality_db","carrier_utc","last_data_utc","no_carrier_utc","time_basis","delivered"}, …]`.
+  The list holds the last 20 entries, newest first. `start_utc` is
+  `carrier_utc`. `end_utc` is `no_carrier_utc`, else `last_data_utc`.
+- **`capture`.** These fields come from the capture's listing entry and its
+  sidecar, as the core reads decodes from the scanner's capture folders.
+  `mode`, `rate_bps`, `interleave` and `quality_db` are the entry's own
+  fields. With no `rate_bps` or `interleave`, the two are read from a `mode`
+  of digits and `S` or `L` (`600S`). `start_utc` is the capture's start plus
+  the entry's `start_s`, and `end_utc` is the start plus `end_s`. The
+  capture's start is the sidecar's `start_utc` or `utc_start_unix`, else the
+  capture name's leading `YYYYMMDDTHHMMSSZ`. `radio` is the sidecar's or the
+  listing's `radio`, else the one receive-only radio the controller's status
+  names for the scanner, when it names exactly one. `channel` is the
+  sidecar's `label`. Both paths give a block of one shape.
+- **`none`.** `service` is the socket's, `waveform` is `"110A (assumed)"`,
+  and every other field is null. `why` reads "the controller's status named
+  no burst with this sha256 on S" when status answered, or "the
+  controller's status did not answer" when it did not. Until the second
+  read, `why` reads "no report yet: the controller's status is read at once
+  and again 2 s later".
+
+**The match.** The key is the socket's service plus the full sha256 of the
+U_PDU.
+
+- Per service, the k-th indication pairs with the k-th entry that has
+  `delivered` above 0, in that service, in gale-rx's current `boot`, and with
+  a `seq` above the last one taken in that boot. Pairing goes in `seq`
+  order, oldest first.
+- The sha256 must match as a check. So two different bursts close together
+  are told apart by sha256. An entry that does not match is passed over. An
+  indication the core dropped (a SAP its connection did not bind) leaves
+  its entry untaken, and an entry passed over that way is logged.
+- The same bytes twice are taken in order. They make one `DEC-` row, which
+  keeps the first report as its block. The second report is appended to that
+  row's events. A block of `none` is replaced by a later report.
+- At core start, the newest `seq` already delivered in each service is the
+  floor, so an older entry is never taken. When an indication is already
+  waiting at that first read, the floor sits below that many newest entries.
+  A new `boot` (gale-rx restarted) resets every floor to 0.
+- An entry under the indication's sha256 whose service is not the socket's
+  is refused and logged, and is never taken.
+- The core never parses a free-text log line for any of this.
+
+**Timing.** The row comes first. The core stores the `DEC-` row (and the
+rows read from it) at once and never holds traffic back for a report.
+After an indication, the core reads `status` once right away and once more
+2 s later, on the controller caller's own thread. It never reads on the SIS
+link's thread, and it never waits on the socket while it holds the core's
+lock. gale-rx writes the entry before its S_UNIDATA_INDICATION and sets
+`delivered` after it, so the second read finds it. If nothing has matched
+after the second read, the block says `none`.
+
+**Stored.** The block is kept in the `reception` table, keyed by message id,
+with the burst's sha256, so it survives a restart. Purging a row removes
+its block.
+
+**Basis and departures.** The core is the networking controller and gale-rx
+is the link controller (141B D.4.2.8 [5]). D.4.2.8.3 says: "Received
+messages delivered by link controllers to an HFNC shall be accompanied by
+the link layer address of the sender of the message." That sentence names
+only the sender's link-layer address. The block goes beyond it, under the
+paragraph's opening statement that "the specifics of this interface are not
+yet fully standardized" (D.4.2.8). Our block travels beside the message, as
+a report about that one burst. It is not a D.4.2.8.2 link-quality report,
+because D.4.2.8.2 says such reports "shall not contain data such as channel
+numbers that are relevant only to the link controller", and this block
+carries the channel's label. The times are upper bounds until plan D5
+(stage 4), because the modem gives no sample position for a live burst.
+`time_basis` (`rtcp`) is gale-rx's and is not passed on.
 
 ### pending, mark, mark_all
 
@@ -2805,7 +2919,9 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   (A.2.1.9 (3)): one for any other SAP, 14 on a SAP 13 connection included, is logged and
   dropped. So is a malformed one. In both cases the connection stays up and stays bound. Row ids
   come from the bytes, so a burst that arrives both over SIS and in a captures listing makes one
-  row of each kind.
+  row of each kind. How the burst was heard (channel label, radio, mode, data rate, interleave,
+  times) comes afterwards from gale-rx's `status.heard`, and goes into the row's `reception`
+  block (In box, "reception").
 - **The captures stay alongside it,** for nets and for debugging: the modems' captures are read
   as `link = burst` reads them, into the same rows.
 - **Settings that leave.** `tx-mode` and `tx-cmd` leave the core for this link, because the
@@ -3167,3 +3283,6 @@ In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_canc
 [3] CCEB, *Communication Instructions Internet Protocol (IP) Services*, ACP 201(A).
 
 [4] USMCEB, *ACP 127 US SUP-1(K) Correction 1-1*, addition to para. 203.A.
+
+[5] U.S. Department of Defense, *Interoperability and Performance Standards for Medium and High
+Frequency Radio Systems*, MIL-STD-188-141B, Appendix D, para. D.4.2.8 to D.4.2.8.3.
