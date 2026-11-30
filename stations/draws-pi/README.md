@@ -46,8 +46,11 @@ live stream.
 
 Keying stays a deliberate act. The TX helper refuses to key (exit 3) unless
 `/etc/draws-station/tx-enabled` on the Pi holds a current dummy-load
-interlock. Har's gale-rx writes it, in gale-key's `DUMMY_LOAD_CONFIRMED`
-format, and removes it when it lapses (greybeard-ale#30). `draws-txwav` reads
+interlock. It comes only from the dummy-load step on STEPS, which an agent
+attests by walk. Har's gale-rx writes it, in gale-key's `DUMMY_LOAD_CONFIRMED`
+format, and removes it when it lapses (greybeard-ale#30). There is no other
+way to write it. Until gale-rx is up, nothing on the Pi keys (CHECKLIST step
+14). `draws-txwav` reads
 it with the rules of gale-key's `check_interlock` (greybeard-ale
 `tools/gale_key.py`). The file must be a plain file owned by
 `TX_ENABLE_OWNER` (root) and not writable by group or other. It must name
