@@ -519,6 +519,20 @@ static void drill(const fs::path& dir) {
                                     {"out", stick.string()}});
     CHECK(ok(r) && arr(sub(r, "result"), "no_card").empty());
     CHECK(fs::exists(stick / "HANDOUT-STA-C.TXT") && fs::exists(stick / "HANDOUT-STA-B.TXT"));
+    // B also hears the copy sealed to C, under the same label. It is not one of
+    // B's choices: it never opens here. Offered first, it was the choice taken
+    // whenever it beat B's own copy in (phoenix_nest_mars#9, :533 and :568).
+    std::string b_copy;
+    for (auto& e : arr(sub(r, "result"), "sealed"))
+        if (str(e, "station") == "STA-B") b_copy = str(e, "id");
+    CHECK(!b_copy.empty());
+    CHECK(wait_for([&] {
+        bool overheard = false;
+        for (auto& m : B.core->list(300))
+            if (m.direction == "in" && m.state == "overheard" && m.dst == "STA-C") overheard = true;
+        return overheard && !b_copy.empty() && B.core->get(b_copy).has_value();
+    }));
+    CHECK(choice_values(show(*B.core, "KEY_OPEN"), "id") == std::vector<std::string>{b_copy});
     // B hasn't chosen a keymaster: the tape that came in doesn't open yet.
     std::string tid = pick(*B.core, "KEY_OPEN", "id");
     CHECK(!tid.empty());
