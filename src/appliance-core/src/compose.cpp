@@ -137,13 +137,28 @@ bool valid_datetime(const std::string& s) {
 // by a number. Channel designators (M900) and temperatures (17.0C) pass.
 // The text with the cipher-group lines of any sealed block taken out: the
 // lines after a "GR n" line whose every word is a well-formed group.
+// A station card's FP line is taken out too: four groups of four letters and
+// figures from the fingerprint alphabet (station.cpp, kB32) read at random as a
+// number and a unit ("3MC4", "47HZ"), and a station whose keys made one could
+// never send its card (phoenix_nest_mars#9).
+static bool card_fp_line(const std::string& l) {
+    static const std::string kFpChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    if (l.size() != 3 + 19 || l.compare(0, 3, "FP ") != 0) return false;
+    for (size_t i = 3; i < l.size(); ++i)
+        if ((i - 3) % 5 == 4 ? l[i] != ' ' : kFpChars.find(l[i]) == std::string::npos) return false;
+    return true;
+}
+
 static std::string without_cipher_groups(const std::string& text) {
     std::string out, line;
-    bool in_groups = false;
+    bool in_groups = false, in_card = false;
     std::istringstream in(text);
     while (std::getline(in, line)) {
         std::string l = line;
         if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l == "PNA STATION CARD 1") in_card = true;
+        if (in_card && l == "END") in_card = false;
+        if (in_card && card_fp_line(l)) continue;
         if (in_groups) {
             std::vector<std::string> g;
             std::istringstream ws(l);
