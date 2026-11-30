@@ -72,9 +72,10 @@ hover = help line). The keyboard stays complete; nothing is mouse-only.
   `key_confirm {prepare_id, confirm:"Y"}`; on No, leaving the panel or `Esc` it calls `key_cancel {prepare_id}`. The
   prepare lasts at most `expires_s` (120 s): past it the panel closes and must be opened again. A refused prepare shows
   its `error` in the panel and offers no `y`. The token stays in the core: gale-web never sees it.
-- Turning Machine mode, routing or auto-QSL on also needs gale-key's standing grant: the confirm panel calls
-  `standing_prepare {mode}` (`machine`, `routing`, `auto_qsl`), shows its summary, and the `y` calls `key_confirm`.
-  Turning one off calls `standing_off {mode}`. Until the grant is made, that mode's automatic sends stay written.
+- Turning Machine mode, routing, auto-QSL or the ALE answer on also needs gale-key's standing grant: the confirm
+  panel calls `standing_prepare {mode, service}` (`machine`, `routing`, `auto_qsl`, `ale`), shows its summary, and the
+  `y` calls `key_confirm`. Turning one off calls `standing_off {mode}`; `ale` has no BBS setting, so that is its
+  only off. Until the grant is made, that mode's automatic sends stay written.
 - A sent message is marked sent only when gale-key's result says it keyed; the reply to `key_confirm` is shown, not
   taken as the result. The status strip shows `status.keying.why` when gale-key isn't answering.
 - Nothing on screen ever shows key material, passphrases or secrets; key names only.

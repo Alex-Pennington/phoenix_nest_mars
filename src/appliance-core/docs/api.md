@@ -382,7 +382,7 @@ its state; `gale_key` carries the same value for one release:
 - `fitted`: the same as `gale_key_fitted` (whether a gale-key is fitted, not
   whether the station keys: `controller` says that), with `why` the
   controller's words as above and `gale_key_why` the reason none is fitted.
-- `standing`: the standing modes on (`machine`, `routing`, `auto_qsl`).
+- `standing`: the standing modes on (`machine`, `routing`, `auto_qsl`, `ale`).
 - `held`: y dialogs holding a token now.
 - `answers_written`: ACK and orderwire bursts in the outbox with no result
   yet. They key only under the standing mode `machine`.
@@ -663,8 +663,8 @@ greybeard-ale's `tools/services.py` refuses it.
   greybeard-ale's `ale_records_station.sh lqa` keeps for that service. The station's own LQA
   database (`lqa-db`, greybeard-ale's `GALE_LQA`) stays where it is; its rows say their service
   in the `world` column. The core only reads them (`heard_stations`).
-- **Automatic modes come from the table.** Whether routing, machine answers or auto-QSL may run
-  in a service is its table's `automatic_modes`; whether the core ACKs its traffic is its
+- **Automatic modes come from the table.** Whether routing, machine answers, auto-QSL or the
+  ALE answer (`ale`) may run in a service is its table's `automatic_modes`; whether the core ACKs its traffic is its
   table's `acks` (`none`: never). An automatic send to a station of a service that does not
   allow the mode is refused: the station's service is its book entry's, else the service whose
   identity file or word log names its call. The standing grants and their refusals stay as they
@@ -3138,7 +3138,8 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   through the Wireshark dissector as leaving 13 to 15. Corrected from Annex F itself; 13 and 14
   are in either range.* On each service's socket the operator's sender binds
   SAP 13, and the automatic sender (routing, machine answers, ACKs, orderwires) binds SAP 14 where
-  the service's table allows any automatic mode (`automatic_modes`). The controller treats SAP 14 as
+  the service's table allows any automatic mode the core sends (`automatic_modes`, any mode but
+  `ale`: the controller makes the ALE answer, and the core sends nothing under it). The controller treats SAP 14 as
   control automatic. Each sender has its own connection, bound with S_BIND_REQUEST: non-ARQ,
   no delivery confirmation, in order, no retransmission (A.2.2.3, Figure A-3). A dropped
   connection binds again every 3 s.
@@ -3380,7 +3381,19 @@ While a mode is on, each written burst of that mode is keyed with
 reached, it is tried again 30 s later. An automatic send the operator
 requeues or releases is his own from then on: no grant keys it, only his y.
 
-`{"cmd":"standing_off","mode":"routing"}` (or `"all"`) →
+`ale` is the fourth standing mode: answering an ALE call. A scanning station that is
+called answers inside the reply window with no operator act (MIL-STD-188-141 Appendix A),
+and in amateur service that answer is a key under automatic control. So it goes under a
+standing grant the operator gives once with the y, for one service whose table lists `ale`
+in `automatic_modes`. The core never keys `ale` itself: the station controller makes the
+answer, and gale-key keys it under the grant. The core prepares, holds, reports and revokes
+the grant exactly as for the other modes (EMCON, the table, the service on), and every
+per-key gate (auto segments, EMCON, the caps, the radio read-back) stays gale-key's and the
+controller's. No burst the core writes is marked `ale`, and `ale` alone opens no SAP 14
+connection (Lean SIS link, "Two SAPs").
+
+`{"cmd":"standing_off","mode":"routing"}` (`mode` is `machine`, `routing`, `auto_qsl`,
+`ale` or `"all"`; no `service`: a mode is on for one service at a time) →
 `{"ok":true,"mode":"routing","on":false,"gale_key":{...}}`. The mode is off in
 the core at once, whatever gale-key answers, and gale-key is sent `revoke`.
 EMCON turned on turns every mode off the same way. gale-key also revokes
