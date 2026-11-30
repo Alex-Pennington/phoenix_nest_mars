@@ -3455,12 +3455,22 @@ Every step call answers the controller in one shape, as channels_reload does:
 | `bench` | the dummy load | required | `y` |
 | `ptt_line` | nothing | not sent | `IT KEYED` |
 | `first_on_air` | on air | required | `ON AIR` |
+| `ale_answer` | nothing | required | `ALE ANSWER` |
 
 The dummy-load confirmation holds until the operator clears it or the antenna setup changes; it does
 not expire by time (greybeard-ale `ROADMAP.md` section 4.1 rule 8). `dummy_load_clear` is the
-operator's clear of it, and the API takes it as a fifth step name. It is a step of its own: it keys nothing, has no service, and has its own
+operator's clear of it, and the API takes it as a fifth step name (`ale_answer`, below, is the sixth). It is a step of its own: it keys nothing, has no service, and has its own
 question, typed answer and token, all from the controller, as `dummy_load`'s are. The core passes it
 on as it passes `dummy_load`, and never clears the confirmation by itself.
+
+`ale_answer` is the sixth step: the operator's grant of the ALE answer, the standing mode `ale`
+(standing_prepare, standing_off, above), given through the steps walk the way the dummy load is
+set. It keys nothing itself and takes no tone and no channel, but it is for one service, so
+`service` is required, as for `bench`. Its question and typed answer are the controller's, and the
+core relays them unchanged, as it relays `dummy_load`'s; the controller's typed answer is
+`ALE ANSWER` and its question "Answer ALE calls to this station's own address, under automatic
+control, until the run ends or it is turned off." Under EMCON it is refused, as a standing mode
+is. It is turned off by `standing_off {mode:"ale"}`.
 
 ### steps
 
@@ -3496,7 +3506,8 @@ answer gives "the station controller isn't answering" with its why.
                 "service":"S","channel":"<LABEL>","ptt":"rts","tone_hz":1000,"tone_s":5}}
 
 The core sends `{"cmd":"step_prepare","step":STEP}`, and for `bench` and `first_on_air` the
-`service` and, when given, the `channel`. With no `channel` the controller takes the service's send
+`service` and, when given, the `channel`; for `ale_answer` the `service` only, and `confirm`
+carries `service` and no channel, ptt or tone. With no `channel` the controller takes the service's send
 channel, and `confirm.channel` names it. `service`, `channel`, `ptt`, `tone_hz` and `tone_s` are
 there only when the controller gives them. The core holds gale-key's one-shot token against
 `prepare_id`. The token never leaves the core: not in a reply, not in the log.
@@ -3508,9 +3519,9 @@ it never outlives gale-key's token. A new prepare of the same step drops the tok
 `dummy_load` and `dummy_load_clear` are two steps: each prepare holds its own token, neither drops
 the other's, and neither's typed answer confirms the other.
 
-Refused, with nothing sent: a step not one of the five (`dummy_load`, `dummy_load_clear`, `bench`,
-`ptt_line`, `first_on_air`); `bench` or `first_on_air` with no
-`service`; a step that keys under EMCON; no controller socket set. Refused by the controller, as
+Refused, with nothing sent: a step not one of the six (`dummy_load`, `dummy_load_clear`, `bench`,
+`ptt_line`, `first_on_air`, `ale_answer`); `bench`, `first_on_air` or `ale_answer` with no
+`service`; a step that keys, or `ale_answer`, under EMCON; no controller socket set. Refused by the controller, as
 "the station controller: <reason>": "a step is under way", "the radio is not free (...)", a table's refusal, and every
 gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
 reply with no token or no typed answer, or a prepare that went unanswered is not held, and the core
@@ -3524,6 +3535,7 @@ send, through the gate key_confirm uses. The core sends
 
     dummy_load, ptt_line: {"ok":true,"step":"dummy_load","marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"...Z"}}
     dummy_load_clear:     {"ok":true,"step":"dummy_load_clear"}, and marker when the controller gives one
+    ale_answer:           {"ok":true,"step":"ale_answer"}, and marker when the controller gives one
     bench, first_on_air:  {"ok":true,"step":"bench","exit":0,"reason":"","keyed":true,"keyed_s":5.4,"unkey":"sent"}
 
 A step that keys nothing carries `marker` only when the controller gives one. The controller's exact
