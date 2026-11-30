@@ -23,7 +23,9 @@ own fields or settings.
 `api/core-api.json` is this API as data: every command the core answers,
 whether it only reads (`class: read`) or changes something
 (`class: change`), the request fields that make a read a change
-(`change_when`: `get` with `read`, `station_card` with `out`), and, for some
+(`change_when`: `get` with `read`, `station_card` with `out`, `link_format`
+with `format`, `tape_seal` with `send` or `out`; the field present at all,
+whatever its value, makes the request a change), and, for some
 commands, every field of the reply with its type. This page stays the prose;
 clients, their tests and the round-trip harness load the file instead of
 retyping command names, read lists or reply fields.
@@ -33,8 +35,15 @@ and the file lacks fails, and so does one the file names and the core does
 not answer; a declared reply is checked against the core's own reply on a
 loopback pair, and a field the reply has and the file does not declare, a
 required field it lacks, or a field of the wrong type fails. A command with
-no `reply` entry has its reply unchecked so far. A command the file does not
-know to be a read is listed as a change, so a read-only client refuses it.
+no `reply` entry has its reply unchecked so far. Every command classed `read`
+is asked, in its read form, of a loopback station that holds traffic, a net,
+a duty, a schedule, a book and cards, and the station's tables, files and
+queue state must be the same after it; a read the station refuses fails too,
+unless the test names why it cannot answer there. A command is classed `read`
+only when its handler changes nothing; one that writes, queues, sends, keys,
+tunes or runs a program the core does not know is a change. A command the
+file does not know to be a read is listed as a change, so a read-only client
+refuses it.
 
 ## What the Messages panel calls
 
