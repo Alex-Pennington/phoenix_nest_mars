@@ -11,6 +11,8 @@
 #include "check.h"
 #include "services_fixture.h"
 
+#include <sqlite3.h>
+
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -147,6 +149,7 @@ int main() {
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHW"}, {"route", "ALE WEST"}, {"ale", "AAR5NO,AAR9AA"}})));
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHE"}, {"route", "ALE EAST"}, {"ale", "AAR4NO"}})));
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHN"}, {"route", "ALE NORTH"}, {"ale", "AAM499,AAR9AA"}})));
+    CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHS"}, {"route", "ALE SOUTH"}, {"ale", "AAR3NO,AAR9AA"}})));
 
     // ---- the first address doesn't answer: the second is called ------------
     CHECK(!c.submit("AAM499", 'R', traffic("UHWTST", "AAR7ZZ", 1, "FOR THE WEST GATEWAY"), &e, SendOpts::in("mars")).empty());
@@ -187,6 +190,39 @@ int main() {
     {
         JsonValue r = routed_row(a, in_id(a, "FOR THE NORTH GATEWAY"));
         CHECK(str(r, "state") == "queued" && num(r, "ale_pos") == 1);
+    }
+
+    // ---- a receipted copy was delivered: not stopped, the next not called ----
+    // (docs/api.md, "A receipt back"). The receipt is put in the store as the
+    // core keeps a match; matching itself is test_receipt_back's.
+    CHECK(!c.submit("AAM499", 'R', traffic("UHSAAA", "AAR7ZZ", 4, "FOR THE SOUTH GATEWAY"), &e, SendOpts::in("mars")).empty());
+    CHECK(pump_until([&] { return out_to(a, "AAR3NO").size() == 1; }));
+    {
+        const std::string copy = out_to(a, "AAR3NO")[0].id;
+        // Unacked first (the BBS not pumped meanwhile), then its receipt comes.
+        CHECK(wait_for([&] { auto m = a.get(copy); return m && m->state == "unacked"; }, 10000));
+        sqlite3* h = nullptr;
+        sqlite3_open((dir / "a.db").c_str(), &h);
+        sqlite3_busy_timeout(h, 5000);
+        const std::string q = "INSERT INTO out_receipts (out_id, receipt_msg_id, by, at) VALUES ('" + copy +
+                              "', 'CHAT-TESTRCPT', 'AAR3NO', 1)";
+        CHECK(sqlite3_exec(h, q.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(h);
+        pump_until([] { return false; }, 2500);
+        auto m = a.get(copy);
+        CHECK(m && m->state == "unacked");  // not cancelled
+        bool next = false;
+        for (auto& x : out_to(a, "AAR9AA")) next = next || x.body.find("FOR THE SOUTH GATEWAY") != std::string::npos;
+        CHECK(!next);
+        int told = 0;
+        for (auto& ev : a.events(0, 100000))
+            told += ev.text.find("was receipted by AAR3NO (" + copy + ")") != std::string::npos;
+        CHECK(told == 1);
+        // requeue is refused too: it was delivered.
+        JsonValue rq = call(a, {{"cmd", "requeue"}, {"id", copy}});
+        CHECK(!ok(rq) && str(rq, "error").find("receipted by AAR3NO at ") == 0 &&
+              str(rq, "error").find(": it was delivered") != std::string::npos);
+        CHECK(a.get(copy) && a.get(copy)->state == "unacked");
     }
 
     a.stop();
