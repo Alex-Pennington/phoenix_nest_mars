@@ -48,19 +48,21 @@ Keying stays a deliberate act. The TX helper refuses to key (exit 3) unless
 `/etc/draws-station/tx-enabled` on the Pi holds a current dummy-load
 interlock. It comes only from the dummy-load step on STEPS, which an agent
 attests by walk. Har's gale-rx writes it, in gale-key's `DUMMY_LOAD_CONFIRMED`
-format, and removes it when it lapses (greybeard-ale#30). There is no other
+format, and removes it when the operator clears it on STEPS or the antenna
+setup changes (greybeard-ale#30). It does not expire by time (Alex,
+2026-11-30; greybeard-ale ROADMAP section 4.1 rule 8). There is no other
 way to write it. Until gale-rx is up, nothing on the Pi keys (CHECKLIST step
 14). `draws-txwav` reads
 it with the rules of gale-key's `check_interlock` (greybeard-ale
-`tools/gale_key.py`). The file must be a plain file owned by
+`tools/gale_key.py`), less its time checks (the 1 h age, the UTC day and the
+future skew), which rule 8 retires. The file must be a plain file owned by
 `TX_ENABLE_OWNER` (root) and not writable by group or other. It must name
 marker `DUMMY_LOAD_CONFIRMED`, the `TX_ENABLE_RADIO` and `TX_ENABLE_HOST` from
-`station.env`, and today's UTC date. Its `written` time must be no more than
-5 min ahead and no more than 1 h behind, and on today's UTC day as well. So a
-file that gale-rx was down to remove stops keying at the hour anyway. A
+`station.env`, and carry a well-formed `date` and `written` of the same day,
+as gale-key's writer always writes them. No check reads the clock. A
 touched (empty) file is refused, and so is any file while `TX_ENABLE_RADIO` or
 `TX_ENABLE_HOST` is blank, as shipped. `draws-ptt on` runs the same check
-(it calls `draws-txwav --check`, on the real clock); `draws-ptt off` never
+(it calls `draws-txwav --check`); `draws-ptt off` never
 checks. `draws-txwav --check` runs the check alone and keys nothing. Each file is keyed by one
 explicit order from the upstream host: there is no spool watcher, no
 automatic keying and no daemon that keys. Nothing here changes the core: the
@@ -591,7 +593,7 @@ list.
 | `systemd/rigctld-draws.service` | Hamlib CAT daemon, localhost only, PTT type None, no frontend cache |
 | `systemd/draws-rxrec.service` | receive recorder, off until enabled |
 | `tests/dry-run.sh` | runs the helpers with no hardware; used in development |
-| `tests/interlock-test.sh` | the tx-enabled interlock in `draws-txwav` and `draws-ptt`, with a fake clock (`DRAWS_NOW`, honoured by `--check` only); keys nothing |
+| `tests/interlock-test.sh` | the tx-enabled interlock in `draws-txwav` and `draws-ptt`, against made-up interlock files and a fake pinctrl; keys nothing |
 | `tests/interlock-fixture.txt` | an interlock file in gale-key's format, made-up radio and host |
 | `tests/findcat-test.py` | the CAT finder against fake ports (pseudo-terminals) |
 | `tests/fake-rigctld.py` | a stand-in for rigctld's TCP protocol, for the `draws-setfreq` tests |

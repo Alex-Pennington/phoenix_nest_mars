@@ -28,9 +28,10 @@ esac
 case "${1:-}" in
     on)
         # The interlock, from draws-txwav beside this script, so the two cannot
-        # drift. On the real clock: DRAWS_NOW (a test clock) is removed. Any
-        # failure, draws-txwav missing included, refuses.
-        if ! env -u DRAWS_NOW "$HERE/draws-txwav" --check >/dev/null; then
+        # drift. It does not expire by time: it holds until the operator clears
+        # it on STEPS or the antenna setup changes. Any failure, draws-txwav
+        # missing included, refuses.
+        if ! "$HERE/draws-txwav" --check >/dev/null; then
             echo "draws-ptt: keying is off (the tx-enabled interlock does not hold)" >&2
             exit 3
         fi

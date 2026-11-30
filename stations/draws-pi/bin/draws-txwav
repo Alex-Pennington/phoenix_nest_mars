@@ -14,20 +14,21 @@
 #   draws-txwav --check
 #
 # runs the interlock check alone and exits, 0 when it holds, 3 with the reason
-# on stderr when not. It keys nothing and opens no audio. Only with --check,
-# DRAWS_NOW=YYYY-MM-DDTHH:MM:SSZ stands in for the clock, for tests; a keying
-# run always reads the real clock. draws-ptt on runs this same check (with
-# DRAWS_NOW removed), so both keying paths share one check.
+# on stderr when not. It keys nothing and opens no audio. draws-ptt on runs
+# this same check, so both keying paths share one check.
 #
 # The interlock (gale-key's check_interlock, greybeard-ale tools/gale_key.py):
 # TX_ENABLE_FILE is 'key = value' lines, '#' starting a comment, written by
 # Har's gale-rx (greybeard-ale#30). It holds when the file is a plain file (not
 # a link) owned by TX_ENABLE_OWNER and not writable by group or other, and
 # names marker DUMMY_LOAD_CONFIRMED, radio TX_ENABLE_RADIO, host
-# TX_ENABLE_HOST, date today (UTC), and written YYYY-MM-DDTHH:MM:SSZ no more
-# than 5 min ahead of this clock, no more than 1 h behind it, and today (UTC)
-# too (beyond gale-key, which checks the date line only). Anything else,
-# a blank TX_ENABLE_RADIO or TX_ENABLE_HOST included, refuses.
+# TX_ENABLE_HOST, and carries a well-formed date (YYYY-MM-DD) and written
+# (YYYY-MM-DDTHH:MM:SSZ) of the same day, as gale-key's writer always writes
+# them. Anything else, a blank TX_ENABLE_RADIO or TX_ENABLE_HOST included,
+# refuses. The interlock does not expire by time (Alex, 2026-11-30; greybeard-ale
+# ROADMAP section 4.1 rule 8): it holds until the operator clears it on STEPS
+# or the antenna setup changes, and gale-rx removes the file then. No check
+# here reads the clock.
 set -euo pipefail
 
 ENV_FILE="${DRAWS_ENV:-/etc/draws-station/station.env}"
@@ -43,10 +44,8 @@ die() { echo "draws-txwav: $1" >&2; exit "${2:-1}"; }
 # shellcheck disable=SC2016
 INTERLOCK_PY='
 import datetime, os, pwd, stat, sys
-path, radio, host, owner, now_s = sys.argv[1:6]
+path, radio, host, owner = sys.argv[1:5]
 NAME = "DUMMY_LOAD_CONFIRMED"
-MAX_AGE_S = 3600  # gale_key.py INTERLOCK_MAX_AGE_S
-SKEW_S = 300      # gale_key.py INTERLOCK_SKEW_S
 FMT = "%Y-%m-%dT%H:%M:%SZ"
 def no(why):
     sys.stderr.write("draws-txwav: keying is off: " + why + "\n")
@@ -93,36 +92,25 @@ if kv.get("radio") != radio:
     no("interlock file names radio %r, not %r" % (kv.get("radio"), radio))
 if kv.get("host") != host:
     no("interlock file names host %r, not %r" % (kv.get("host"), host))
-if now_s:
-    try:
-        now = datetime.datetime.strptime(now_s, FMT).replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        no("DRAWS_NOW is not YYYY-MM-DDTHH:MM:SSZ")
-else:
-    now = datetime.datetime.now(datetime.timezone.utc)
-today = now.date().isoformat()
-if kv.get("date") != today:
-    no("interlock file is dated %r, not today (UTC %s): confirm the dummy load again" % (kv.get("date"), today))
 try:
-    written = datetime.datetime.strptime(kv.get("written", ""), FMT).replace(tzinfo=datetime.timezone.utc)
+    date = datetime.datetime.strptime(kv.get("date", ""), "%Y-%m-%d").date()
+except ValueError:
+    no("interlock file has no date = YYYY-MM-DD line")
+try:
+    written = datetime.datetime.strptime(kv.get("written", ""), FMT)
 except ValueError:
     no("interlock file has no written = YYYY-MM-DDTHH:MM:SSZ line")
-age = (now - written).total_seconds()
-if age < -SKEW_S:
-    no("interlock file is written in the future")
-if written.date().isoformat() != today:  # beyond gale-key, which reads the date line only
-    no("interlock file is written on %s, not today (UTC %s): confirm the dummy load again" % (written.date().isoformat(), today))
-if age > MAX_AGE_S:
-    no("interlock file is %.0f min old, over %d min: confirm the dummy load again" % (age / 60, MAX_AGE_S // 60))
+if written.date() != date:
+    no("interlock file is dated %s but written on %s: not one write, not believed" % (date, written.date()))
 '
 check_interlock() {
     command -v python3 >/dev/null || die "keying is off: python3 is not installed, so the interlock cannot be checked" 3
     python3 -I -c "$INTERLOCK_PY" "${TX_ENABLE_FILE:-}" "${TX_ENABLE_RADIO:-}" \
-        "${TX_ENABLE_HOST:-}" "${TX_ENABLE_OWNER:-root}" "$1" || exit 3
+        "${TX_ENABLE_HOST:-}" "${TX_ENABLE_OWNER:-root}" || exit 3
 }
 
 if [[ $# -eq 1 && "$1" == --check ]]; then
-    check_interlock "${DRAWS_NOW:-}"
+    check_interlock
     echo "draws-txwav: the interlock holds"
     exit 0
 fi
@@ -130,7 +118,7 @@ fi
 [[ $# -eq 1 ]] || die "usage: draws-txwav BURST.wav | draws-txwav --check" 2
 IN="$1"
 [[ -f "$IN" ]] || die "no such file: $IN" 2
-check_interlock ""
+check_interlock
 command -v sox >/dev/null || die "sox is not installed"
 command -v soxi >/dev/null || die "soxi is not installed (comes with sox)"
 
