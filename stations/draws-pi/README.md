@@ -56,8 +56,9 @@ marker `DUMMY_LOAD_CONFIRMED`, the `TX_ENABLE_RADIO` and `TX_ENABLE_HOST` from
 5 min ahead and no more than 1 h behind, and on today's UTC day as well. So a
 file that gale-rx was down to remove stops keying at the hour anyway. A
 touched (empty) file is refused, and so is any file while `TX_ENABLE_RADIO` or
-`TX_ENABLE_HOST` is blank, as shipped. `draws-txwav --check` runs the check
-alone and keys nothing. Each file is keyed by one
+`TX_ENABLE_HOST` is blank, as shipped. `draws-ptt on` runs the same check
+(it calls `draws-txwav --check`, on the real clock); `draws-ptt off` never
+checks. `draws-txwav --check` runs the check alone and keys nothing. Each file is keyed by one
 explicit order from the upstream host: there is no spool watcher, no
 automatic keying and no daemon that keys. Nothing here changes the core: the
 core stays pinned to gale-tx/WAV.
@@ -566,7 +567,7 @@ list.
 | `config/gpsd` and `config/chrony-draws.conf` | GPS and PPS time |
 | `alsa/asound.conf` | named devices for both ports, with dmix and dsnoop |
 | `alsa/yaesu-data.amixer` | starting codec levels for the 817/857/897 DATA jack, fed to `amixer -s` |
-| `bin/draws-ptt` | key, unkey or show the PTT line |
+| `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the tx-enabled interlock holds (through `draws-txwav --check`), `off` always |
 | `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the tx-enabled interlock holds (`--check` tests it alone) |
 | `bin/draws-send` | on the upstream host: copy one WAV to the Pi, verify it, and have the Pi send exactly that file |
 | `bin/draws-setfreq` | set the frequency through rigctld and read frequency and mode back; only a frequency on the authorised list; never sets the mode |
@@ -587,7 +588,7 @@ list.
 | `systemd/rigctld-draws.service` | Hamlib CAT daemon, localhost only, PTT type None, no frontend cache |
 | `systemd/draws-rxrec.service` | receive recorder, off until enabled |
 | `tests/dry-run.sh` | runs the helpers with no hardware; used in development |
-| `tests/interlock-test.sh` | the tx-enabled interlock in `draws-txwav`, with a fake clock (`DRAWS_NOW`, honoured by `--check` only); keys nothing |
+| `tests/interlock-test.sh` | the tx-enabled interlock in `draws-txwav` and `draws-ptt`, with a fake clock (`DRAWS_NOW`, honoured by `--check` only); keys nothing |
 | `tests/interlock-fixture.txt` | an interlock file in gale-key's format, made-up radio and host |
 | `tests/findcat-test.py` | the CAT finder against fake ports (pseudo-terminals) |
 | `tests/fake-rigctld.py` | a stand-in for rigctld's TCP protocol, for the `draws-setfreq` tests |

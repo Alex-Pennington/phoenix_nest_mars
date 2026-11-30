@@ -16,7 +16,8 @@
 # runs the interlock check alone and exits, 0 when it holds, 3 with the reason
 # on stderr when not. It keys nothing and opens no audio. Only with --check,
 # DRAWS_NOW=YYYY-MM-DDTHH:MM:SSZ stands in for the clock, for tests; a keying
-# run always reads the real clock.
+# run always reads the real clock. draws-ptt on runs this same check (with
+# DRAWS_NOW removed), so both keying paths share one check.
 #
 # The interlock (gale-key's check_interlock, greybeard-ale tools/gale_key.py):
 # TX_ENABLE_FILE is 'key = value' lines, '#' starting a comment, written by
