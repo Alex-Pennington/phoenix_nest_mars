@@ -475,7 +475,7 @@ greybeard-ale's `tools/services.py` refuses it.
   (above) is that call. In a service whose address differs, a signature naming the keypair's
   call beside a DE, FM and frame source naming the service's address would cross services,
   so the core never sends one:
-  - `compose_send` sends the message unsigned, as `compose_send` above says.
+  - `compose_send` sends the message unsigned, and says why (`compose_send`, below).
   - The calls that send a document the keypair signs, seals or carries refuse the send in
     such a service, and nothing is queued: `refused: the S service's address A is not this
     station's keypair C; per-service keys are not built yet`. They are `card_send`,
