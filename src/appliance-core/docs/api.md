@@ -180,8 +180,8 @@ Every guide reply has `training`.
 
 - `training {on:Y|N, reload:Y}` and `training_status`: `on`, `since`,
   `samples` (sample messages played in), `practice_station` (TRAIN-NCS) and
-  `real` (`received`, `queued`, `written`, `unacked`, `emcon` of the real
-  station; `written` is its messages in the outbox not keyed yet).
+  `real` (`received`, `queued`, `written`, `unacked`,
+  `unacked_not_receipted`, `emcon` of the real station; `written` is its messages in the outbox not keyed yet).
   These two are always answered by the real station.
 
 While training is on, every other call is answered by the practice station
@@ -208,12 +208,23 @@ controller.
 `{"ok":true,"station":"AAR4XX","modem":"...","modem_ready":true,"modem_busy":false,"sending":"",
 "queued":0,"sent":0,"acked":0,"failed":0,"received":0,"unacked":0,"held":0,"cancelled":0,
 "overheard":0,"garbled":0,"acks_waiting":0,"frames_dropped":0,"emcon":false,
+"receipted":0,"unacked_not_receipted":0,
 "cap":{"per_hour":12,"used":0,"room":12,"resets_at":0,"covers":["parts_resend","bbs_auto"],
 "sources":[{"source":"parts_resend","active":true,"per_hour":12,"used":0,"room":12,"resets_at":0},
 {"source":"bbs_auto","active":false,"per_hour":12,"used":0,"room":12,"resets_at":0}]},"advisor":""}`
 
 `unacked`, `held`, `cancelled`, `overheard`, `garbled` and `emcon` are
 explained under "Working with MSC stations" below.
+
+The counts by `state` are each message's link state. `unacked` is a Data
+link count: messages of ours that got no frame ACK. Two counts are
+Transport ("A receipt back: `receipted`", under `list, get`):
+
+- `receipted`: messages of ours whose QSL receipt came back, whatever their
+  state.
+- `unacked_not_receipted`: `unacked` messages with no receipt back. This is
+  the count an operator acts on. An `unacked` message that was receipted
+  was delivered end to end, and nothing more is owed for it.
 
 `cap` is the airtime cap, for a status strip: one number for every source
 of transmissions the operator doesn't press for one by one. Each source has
@@ -917,7 +928,11 @@ message went to.
   sending again"). It is not sent again when its station is heard, even
   while `unacked`. A resend already queued by the ack timer goes back to
   `sent`. Its `state` is otherwise left as the link left it: `acked`,
-  `sent` or `unacked`. The operator's `requeue` still sends it.
+  `sent` or `unacked`. Nothing sends it again: the operator's `requeue` is
+  refused ("receipted by `<by>` at `<time>`: it was delivered"), and the BBS
+  does not cancel it and call a routing rule's next address. `parts_resend`
+  sends parts a station asked for as new messages, never an old message
+  again, so it is unchanged.
 
 ### Following a message to `written`, `sent` or `failed`
 
@@ -2423,7 +2438,8 @@ It holds across a restart.
 - `cancel`: a queued, held, written, sent, unacked or failed message never
   goes again. Not while it is on the air.
 - `requeue`: an unacked, failed, cancelled or held message goes again with
-  fresh counts.
+  fresh counts. A receipted message is refused and nothing changes:
+  `"receipted by <by> at <time>: it was delivered"`.
 - `requeue` of a written message the station controller has already been
   handed (the operator's y was answered and its result is not in) is refused:
   `"<id> has been handed to the station controller; wait for its result"`. A
@@ -2593,7 +2609,9 @@ A routed message goes to the rule's first ALE address with the broadcast RI
 struck off; the log names the whole calling order. When the copy to one
 address fails, expires or goes unacked, the rule's next address is called
 with the same message (the unacked copy is cancelled first, so the message
-isn't delivered twice), and `ale_pos` moves on. An address the route
+isn't delivered twice), and `ale_pos` moves on. A copy that was receipted
+was delivered: its unacked copy is not cancelled, the next address is not
+called, and the log says so once. An address the route
 function refuses (this station, or a station of another service) is passed
 over for the next. When no address is left, the routed message is `failed` with why; a
 last copy that is unacked is left as it is, so it still goes if that
