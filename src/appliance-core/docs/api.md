@@ -2515,9 +2515,10 @@ message is no longer held for the BBS (QRU never lists it).
 - `receipt_id`: the live receipt `qsl` queued for it, "" for none (see
   `qsl`, below).
 - `takes_receipt`: `qsl` with `send=Y` would queue a receipt for it. It came
-  in ACP 127 form, plain or framed, it is not an unverified modem decode, and
+  in ACP 127 form, plain or framed, it was received for this station (`mine`:
+  not overheard, not heard garbled, not an unverified modem decode), and
   `receipt_id` is "". The route may still refuse the receipt (a crossing). A
-  screen offers K on a row with `mine` and `takes_receipt`. The row is the
+  screen offers K on a row with `takes_receipt`. The row is the
   message's own: its `id` is the frame's id (PNA1) or `PLAIN-...`, never the
   `DEC-...` row of the same burst.
 
@@ -2589,7 +2590,22 @@ with `decoded_note` "No key for this message on this station.") and
   says nothing of link-level acknowledgement.
 - With `send=Y` on a message that takes no receipt, the call changes
   nothing: it answers `"ok":true,"marked":false,"sent":false`, with
-  `not_sent` saying why:
+  `not_sent` saying why. A receipt is only for a message received for this
+  station (`mine`), so the row's state is checked first:
+  - "an unverified modem decode takes no receipt; K the message the core
+    read from it": a `DEC-...` row, checked by nobody. The frame or plain
+    row read from the same burst takes the receipt.
+  - "it was heard garbled; ask for a repeat, and K the good copy": a garbled
+    copy is answered with a request for retransmission, not a receipt
+    [1, para. 419.a].
+  - "it was not addressed to this station (overheard); no receipt is ours
+    to send": traffic for another station. Receipts are given station to
+    station [1, para. 151.b], and the stations that answer a message are its
+    addressees: action addressees reply to the originator, and information
+    addressees "are not to send an acknowledgment unless otherwise
+    directed" [3, paras. 223-224]. Reading, not the publications' words: a
+    station that overheard a message is neither, so the receipt is the
+    addressee's to send, not ours.
   - "only ACP 127 traffic takes a QSL receipt": its text is not in ACP 127
     form.
   - "a receipt for it was already sent: `<id>` is `<state>`": a receipt
@@ -2598,11 +2614,9 @@ with `decoded_note` "No key for this message on this station.") and
     id as `receipt_id`. A receipt `cancelled` (its y answered n, expired or
     closed, or the operator's `cancel`), `failed` or `expired` does not
     count, so K may be pressed again and queues a new one.
-  - "an unverified modem decode takes no receipt; K the message the core
-    read from it": a `DEC-...` row, checked by nobody. The frame or plain
-    row read from the same burst takes the receipt.
   The message is not marked QSL, and a mark set before stays. `send=N` marks
-  it.
+  it, on any row received, overheard and garbled ones too: the mark is this
+  station's own record and sends nothing.
 - "Already" is read from the station's database, not from memory, so it
   holds across a restart: `inbox_receipts` keeps each receipt's id with the
   received message it is for, and the receipt's state is its row in
@@ -2705,8 +2719,9 @@ only when called; nothing is purged by itself.
 - Out box: acked, cancelled, failed or expired, last changed more than
   `days` ago.
 - Never: anything not yet processed or discarded (`pending`), a sent
-  message still waiting for its ack or QSL, processed plain traffic this
-  station hasn't QSL'd (`owed_qsl`), routed traffic not yet sent
+  message still waiting for its ack or QSL, a processed message that still
+  takes a receipt (`takes_receipt`, plain or framed) and that this station
+  hasn't QSL'd (`owed_qsl`), routed traffic not yet sent
   (`routing_due`), a message on a QRU list just given (`on_qru`), a sent part
   a resend may need (`part_resend`). `kept` counts the old ones held back,
   by reason.
