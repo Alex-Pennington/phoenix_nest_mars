@@ -273,13 +273,20 @@ std::string send_chat(Core& core, std::map<std::string, std::string>& req) {
 
 // ---- compose (see compose.h and docs/api.md) ----
 
-// service: the service whose table gives the form's identity defaults (the FM
-// line and MSGID signer's prefix, the channel letters; docs/api.md,
-// compose_form). "" or a name with no table: none, so the call alone and a
-// bare VZCZC.
-compose::Context compose_ctx(Core& core, const std::string& service = "") {
+// service: the service whose table gives the form's identity defaults (its own
+// address for $CALL, the FM line and MSGID signer's prefix, the channel letters;
+// docs/api.md, compose_form and Services, "Each service's address on a send").
+// "": no service, so the station's call, no prefix and a bare VZCZC. A named
+// service with no address of its own: *refusal says why ("refused: the S
+// service has no address of its own: ..."), and $CALL is empty.
+compose::Context compose_ctx(Core& core, const std::string& service = "", std::string* refusal = nullptr) {
     compose::Context c;
     c.station = core.station();
+    if (!service.empty()) {
+        std::string why;
+        c.station = core.service_address(service, &why);
+        if (c.station.empty() && refusal) *refusal = "refused: " + why;
+    }
     if (const Service* sv = core.services() && !service.empty() ? core.services()->find(service) : nullptr) {
         c.originator_prefix = sv->originator_prefix;
         c.channel_designator = sv->channel_designator;
@@ -374,8 +381,10 @@ std::string compose_templates(Core& core) {
 }
 
 std::string compose_form(Core& core, std::map<std::string, std::string>& req) {
-    std::string err;
-    auto fields = compose::form(req["template"], req["procedure"], compose_ctx(core, req["service"]), &err);
+    std::string err, refusal;
+    compose::Context ctx = compose_ctx(core, req["service"], &refusal);
+    if (!refusal.empty()) return error_reply(refusal);
+    auto fields = compose::form(req["template"], req["procedure"], ctx, &err);
     if (fields.empty()) return error_reply(err);
     const compose::Template* t = compose::find_template(req["template"]);
     JsonWriter w;
@@ -419,7 +428,10 @@ std::string draft_service(Core& core, std::map<std::string, std::string>& req) {
 }
 
 std::string compose_check(Core& core, std::map<std::string, std::string>& req) {
-    compose::Result r = compose::check(draft_of(req, {"sign", "hold"}), compose_ctx(core, draft_service(core, req)));
+    std::string refusal;
+    compose::Context ctx = compose_ctx(core, draft_service(core, req), &refusal);
+    if (!refusal.empty()) return error_reply(refusal);
+    compose::Result r = compose::check(draft_of(req, {"sign", "hold"}), ctx);
     JsonWriter w;
     w.begin_object().field("ok", true).field("ready", r.ready).field("procedure", r.procedure);
     write_issues(w, r.issues);
@@ -460,7 +472,9 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
     for (auto& t : split_targets(req["to_station"]))
         if (Route rt = core.route_for(service, t, radio_channel); !rt.ok) return error_reply(rt.refusal);
     compose::Draft d = draft_of(req, {"sign", "hold"});
-    compose::Context ctx = compose_ctx(core, draft_service(core, req));
+    std::string refusal;
+    compose::Context ctx = compose_ctx(core, draft_service(core, req), &refusal);
+    if (!refusal.empty()) return error_reply(refusal);
     ctx.now = std::time(nullptr);
     compose::Result r = compose::check(d, ctx);
     if (!r.ready) {
@@ -781,9 +795,9 @@ std::string send_block(Core& core, const std::string& to, const std::string& tex
                                               {"procedure", "ACP127_PLAINDRESS"},
                                               {"prec", "R"},
                                               {"routing", to},
-                                              {"originator", core.station()},
-                                              // No "from": the FM line takes its default, the
-                                              // service's originator (compose_ctx).
+                                              // No "originator" and no "from": the DE and FM
+                                              // lines take their defaults, the service's own
+                                              // address (compose_ctx).
                                               {"to", to},
                                               {"to_station", to},
                                               {"text", text}};

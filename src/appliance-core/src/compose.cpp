@@ -396,12 +396,14 @@ std::vector<Field> envelope(const ProcInfo& pi, char prec) {
             f.push_back(ffrom);
             f.push_back(fto);
             f.push_back(finfo);
-            // ACP 127(G) para 131: the TI always carries the channel number, the
-            // station and channel designator (para 112.a) and its serial. So
-            // here the letters are required: the service's, or the operator's.
-            f.push_back(F("channel", "Channel letters", "text", true, "$CHANNEL",
-                          "The three station and channel letters after VZCZC. ACP 127 always sends them. It starts "
-                          "as your service's, when its table names them.",
+            // The station and channel designator (ACP 127(G) para 112.a): the
+            // service's, or none for a bare VZCZC. A departure from para 202.a
+            // ("A TI is required in the heading of each message"): paras 131 and
+            // 202.c.(1) are tape-relay rules, and a point-to-point circuit with no
+            // relay needs no TI letters (docs/api.md, compose_form).
+            f.push_back(F("channel", "Channel letters", "text", false, "$CHANNEL",
+                          "The three station and channel letters after VZCZC. It starts as your service's; leave it "
+                          "empty for a bare VZCZC.",
                           "ABC"));
             f.push_back(fto_station);
             break;

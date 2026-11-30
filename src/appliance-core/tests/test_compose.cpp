@@ -626,9 +626,9 @@ static void test_identity_from_table() {
     std::map<std::string, compose::Field> plain, named;
     for (auto& x : compose::form("COMSPOT", "ACP127_PLAINDRESS", ctx(), &err)) plain[x.key] = x;
     for (auto& x : compose::form("COMSPOT", "ACP127_PLAINDRESS", svc_ctx(), &err)) named[x.key] = x;
-    // No identity columns: the call alone, and the channel letters asked for.
+    // No identity columns: the call alone, and no channel letters (optional).
     CHECK(plain["from"].def == "AAR4XX" && plain["msgid_from"].def == "AAR4XX");
-    CHECK(plain["channel"].def.empty() && plain["channel"].required);
+    CHECK(plain["channel"].def.empty() && !plain["channel"].required);
     // The table's words, when it has them.
     CHECK(named["from"].def == "MARS STATION AAR4XX" && named["msgid_from"].def == "MARS STATION AAR4XX");
     CHECK(named["channel"].def == "MMM");
@@ -653,12 +653,27 @@ static void test_identity_from_table() {
                     }
             }
     CHECK(seen > 1000);
-    // ACP 127 with no channel letters: the field says so, with letters to use.
-    auto r = compose::check(draft("COMSPOT", "ACP127_PLAINDRESS",
-                                  {{"routing", "UHAAAA"}, {"to", "UHAAAA/TEST NET"}, {"area", "AREA 1"}, {"remarks", "T"}}),
-                            ctx());
-    const compose::Issue* i = issue(r, "channel", "error");
-    CHECK(!r.ready && i && i->example == "ABC");
+    // ACP 127 with no channel letters: a bare VZCZC, no channel counter, and
+    // the receiver reads it back (test_acp127 has the strict parser's round trip; docs/api.md, compose_form: a departure
+    // from ACP 127(G) 202.a).
+    for (const char* proc : {"ACP127_PLAINDRESS", "ACP127_CODRESS"}) {
+        std::map<std::string, std::string> v = {{"routing", "UHAAAA"}, {"to", "UHAAAA/TEST NET"}, {"area", "AREA 1"},
+                                                {"remarks", "T"}};
+        const bool cod = std::string(proc) == "ACP127_CODRESS";
+        const char* tmpl = cod ? "FREE_FORM" : "COMSPOT";  // COMSPOT goes in plaindress only
+        if (cod) v = {{"routing", "UHAAAA"}, {"to", "UHAAAA/TEST NET"}, {"key", "QXR01"}, {"text", "T"}};
+        auto r = compose::check(draft(tmpl, proc, v), ctx());
+        CHECK(r.ready && !issue(r, "channel", "error") && r.channel_counter.empty());
+        CHECK(r.message.rfind("VZCZC     UU\r", 0) == 0);
+        if (!r.ready) dump(r);
+        std::string perr;
+        received::Message rm;
+        CHECK(received::parse(r.message, rm, &perr) && rm.channel.empty() && rm.originator == "AAR4XX");
+        // With the letters, as before.
+        v["channel"] = "ABC";
+        auto w = compose::check(draft(tmpl, proc, v), ctx());
+        CHECK(w.ready && w.message.rfind("VZCZCABC001", 0) == 0 && w.channel_counter == "acp127.channel.ABC");
+    }
     // 16L and ACP 126 go with none: a bare VZCZC.
     auto b = compose::check(draft("COMSPOT", "16L_P2P_FULL",
                                   {{"routing", "AAR4XY"}, {"to", "UHAAAA/TEST NET"}, {"area", "AREA 1"}, {"remarks", "T"}}),

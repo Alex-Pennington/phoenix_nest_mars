@@ -935,9 +935,21 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         if (prec.size() != 1 || !valid_prec(prec[0])) return err_reply("precedence must be Z, O, P or R");
 
         acp126::Message m;
-        m.station = core.station();
         m.prec = prec[0];
         m.channel = book_key(req["channel"]);
+        // A broadcast needs its service named: the request's, else its channel's.
+        std::string svc = req["service"];
+        if (svc.empty() && !m.channel.empty())
+            if (auto pc = ops->channels().get(m.channel)) svc = pc->world;
+        // The call-up's DE is the service's own address (docs/api.md, Services,
+        // "Each service's address on a send"). With no service named, the station's
+        // call; the route function then decides the send.
+        m.station = core.station();
+        if (!svc.empty()) {
+            std::string why;
+            m.station = core.service_address(svc, &why);
+            if (m.station.empty()) return err_reply("refused: " + why);
+        }
         m.unclas_line = truthy(req["unclas"]);
         // Call the stations by name when they fit on the call line, else the NET.
         std::string line;
@@ -951,10 +963,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         m.serial = static_cast<int>(core.next_counter("acp126.nr." + m.station, 999));
         std::string text = acp126::build(m, &err);
         if (text.empty()) return err_reply(err);
-        // A broadcast needs its service named: the request's, else its channel's.
-        std::string svc = req["service"];
-        if (svc.empty() && !m.channel.empty())
-            if (auto pc = ops->channels().get(m.channel)) svc = pc->world;
         // A call-up on a plan channel of another service is a crossing (the route function).
         if (!m.channel.empty() && ops->channels().get(m.channel))
             if (Route rt = core.route_for(svc, kBroadcast, m.channel); !rt.ok) return err_reply(rt.refusal);

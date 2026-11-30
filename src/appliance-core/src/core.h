@@ -30,6 +30,10 @@
 
 namespace pna {
 
+namespace sv {
+struct Paths;
+}
+
 struct CoreConfig {
     std::string station;      // our station name, e.g. "AAM499"
     std::string db_path;      // SQLite file
@@ -83,6 +87,12 @@ struct CoreConfig {
     // Each store commit waits for the disk (store.h). Only tests turn it off:
     // thirty-odd cores on one busy disk otherwise wait on fsync, not on work.
     bool durable_commits = true;
+    // A service's identity file for this core alone, by service name, read in
+    // place of the host's (station_view.h service_own: --SERVICE-own-address, or
+    // the table's keying.identity_file). Only a test stand sets it: several
+    // cores in one process share the host's files, and each needs its own
+    // address in a service (docs/api.md, Services, "Each service's address on a send").
+    std::map<std::string, std::string> own_address_files{};
 };
 
 // How submit queues a message (docs/api.md, "Services").
@@ -180,6 +190,17 @@ public:
     int64_t next_counter(const std::string& key, int64_t wrap);
 
     const std::string& station() const { return cfg_.station; }
+    // The address a send of `service` goes out under (docs/api.md, Services,
+    // "Each service's address on a send"): the first address in the file its
+    // table names as keying.identity_file, read now, '@' taken off; for a table
+    // with no identity file, the station's call. "" with *why when the service
+    // has none of its own: "the S service has no address of its own: ...".
+    // Never another service's address, and never the station's for a service
+    // whose table names an identity file.
+    std::string service_address(const std::string& service, std::string* why = nullptr) const;
+    // True when a frame to `call` is this station's: its call, or an address
+    // in any service's identity file.
+    bool is_own_address(const std::string& call) const;
     const std::string& db_path() const { return cfg_.db_path; }
     int parts_hold_s() const { return cfg_.parts_hold_s; }
     int parts_resend_per_hour() const { return cfg_.parts_resend_per_hour; }
@@ -418,6 +439,8 @@ private:
     void plain_unit(const std::string& unit, bool complete);
     void plain_chat(const std::string& text);
     bool for_us(const std::string& call) const;
+    // A service's identity file for this core: its own_address_files entry, else the host's.
+    std::string own_file(const Service& sv, const sv::Paths& p) const;
     void store_in(const std::string& id, const std::string& src, const std::string& dst, char prec,
                   const std::string& body, const std::string& state, const std::string& what);
     // reception (docs/api.md, In box): a row read from the bytes being read

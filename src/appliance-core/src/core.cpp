@@ -196,6 +196,10 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
             return fail("refused: " + why);
     }
     const bool held = o.held;
+    // The source is the service's own address, never a station-wide one.
+    std::string why_no_address;
+    const std::string source = service_address(rt.service, &why_no_address);
+    if (source.empty()) return fail("refused: " + why_no_address);
 
     std::lock_guard<std::mutex> g(mu_);
     Message m;
@@ -204,7 +208,7 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.link = o.link;
     m.id = cfg_.station + "-" + std::to_string(store_.next_seq());
     m.direction = "out";
-    m.src = cfg_.station;
+    m.src = source;
     m.dst = to;
     m.prec = prec;
     m.body = body;
@@ -265,6 +269,78 @@ std::vector<std::string> Core::services_on() const {
         for (const Service* x : s->all())
             if (service_on(x->name)) out.push_back(x->name);
     return out;
+}
+
+namespace {
+// The addresses in an identity file, in file order: the first word of each
+// line, '#' comments and blank lines skipped, upper case, '@' taken off, each a
+// valid station address. *found is whether the file could be read.
+std::vector<std::string> identity_addresses(const std::string& file, bool* found) {
+    std::vector<std::string> out;
+    std::ifstream f(file);
+    *found = static_cast<bool>(f);
+    for (std::string line; std::getline(f, line);) {
+        if (size_t h = line.find('#'); h != std::string::npos) line.resize(h);
+        std::istringstream in(line);
+        std::string a;
+        if (!(in >> a)) continue;
+        std::string c;
+        for (char ch : a)
+            if (ch != '@') c += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (valid_station(c) && std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+    }
+    return out;
+}
+}  // namespace
+
+std::string Core::own_file(const Service& sv, const sv::Paths& p) const {
+    // Only a table that names an identity file has one; a test stand's own file
+    // stands in for the host's, never adds one to a table with none.
+    const std::string host = sv::service_own(p, sv);
+    if (host.empty()) return host;
+    auto it = cfg_.own_address_files.find(sv.name);
+    return it == cfg_.own_address_files.end() ? host : it->second;
+}
+
+std::string Core::service_address(const std::string& service, std::string* why) const {
+    auto none = [&](const std::string& what) {
+        if (why) *why = "the " + service + " service has no address of its own: " + what;
+        return std::string();
+    };
+    std::shared_ptr<const Services> tables = std::atomic_load(&services_);
+    const Service* sv = tables ? tables->find(service) : nullptr;
+    if (!sv) {
+        if (why) *why = no_table(service);
+        return "";
+    }
+    const std::string file = own_file(*sv, sv::paths());
+    if (file.empty()) {
+        // A table with no identity file: the station's call is this service's address.
+        if (cfg_.station.empty()) return none("this station has no call set");
+        return cfg_.station;
+    }
+    // Read at each send: an identity_set counts for the next message.
+    bool found = false;
+    auto a = identity_addresses(file, &found);
+    const std::string name = std::filesystem::path(file).filename().string();
+    if (!found) return none("its identity file " + name + " is not there");
+    if (a.empty()) return none("its identity file " + name + " holds no address");
+    return a.front();
+}
+
+bool Core::is_own_address(const std::string& call) const {
+    if (call == cfg_.station) return true;
+    std::shared_ptr<const Services> tables = std::atomic_load(&services_);
+    if (!tables) return false;
+    const sv::Paths p = sv::paths();
+    for (const Service* x : tables->all()) {
+        const std::string file = own_file(*x, p);
+        if (file.empty()) continue;
+        bool found = false;
+        for (auto& a : identity_addresses(file, &found))
+            if (a == call) return true;
+    }
+    return false;
 }
 
 std::string Core::call_service(const std::string& call, std::string* why) const {
@@ -1527,7 +1603,7 @@ void Core::handle_rx(const std::string& bytes) {
     for (const Frame& f : parser_.take_garbled()) {
         // The header checked, the body didn't: keep what came, ack nothing,
         // so the sender's ack timer sends it again.
-        if (f.dst != cfg_.station && !is_broadcast(f.dst)) continue;
+        if (!is_own_address(f.dst) && !is_broadcast(f.dst)) continue;
         heard(f.src);
         if (store_.exists(f.id)) continue;
         const std::string gid = f.id + "-G" + std::to_string(now_utc());
@@ -1541,7 +1617,7 @@ void Core::handle_rx(const std::string& bytes) {
         // and its unacked traffic goes again.
         heard(f.src);
         const bool to_all = is_broadcast(f.dst);
-        if (f.dst != cfg_.station && !to_all) {
+        if (!to_all && !is_own_address(f.dst)) {
             if (f.type == FrameType::Msg && !store_.exists(f.id)) {
                 store_in(f.id, f.src, f.dst, f.prec, f.body, "overheard",
                          std::string("overheard ") + prec_name(f.prec) + " from " + f.src + " for " + f.dst);
@@ -1609,7 +1685,7 @@ void Core::handle_rx(const std::string& bytes) {
             a.f.type = FrameType::Ack;
             a.f.id = f.id;
             a.world = rx_service_;
-            a.f.src = cfg_.station;
+            a.f.src = f.dst;  // the address it was sent to: this station's in that service
             a.f.dst = f.src;
             a.f.prec = f.prec;
             acks_.push_back(a);

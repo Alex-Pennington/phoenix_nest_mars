@@ -407,8 +407,12 @@ int main() {
     a.set_services(test_services());
     Core b(CoreConfig{"STA-B", (dir / "b.db").string(), 3, 1, true}, std::move(mb));
     b.set_services(test_services());
-    // TEST-HAM1: a station the book holds in the amateur service.
-    Core h(CoreConfig{"TEST-HAM1", (dir / "h.db").string(), 3, 1, true}, std::move(mh));
+    // TEST-HAM1: a station the book holds in the amateur service. Its amateur
+    // address is its own identity file's (one process shares the host's files).
+    write(dir / "h-own.txt", "TEST-HAM1\n");
+    CoreConfig ch{"TEST-HAM1", (dir / "h.db").string(), 3, 1, true};
+    ch.own_address_files["amateur"] = (dir / "h-own.txt").string();
+    Core h(ch, std::move(mh));
     h.set_services(test_services());
     auto ops = std::make_shared<Ops>("STA-A", (dir / "a-ops.db").string());
     a.set_ops(ops);
@@ -926,22 +930,73 @@ int main() {
         auto mx = std::make_unique<LoopbackModem>(0);
         auto my = std::make_unique<LoopbackModem>(0);
         LoopbackModem::connect(*mx, *my);
-        Core x(link_in(CoreConfig{"TEST-AMX", (dir / "x.db").string(), 3, 1, true}, "amateur"), std::move(mx));
+        // Each core's amateur address is its own, not its station call.
+        write(dir / "x-own.txt", "TESTAM8\n");
+        write(dir / "y-own.txt", "TESTAM9\n");
+        CoreConfig cx = link_in(CoreConfig{"TEST-AMX", (dir / "x.db").string(), 3, 1, true}, "amateur");
+        cx.own_address_files["amateur"] = (dir / "x-own.txt").string();
+        Core x(cx, std::move(mx));
         x.set_services(test_services());
         CoreConfig cy{"TEST-AMY", (dir / "y.db").string(), 3, 1, true};
         cy.ack_timeout_s = 60;
+        cy.own_address_files["amateur"] = (dir / "y-own.txt").string();
         Core y(cy, std::move(my));
         y.set_services(test_services());
         x.start();
         y.start();
-        const std::string id = y.submit("TEST-AMX", 'R', "AMATEUR, NOT IN THE BOOK", &e, SendOpts::in("amateur"));
-        CHECK(!id.empty());
+        // Sent to x's amateur address: x's, received; its source is y's amateur address.
+        const std::string id = y.submit("TESTAM8", 'R', "AMATEUR, NOT IN THE BOOK", &e, SendOpts::in("amateur"));
+        CHECK(!id.empty() && y.get(id) && y.get(id)->src == "TESTAM9");
         CHECK(wait_for([&] { auto m = x.get(id); return m && m->world == "amateur"; }));
+        {
+            auto m = x.get(id);
+            CHECK(m && m->src == "TESTAM9" && m->dst == "TESTAM8" && m->state == "received");
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         CHECK(y.get(id) && y.get(id)->state != "acked");
-        CHECK(logged(x, "not sent to TEST-AMY"));
+        CHECK(logged(x, "not sent to TESTAM9"));
         x.stop();
         y.stop();
+    }
+
+    // ---- the ACK comes from the address the frame was sent to -----------------
+    // A test service, from the amateur table, that ACKs: the reply's source is
+    // the receiver's address in that service, so the sender matches it.
+    {
+        std::ifstream tf(test_services_source_dir() + "/amateur.json");
+        std::string t((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+        auto rep = [&](const std::string& a2, const std::string& b2) {
+            const size_t at = t.find(a2);
+            CHECK(at != std::string::npos);
+            if (at != std::string::npos) t.replace(at, a2.size(), b2);
+        };
+        rep("\"service\": \"amateur\"", "\"service\": \"drill\"");
+        rep("\"acks\": \"none\"", "\"acks\": \"pna1\"");
+        std::vector<std::string> refused;
+        std::shared_ptr<const Services> drill = Services::from_texts({{"drill", t}}, &refused);
+        CHECK(refused.empty() && drill->valid("drill"));
+        auto mu = std::make_unique<LoopbackModem>(0);
+        auto mw = std::make_unique<LoopbackModem>(0);
+        LoopbackModem::connect(*mu, *mw);
+        write(dir / "u-own.txt", "TESTDR1\n");
+        write(dir / "w-own.txt", "TESTDR2\n");
+        CoreConfig cu = link_in(CoreConfig{"TEST-U", (dir / "u.db").string(), 3, 1, true}, "drill");
+        cu.own_address_files["drill"] = (dir / "u-own.txt").string();
+        CoreConfig cw = link_in(CoreConfig{"TEST-W", (dir / "w.db").string(), 3, 1, true}, "drill");
+        cw.own_address_files["drill"] = (dir / "w-own.txt").string();
+        Core u(cu, std::move(mu));
+        Core w(cw, std::move(mw));
+        u.set_services(drill);
+        w.set_services(drill);
+        u.start();
+        w.start();
+        const std::string id = w.submit("TESTDR1", 'R', "DRILL TRAFFIC", &e, SendOpts::in("drill"));
+        CHECK(!id.empty() && w.get(id) && w.get(id)->src == "TESTDR2");
+        CHECK(wait_for([&] { auto m = u.get(id); return m && m->src == "TESTDR2" && m->state == "received"; }));
+        CHECK(wait_for([&] { auto m = w.get(id); return m && m->state == "acked"; }, 20000));
+        CHECK(logged(w, "acked by TESTDR1"));
+        u.stop();
+        w.stop();
     }
 
     // ---- an upgrade with no service tables yet: queued traffic waits ---------

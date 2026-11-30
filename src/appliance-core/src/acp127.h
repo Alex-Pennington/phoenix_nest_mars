@@ -54,7 +54,7 @@ struct Dtg {
 struct Message {
     // Format line 1 (202.c): transmission identification.
     bool automatic = true;        // VZCZC (automatic relay) or VV (manual)
-    std::string channel;          // three station and channel letters
+    std::string channel;          // three station and channel letters; empty for a bare VZCZC (automatic only)
     int channel_serial = 1;       // 001..999 (112)
     // Format line 2 (151): precedence prosign, twice, then routing indicators.
     char prec = 'R';              // Z FLASH, O IMMEDIATE, P PRIORITY, R ROUTINE (150.b)

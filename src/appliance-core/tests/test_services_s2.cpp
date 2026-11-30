@@ -174,44 +174,117 @@ int main() {
     CHECK(sp && !bl(*sp, "worked") && !bl(*sp, "can_turn_on"));
     CHECK(names(v, "worked", "drill") && names(v, "worked", "mars") && !names(v, "worked", "spare"));
 
-    // ---- compose defaults: each service's identity from its table ---------------
+    // ---- each service's address on a send, and its compose defaults --------------
+    // (docs/api.md, Services, "Each service's address on a send"; compose_form.)
     {
-        // The amateur service names no prefix and no channel letters: the call alone.
+        pna::JsonValue c;
+        std::string err;
+        // A service whose table names an identity file, with none there: refused,
+        // never the station's address or another service's, and nothing queued.
+        const std::string no_file =
+            "refused: the amateur service has no address of its own: its identity file own_address.txt is not there";
+        c = parsed(api(*core, R"({"cmd":"compose_form","template":"COMSPOT","service":"amateur"})"));
+        CHECK(!okv(c) && str(c, "error") == no_file);
+        CHECK(core->submit("TEST-HM1", 'R', "NO ADDRESS", &err, pna::SendOpts::in("amateur", "", "PLAIN")).empty() &&
+              err == no_file);
+        CHECK(core->status().counts.queued == 0);
+        c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","template":"FREE_FORM","procedure":"PLAIN",)"
+                               R"("to_station":"TEST-HM1","text":"NO ADDRESS"})"));
+        CHECK(!okv(c) && str(c, "error") == no_file);
+        // A file with no address in it: refused the same way.
+        write(gale / "amateur/own_address.txt", "# made up, no address yet\n");
+        CHECK(core->submit("TEST-HM1", 'R', "NO ADDRESS", &err, pna::SendOpts::in("amateur", "", "PLAIN")).empty() &&
+              err == "refused: the amateur service has no address of its own: its identity file own_address.txt "
+                     "holds no address");
+        // The file's first address, '@' taken off, read at each send.
+        write(gale / "amateur/own_address.txt", "# made up\nTESTAM1@\nTESTAM2\n");
+        write(gale / "drill/own_address.txt", "TESTDR0\n");
+        CHECK(core->service_address("amateur") == "TESTAM1" && core->service_address("drill") == "TESTDR0");
+        CHECK(core->service_address("mars") == "STA-A");  // no identity file: the station's call
+
+        // The defaults: $CALL is the service's own address.
         auto am = form_defaults(*core, "amateur");
-        CHECK(am["from"] == "STA-A" && am["msgid_from"] == "STA-A" && am["channel"].empty());
-        for (auto& [k, d] : am) CHECK(!contains(d, "MARS") && !contains(d, "MMM"));
-        // MARS keeps its words, because its table carries them.
+        CHECK(am["from"] == "TESTAM1" && am["msgid_from"] == "TESTAM1" && am["originator"] == "TESTAM1" &&
+              am["channel"].empty());
+        for (auto& [k, d] : am) CHECK(!contains(d, "MARS") && !contains(d, "MMM") && !contains(d, "STA-A"));
         auto ma = form_defaults(*core, "mars");
-        CHECK(ma["from"] == "MARS STATION STA-A" && ma["msgid_from"] == "MARS STATION STA-A" && ma["channel"] == "MMM");
-        // A service no code names, by its table alone.
+        CHECK(ma["from"] == "MARS STATION STA-A" && ma["msgid_from"] == "MARS STATION STA-A" &&
+              ma["originator"] == "STA-A" && ma["channel"] == "MMM");
         auto dr = form_defaults(*core, "drill");
-        CHECK(dr["from"] == "DRILL NET STA-A" && dr["msgid_from"] == "DRILL NET STA-A" && dr["channel"] == "DRL");
-        // No service, or one with no table: none.
+        CHECK(dr["from"] == "DRILL NET TESTDR0" && dr["msgid_from"] == "DRILL NET TESTDR0" &&
+              dr["originator"] == "TESTDR0" && dr["channel"] == "DRL");
+        // No service: the station's call, no prefix, no channel.
         auto none = form_defaults(*core, "");
         CHECK(none["from"] == "STA-A" && none["channel"].empty());
         // A name with no table is refused, never read as MARS or any default.
         pna::JsonValue ns = parsed(api(*core, R"({"cmd":"compose_form","template":"COMSPOT","service":"nosuch"})"));
         CHECK(!okv(ns) && contains(str(ns, "error"), "no table for service `nosuch`"));
-        // The checked message carries them: FM and MSGID from the defaults.
-        pna::JsonValue c = parsed(api(*core, R"({"cmd":"compose_check","service":"amateur","template":"COMSPOT",)"
-                                             R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
-                                             R"("channel":"ABC","area":"AREA 1","remarks":"TEST"})"));
-        CHECK(okv(c) && bl(c, "ready") && contains(str(c, "preview"), "FM STA-A\r") &&
-              contains(str(c, "preview"), "MSGID/COMSPOT/STA-A/") && !contains(str(c, "preview"), "MARS"));
-        c = parsed(api(*core, R"({"cmd":"compose_check","service":"mars","template":"COMSPOT",)"
-                               R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
-                               R"("area":"AREA 1","remarks":"TEST"})"));
-        CHECK(okv(c) && bl(c, "ready") && contains(str(c, "preview"), "VZCZCMMM001") &&
-              contains(str(c, "preview"), "FM MARS STATION STA-A\r") &&
-              contains(str(c, "preview"), "MSGID/COMSPOT/MARS STATION STA-A/"));
-        // ACP 127 always sends channel letters: with none from the table, the field asks for them.
+
+        // An amateur ACP 127 send: DE, FM and the MSGID signer carry the amateur
+        // address, and with no designator the heading is a bare VZCZC.
         c = parsed(api(*core, R"({"cmd":"compose_check","service":"amateur","template":"COMSPOT",)"
                                R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
                                R"("area":"AREA 1","remarks":"TEST"})"));
-        bool asks = false;
-        if (const pna::JsonValue* is = c.get("issues"))
-            for (auto& i : is->arr) asks = asks || (str(i, "field") == "channel" && str(i, "level") == "error");
-        CHECK(okv(c) && !bl(c, "ready") && asks);
+        const std::string ap = str(c, "preview");
+        CHECK(okv(c) && bl(c, "ready") && ap.rfind("VZCZC     UU\r", 0) == 0 && contains(ap, "\nDE TESTAM1 #") &&
+              contains(ap, "FM TESTAM1\r") && contains(ap, "MSGID/COMSPOT/TESTAM1/") && !contains(ap, "STA-A") &&
+              !contains(ap, "MARS"));
+        // A MARS send carries MARS's: the station's call, and its table's words.
+        c = parsed(api(*core, R"({"cmd":"compose_check","service":"mars","template":"COMSPOT",)"
+                               R"("procedure":"ACP127_PLAINDRESS","routing":"UHAAAA","to":"UHAAAA/TEST NET",)"
+                               R"("area":"AREA 1","remarks":"TEST"})"));
+        const std::string mp = str(c, "preview");
+        CHECK(okv(c) && bl(c, "ready") && contains(mp, "VZCZCMMM001") && contains(mp, "\nDE STA-A #") &&
+              contains(mp, "FM MARS STATION STA-A\r") && contains(mp, "MSGID/COMSPOT/MARS STATION STA-A/"));
+
+        // The frame's source is the service's address: the stored row, which the
+        // airtime frame copies (core.cpp, the send).
+        const std::string ida = core->submit("TEST-HM1", 'R', "FROM TESTAM1", &err, pna::SendOpts::in("amateur", "", "PLAIN"));
+        CHECK(!ida.empty() && core->get(ida) && core->get(ida)->src == "TESTAM1" && core->get(ida)->world == "amateur");
+        const std::string idm = core->submit("STA-B", 'R', "FROM STA-A", &err, pna::SendOpts::in("mars", "", "PLAIN"));
+        CHECK(!idm.empty() && core->get(idm) && core->get(idm)->src == "STA-A");
+        // An identity_set counts for the next send.
+        write(gale / "amateur/own_address.txt", "TESTAM2\n");
+        const std::string id2 = core->submit("TEST-HM1", 'R', "FROM TESTAM2", &err, pna::SendOpts::in("amateur", "", "PLAIN"));
+        CHECK(!id2.empty() && core->get(id2) && core->get(id2)->src == "TESTAM2");
+        for (const std::string& id : {ida, idm, id2}) core->cancel(id, &err);
+
+        // A station card sent in a service (send_block): its DE and FM are that
+        // service's address, with the table's prefix on FM.
+        write(gale / "amateur/own_address.txt", "TESTAM1\n");
+        auto me = std::make_shared<pna::station::Identity>();
+        CHECK(pna::station::make_identity("STA-A", static_cast<int64_t>(std::time(nullptr)), *me, &err));
+        core->set_identity(me, (s.dir / "sta-a.id").string());
+        c = parsed(api(*core, R"({"cmd":"card_send","service":"amateur","to":"TEST-HM1"})"));
+        CHECK(okv(c));
+        if (auto m = core->get(str(c, "id"))) {
+            CHECK(m->src == "TESTAM1" && contains(m->body, "\nDE TESTAM1 ") && contains(m->body, "FM TESTAM1\r") &&
+                  !contains(m->body, "STA-A #"));
+            core->cancel(m->id, &err);
+        } else {
+            CHECK(false);
+        }
+        c = parsed(api(*core, R"({"cmd":"card_send","service":"mars","to":"STA-B"})"));
+        if (auto m = core->get(str(c, "id"))) {
+            CHECK(m->src == "STA-A" && contains(m->body, "\nDE STA-A ") && contains(m->body, "FM MARS STATION STA-A\r"));
+            core->cancel(m->id, &err);
+        } else {
+            CHECK(false);
+        }
+        core->set_identity(nullptr, "");
+        // An ACP 126 call-up in a service: DE is that service's address.
+        const std::string hn = ops->net_open("HAM NET", {"TEST-HM1"}, false, "", "", &err);
+        CHECK(!hn.empty());
+        c = parsed(api(*core, R"({"cmd":"net_callup","service":"amateur"})"));
+        CHECK(okv(c) && contains(str(c, "message"), "TEST-HM1 DE TESTAM1 NR "));
+        if (okv(c)) core->cancel(str(c, "id"), &err);
+        // With no address of its own, the call-up is refused too.
+        fs::remove(gale / "amateur/own_address.txt");
+        c = parsed(api(*core, R"({"cmd":"net_callup","service":"amateur"})"));
+        CHECK(!okv(c) && str(c, "error") == no_file);
+        CHECK(ops->net_close(hn, &err));
+        // The amateur file goes again: the identity section below checks it is untouched.
+        fs::remove(gale / "amateur/own_address.txt");
     }
 
     // ---- book, channels and the route function ---------------------------------
