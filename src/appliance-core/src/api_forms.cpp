@@ -141,6 +141,9 @@ std::vector<forms::Choice> choices(Core& core, const forms::Library& lib, const 
         auto msgs = core.list(300);
         for (auto& m : msgs) {
             if (m.direction != "in" || carries(m.body) != want) continue;
+            // A tape overheard for another station is sealed to it: never one
+            // this station can open, so not a choice (as part_sets skips it).
+            if (want == "tape" && m.state == "overheard") continue;
             parts::Head ph;
             if (!parts::head(m.body, ph)) {
                 groups.push_back({m.id, m.src, "", 0, {}});

@@ -134,7 +134,8 @@ Sources: `@channels`, `@cards`, `@cards_unchecked`, `@stations`, `@nets`,
 `@parts_requests` (stations asking for parts; flagged ones say so),
 `@parts_queue` (the resend queue, as one choice with its summary), `@services` (the services
 with a table, from `services_list`). A tape or bundle in parts is
-one choice, with how many of its parts are in.
+one choice, with how many of its parts are in. `@msg_tapes` leaves out a tape
+overheard for another station: it is sealed to that station and never opens here.
 
 ### Flags
 
