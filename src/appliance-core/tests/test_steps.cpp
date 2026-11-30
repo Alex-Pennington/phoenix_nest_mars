@@ -21,6 +21,8 @@ using namespace rc;
 namespace {
 
 const std::string kToken = "TOKEN-never-shown-0123";
+// The clear's own token (it holds kToken, so a check for kToken finds it too).
+const std::string kClearToken = kToken + "-CLEAR";
 
 // The controller's local socket, as GaleKey reaches it.
 class FakeController : public pna::GaleKeyLink {
@@ -104,19 +106,23 @@ public:
                                      int expires_s = 120) {
         if (channel.empty()) channel = "PRAC-SEND";
         const bool keys = step == "bench" || step == "first_on_air";
-        const std::string phrase = step == "dummy_load" ? "DUMMY LOAD" : step == "ptt_line" ? "IT KEYED"
-                                   : step == "bench"    ? "y"
-                                                        : "ON AIR";
+        const std::string phrase = step == "dummy_load"         ? "DUMMY LOAD"
+                                   : step == "dummy_load_clear" ? "CLEAR"
+                                   : step == "ptt_line"         ? "IT KEYED"
+                                   : step == "bench"            ? "y"
+                                                                : "ON AIR";
         const std::string question = step == "bench" ? "This keys the radio into the dummy load: a 1000 Hz tone for 5 s on " +
                                                            channel + " (" + service + "), PTT rts."
-                                                     : "The step's question.";
+                                     : step == "dummy_load_clear" ? "Clear the DUMMY LOAD confirmation? Type CLEAR"
+                                                                  : "The step's question.";
+        const std::string token = step == "dummy_load_clear" ? kClearToken : kToken;
         std::string confirm = R"({"kind":")" + std::string(keys ? (step == "bench" ? "bench" : "first") : "step") +
                               R"(","step":")" + step + R"(","question":")" + question + R"(","phrase":")" + phrase + "\"";
         if (keys)
             confirm += R"(,"service":")" + service + R"(","channel":")" + channel +
                        R"(","ptt":"rts","tone_hz":1000,"tone_s":5,"dial_hz":1111000)";
         confirm += "}";
-        return R"({"ok":true,"exit":0,"step":")" + step + R"(","token":")" + kToken + R"(","expires_s":)" +
+        return R"({"ok":true,"exit":0,"step":")" + step + R"(","token":")" + token + R"(","expires_s":)" +
                std::to_string(expires_s) + R"(,"question":")" + question + R"(","phrase":")" + phrase +
                R"(","confirm":)" + confirm + "}";
     }
@@ -284,7 +290,15 @@ int main() {
         v = parsed(api(*core, R"({"cmd":"step_confirm","answer":"y","confirm":"Y"})"));
         CHECK(!okv(v) && contains(err_of(v), "prepare_id"));
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"tune"})"));
-        CHECK(!okv(v) && err_of(v) == "step is dummy_load, bench, ptt_line or first_on_air");
+        CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air");
+        // Near the clear's name is still not a step.
+        for (const char* q : {R"({"cmd":"step_prepare","step":"dummy_load_clearx"})",
+                              R"({"cmd":"step_prepare","step":"DUMMY_LOAD_CLEAR"})",
+                              R"({"cmd":"step_prepare","step":"clear"})", R"({"cmd":"step_prepare","step":"dummy_load_"})",
+                              R"({"cmd":"step_prepare"})"}) {
+            v = parsed(api(*core, q));
+            CHECK(!okv(v) && err_of(v) == "step is dummy_load, dummy_load_clear, bench, ptt_line or first_on_air");
+        }
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench"})"));
         CHECK(!okv(v) && contains(err_of(v), "(service)"));
         v = parsed(api(*core, R"({"cmd":"step_prepare","step":"first_on_air"})"));
@@ -446,6 +460,149 @@ int main() {
         ctl->replies.erase("step");
     }
 
+    // ---- dummy_load_clear: the operator's clear of the dummy-load confirmation
+    // (greybeard-ale ROADMAP 4.1 rule 8). It keys nothing, has no service, and
+    // its question, typed answer and token are its own, from the controller.
+    ctl->clear();
+    {
+        // Prepared through the controller, no service sent; the question is the controller's.
+        std::string r = api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear","service":"amateur","channel":"PRAC-TWO"})");
+        pna::JsonValue v = parsed(r);
+        pid = str(v, "prepare_id");
+        const pna::JsonValue& c = sub(v, "confirm");
+        CHECK(okv(v) && pid.rfind("SP-", 0) == 0 && str(c, "kind") == "step" && str(c, "step") == "dummy_load_clear");
+        CHECK(str(c, "phrase") == "CLEAR" && str(c, "question") == "Clear the DUMMY LOAD confirmation? Type CLEAR");
+        CHECK(!has(c, "service") && !has(c, "channel") && !contains(r, kToken) && !contains(r, "token"));
+        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"dummy_load_clear"})");
+        CHECK(ctl->last_timeout() == pna::kStepPrepareMs && gk->held_step(pid) == "dummy_load_clear");
+        // EMCON does not stop it: it keys nothing.
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"Y"})"))));
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":true,"step":"dummy_load_clear"})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(okv(v) && str(v, "step") == "dummy_load_clear" && !has(v, "marker") && !has(v, "keyed"));
+        CHECK(ctl->last_got() ==
+              R"({"cmd":"step","step":"dummy_load_clear","token":")" + kClearToken + R"(","phrase":"CLEAR"})");
+        CHECK(ctl->last_timeout() == pna::kStepActMs);
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
+        // Spent: the same prepare_id never goes down twice.
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(!okv(v) && ctl->count("step") == 1);
+
+        // Bound to the connection that prepared it: another connection can neither confirm nor cancel it.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        clock.add(1);
+        std::string other, other_cancel;
+        std::thread t([&] {
+            pna::KeyConnection c2;
+            other = api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"CLEAR","confirm":"Y"})");
+            other_cancel = api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})");
+        });
+        t.join();
+        CHECK(!okv(parsed(other)) && contains(err_of(parsed(other)), "another connection"));
+        CHECK(!okv(parsed(other_cancel)) && contains(err_of(parsed(other_cancel)), "another connection"));
+        CHECK(ctl->count("step") == 1 && gk->held_step(pid) == "dummy_load_clear");
+        // Cancelled here: dropped, step_cancel sent.
+        v = parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(okv(v) && bl(v, "dropped") && gk->held_step(pid).empty() && ctl->last_got() == R"({"cmd":"step_cancel"})");
+        // A clear prepared on a connection that then closes is dropped with it.
+        std::string held_there;
+        std::thread t3([&] {
+            pna::KeyConnection c3;
+            held_there = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        });
+        t3.join();
+        CHECK(!held_there.empty() && gk->held_step(held_there).empty());
+
+        // Its token is its own: a dummy_load prepare and a clear prepare are both held, neither drops
+        // the other, and neither's typed answer confirms the other.
+        ctl->clear();
+        const std::string load = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        const std::string clr = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        CHECK(!load.empty() && !clr.empty() && load != clr);
+        CHECK(gk->held_step(load) == "dummy_load" && gk->held_step(clr) == "dummy_load_clear");
+        clock.add(1);
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + clr + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "is not CLEAR") && contains(err_of(v), "spent"));
+        CHECK(ctl->count("step") == 0 && gk->held_step(clr).empty() && gk->held_step(load) == "dummy_load");
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + load + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "is not DUMMY LOAD") && ctl->count("step") == 0 && gk->held_step(load).empty());
+        CHECK(ctl->count("step_cancel") == 0);  // a step that keys nothing has no claim to release
+        // Each confirms with its own token, and the other stays held meanwhile.
+        const std::string load2 = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        const std::string clr2 = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":true,"marker":{"name":"DUMMY_LOAD_CONFIRMED","written":"2099-12-31T15:00:00Z"}})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + load2 + R"(","answer":"DUMMY LOAD","confirm":"Y"})"));
+        CHECK(okv(v) && str(v, "step") == "dummy_load");
+        CHECK(ctl->last_got() == R"({"cmd":"step","step":"dummy_load","token":")" + kToken + R"(","phrase":"DUMMY LOAD"})");
+        CHECK(gk->held_step(clr2) == "dummy_load_clear");
+        ctl->replies["step"] = R"({"ok":true,"step":"dummy_load_clear"})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + clr2 + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(okv(v) && str(v, "step") == "dummy_load_clear");
+        CHECK(ctl->last_got() ==
+              R"({"cmd":"step","step":"dummy_load_clear","token":")" + kClearToken + R"(","phrase":"CLEAR"})");
+        // A new clear prepare drops the clear held before it, and only that.
+        const std::string load3 = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})")), "prepare_id");
+        const std::string c1 = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        const std::string c2 = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        CHECK(gk->held_step(c1).empty() && gk->held_step(c2) == "dummy_load_clear" && gk->held_step(load3) == "dummy_load");
+        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + c2 + R"("})"))));
+        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + load3 + R"("})"))));
+
+        // The controller's refusals, lifted: of the prepare (nothing held, no claim to release) ...
+        ctl->clear();
+        ctl->replies["step_prepare"] = R"({"ok":false,"exit":2,"reason":"the dummy load is not confirmed: nothing to clear"})";
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})"));
+        CHECK(!okv(v) && err_of(v) == "the station controller: the dummy load is not confirmed: nothing to clear" &&
+              str(v, "reason") == "the dummy load is not confirmed: nothing to clear" && nm(v, "exit") == 2 &&
+              !has(v, "prepare_id") && ctl->count("step_cancel") == 0);
+        // ... a summary for another step is not held ...
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("dummy_load", "", "");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})"));
+        CHECK(!okv(v) && contains(err_of(v), "another step than dummy_load_clear") && !has(v, "prepare_id"));
+        ctl->replies["step_prepare"] = FakeController::prepare_reply("dummy_load_clear", "", "");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load"})"));
+        CHECK(!okv(v) && contains(err_of(v), "another step than dummy_load") && !has(v, "prepare_id"));
+        ctl->replies.erase("step_prepare");
+        // ... and of the act.
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        clock.add(1);
+        ctl->replies["step"] = R"({"ok":false,"exit":2,"reason":"the approver did not answer: nothing is removed"})";
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v) == "the station controller: the approver did not answer: nothing is removed" &&
+              str(v, "reason") == "the approver did not answer: nothing is removed" && nm(v, "exit") == 2 &&
+              str(v, "step") == "dummy_load_clear" && !has(v, "keyed"));
+        ctl->replies.erase("step");
+        // Silent: isn't answering; it keys nothing, so no "result is unknown".
+        pid = str(parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})")), "prepare_id");
+        clock.add(1);
+        ctl->answer = false;
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"CLEAR","confirm":"Y"})"));
+        CHECK(!okv(v) && err_of(v).rfind("the station controller isn't answering: ", 0) == 0 &&
+              !contains(err_of(v), "result is unknown"));
+        // An unanswered prepare of it sends no step_cancel: it holds no claim.
+        const int cancels = ctl->count("step_cancel");
+        v = parsed(api(*core, R"({"cmd":"step_prepare","step":"dummy_load_clear"})"));
+        CHECK(!okv(v) && contains(err_of(v), "not prepared") && ctl->count("step_cancel") == cancels);
+        ctl->answer = true;
+
+        // steps lists it when the controller reports it, as it gives it.
+        ctl->replies["steps"] =
+            R"({"ok":true,"ptt":"rts","dummy_load":{"ok":true,"why":"","written":"2099-12-31T15:00:00Z","age_s":600,)"
+            R"("left_s":null,"attested":"root"},"dummy_load_clear":{"ok":true,"why":"","applies":true},)"
+            R"("bench":{"ok":false,"why":"not yet"},"ptt_line":{"ok":false,"why":"not yet"},)"
+            R"("first_on_air":{"ok":false,"why":"not yet"},"next":"bench","held":null})";
+        v = parsed(api(*core, R"({"cmd":"steps"})"));
+        const pna::JsonValue& st = sub(v, "steps");
+        CHECK(okv(v) && has(st, "dummy_load_clear") && okv(sub(st, "dummy_load_clear")) &&
+              bl(sub(st, "dummy_load_clear"), "applies") && str(sub(st, "dummy_load"), "attested") == "root");
+        // No expiry from the controller: left_s null, passed on as null (the core computes none).
+        CHECK(has(sub(st, "dummy_load"), "left_s") &&
+              sub(sub(st, "dummy_load"), "left_s").type == pna::JsonValue::Type::Null);
+        ctl->replies.erase("steps");
+    }
+
     // ---- Expiry: gale-key's 120 s at most, and never past the controller's own.
     ctl->clear();
     {
@@ -583,6 +740,23 @@ int main() {
             ctl->hold_step_ms = 0;
             ctl->replies.erase("step");
             ctl->replies.erase("steps");
+            // dummy_load_clear on the WebSocket, by rid: bound to the socket that prepared it.
+            ws_send(w, R"({"cmd":"step_prepare","step":"dummy_load_clear","rid":11})");
+            v = parsed(ws_read(w, 3000));
+            const std::string cp = str(v, "prepare_id");
+            CHECK(okv(v) && nm(v, "rid") == 11 && !cp.empty() && str(sub(v, "confirm"), "phrase") == "CLEAR");
+            clock.add(1);
+            ws_send(other, R"({"cmd":"step_confirm","prepare_id":")" + cp + R"(","answer":"CLEAR","confirm":"Y","rid":12})");
+            v = parsed(ws_read(other, 3000));
+            CHECK(!okv(v) && nm(v, "rid") == 12 && contains(err_of(v), "another connection") &&
+                  gk->held_step(cp) == "dummy_load_clear");
+            ctl->replies["step"] = R"({"ok":true,"step":"dummy_load_clear"})";
+            ws_send(w, R"({"cmd":"step_confirm","prepare_id":")" + cp + R"(","answer":"CLEAR","confirm":"Y","rid":13})");
+            v = parsed(ws_read(w, 3000));
+            CHECK(okv(v) && nm(v, "rid") == 13 && str(v, "step") == "dummy_load_clear");
+            CHECK(ctl->last_got() ==
+                  R"({"cmd":"step","step":"dummy_load_clear","token":")" + kClearToken + R"(","phrase":"CLEAR"})");
+            ctl->replies.erase("step");
             // A frame without rid is still answered in order, inline.
             CHECK(!pna::web::waits_on_controller(R"({"cmd":"step_confirm","prepare_id":"SP-0"})"));
             CHECK(pna::web::waits_on_controller(R"({"cmd":"step_confirm","prepare_id":"SP-0","rid":5})"));
