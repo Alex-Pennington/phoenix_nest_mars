@@ -91,8 +91,8 @@ static std::string acp127(const std::string& to, const std::string& de, const st
            to + "\r\nBT\r\nUNCLAS\r\n" + text + "\r\nBT\r\nNNNN\r\n";
 }
 static std::string receipt_line(const std::string& to, const std::string& from, const std::string& of,
-                                const std::string& serial, const std::string& by) {
-    return to + "-CM DE " + from + "-CM//QSL _R_" + of + " #" + serial + " 3331200/" + by + "  //1200K";
+                                const std::string& serial, const std::string& by, const std::string& time = "3331200") {
+    return to + "-CM DE " + from + "-CM//QSL _R_" + of + " #" + serial + " " + time + "/" + by + "  //1200K";
 }
 
 int main() {
@@ -221,7 +221,6 @@ int main() {
                                          &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
     CHECK(wait_for([&] { return logged(*a, unknown, "a receipt for no message of ours"); }));
     CHECK(!flag(msg(*a, f3), "receipted") && str(msg(*a, unknown), "receipt_for").empty());
-
     // ---- plain: the message and its receipt as bare text ----
     CHECK(a->set_link_format("TEST-RXB", "plain", &e) && b.set_link_format("TEST-RXA", "plain", &e));
     const std::string p1 = a->submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0012", "PLAIN FOR A RECEIPT"), &e,
@@ -250,6 +249,32 @@ int main() {
         CHECK(in && in->is_array() && !in->arr.empty() && str(in->arr[0], "receipt_for") == p1);
     }
     CHECK(a->set_link_format("TEST-RXB", "pna1", &e) && b.set_link_format("TEST-RXA", "pna1", &e));
+
+    // ---- from B, but naming another receiving station, or another time filed: no match.
+    for (auto& line : {receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA", "0013", "TEST-RXZ"),
+                       receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA", "0013", "TEST-RXB", "3331201")}) {
+        const std::string r = b.submit("TEST-RXA", 'R', line, &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
+        CHECK(!r.empty());
+        CHECK(wait_for([&] { return logged(*a, r, "a receipt for no message of ours"); }));
+    }
+    CHECK(!flag(msg(*a, f3), "receipted"));
+
+    // ---- a resend the ack timer queued when the receipt comes: back to sent ----
+    const std::string f4 = a->submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0014", "RESEND WAITING"), &e,
+                                     SendOpts::in("amateur"));
+    CHECK(wait_for([&] { auto m = b.get(f4); return m && m->state == "received"; }));
+    CHECK(wait_for([&] { auto m = a->get(f4); return m && m->state == "sent" && m->sends >= 1; }));
+    a->set_emcon(true);  // A holds its queue; it still hears
+    sql(adb, "UPDATE messages SET state = 'queued', next_try_at = 0 WHERE id = '" + f4 + "'");
+    const int f4_sends = sends_of(f4);
+    k_at_b(f4);
+    CHECK(wait_for([&] { return flag(msg(*a, f4), "receipted"); }));
+    CHECK(a->get(f4) && a->get(f4)->state == "sent");
+    CHECK(logged(*a, f4, "the resend the ack timer queued is dropped"));
+    a->set_emcon(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(sends_of(f4) == f4_sends && a->get(f4)->state == "sent");
+
 
     // ---- a restart: the match is read from the store ----
     a->stop();
