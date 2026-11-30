@@ -244,17 +244,38 @@ int main() {
     g = call(a, {{"cmd", "get"}, {"id", s21}});
     CHECK(str(at(g, "inbox", 0), "state") == "QSL");
     CHECK(len(at(g, "inbox", 0), "qsl") == 1);
-    // A receipt only on send=Y, and only for plain traffic (PNA1 was acked on the air).
+    // A receipt only on send=Y, for plain and framed (PNA1) ACP 127 alike: the
+    // frame ACK is Data link, the receipt Transport (docs/api.md, qsl).
     JsonValue q2 = call(a, {{"cmd", "qsl"}, {"service", "mars"}, {"id", s21}, {"send", "Y"}});
     CHECK(ok(q2) && flag(q2, "sent") && !str(q2, "out_id").empty());
+    CHECK(str(q2, "frame_ack") == "not framed" && str(q2, "frame_ack_reason").empty());
     CHECK(wait_for([&] {
         for (auto& m : c.list(100))
             if (m.direction == "in" && m.body.find("AAM497") != std::string::npos && m.body.find("R ") != std::string::npos)
                 return true;
         return false;
     }));
+    // The PNA1 message from B: its ACK went on the air (MARS allows it), and K
+    // still queues the operator's receipt.
+    CHECK(wait_for([&] { return str(at(call(a, {{"cmd", "get"}, {"id", s31}}), "inbox", 0), "frame_ack") == "sent"; }));
+    CHECK(flag(at(call(a, {{"cmd", "get"}, {"id", s31}}), "inbox", 0), "takes_receipt"));
     JsonValue q3 = call(a, {{"cmd", "qsl"}, {"service", "mars"}, {"id", s31}, {"send", "Y"}});
-    CHECK(ok(q3) && !flag(q3, "sent") && !str(q3, "not_sent").empty() && q3.get("marked") && !flag(q3, "marked"));
+    CHECK(ok(q3) && flag(q3, "sent") && flag(q3, "marked") && !str(q3, "out_id").empty() && str(q3, "frame_ack") == "sent");
+    {
+        JsonValue r31 = at(call(a, {{"cmd", "get"}, {"id", s31}}), "inbox", 0);
+        CHECK(str(r31, "receipt_id") == str(q3, "out_id") && !flag(r31, "takes_receipt") && str(r31, "state") == "QSL");
+    }
+    // K again on either: already sent, naming the receipt, nothing new queued.
+    for (auto [mid, rid] : {std::make_pair(s21, str(q2, "out_id")), std::make_pair(s31, str(q3, "out_id"))}) {
+        size_t outs = 0;
+        for (auto& m : a.list(1000)) outs += m.direction == "out";
+        JsonValue again = call(a, {{"cmd", "qsl"}, {"service", "mars"}, {"id", mid}, {"send", "Y"}});
+        CHECK(ok(again) && !flag(again, "sent") && again.get("marked") && !flag(again, "marked"));
+        CHECK(str(again, "not_sent").rfind("a receipt for it was already sent: " + rid + " is ", 0) == 0);
+        size_t outs2 = 0;
+        for (auto& m : a.list(1000)) outs2 += m.direction == "out";
+        CHECK(outs2 == outs);
+    }
 
     // ---- tag ----
     CHECK(ok(call(a, {{"cmd", "tag"}, {"id", s31}, {"text", "CHECK WITH NCS"}})));

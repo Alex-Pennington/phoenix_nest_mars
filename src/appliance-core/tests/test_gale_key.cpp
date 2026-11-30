@@ -1378,8 +1378,9 @@ int main() {
         s.set_channel(f, "P1");
         const fs::path db = s.dir / "YYY.db";
         // A plain ACP 127 message received from a made-up station.
-        // text: the body, when not that ACP 127 message.
-        auto received = [&](const std::string& id, const std::string& serial, const std::string& text = "") {
+        // text: the body, when not that ACP 127 message; state: the store's.
+        auto received = [&](const std::string& id, const std::string& serial, const std::string& text = "",
+                            const std::string& state = "received") {
             sqlite3* h = nullptr;
             sqlite3_open(db.c_str(), &h);
             sqlite3_busy_timeout(h, 5000);
@@ -1388,10 +1389,11 @@ int main() {
             sqlite3_stmt* st = nullptr;
             sqlite3_prepare_v2(h,
                                "INSERT INTO messages (id, direction, src, dst, prec, body, state, created_at, updated_at,"
-                               " world) VALUES (?, 'in', 'FARSTN', 'YYY', 'R', ?, 'received', 1, 1, 'mars')",
+                               " world) VALUES (?, 'in', 'FARSTN', 'YYY', 'R', ?, ?, 1, 1, 'mars')",
                                -1, &st, nullptr);
             sqlite3_bind_text(st, 1, id.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_blob(st, 2, body.data(), static_cast<int>(body.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 3, state.c_str(), -1, SQLITE_TRANSIENT);
             CHECK(sqlite3_step(st) == SQLITE_DONE);
             sqlite3_finalize(st);
             sqlite3_close(h);
@@ -1493,8 +1495,32 @@ int main() {
         };
         received("PLAIN-YQ6", "0006", "FARSTN DE YYY // NOT ACP 127 AT ALL // 1200Z K");
         no_receipt("PLAIN-YQ6", "only ACP 127 traffic takes a QSL receipt");
-        received("FARSTN-0007", "0007");  // PNA1: acked on the air
-        no_receipt("FARSTN-0007", "acknowledged on the air");
+        // An unverified modem decode in ACP 127 form takes none: the row read from it does.
+        received("DEC-0123456789AB", "0008", "", "unverified");
+        no_receipt("DEC-0123456789AB", "an unverified modem decode takes no receipt");
+        // A framed (PNA1) message takes the receipt too: the frame ACK is Data
+        // link, the receipt Transport. Stored with no ACK record: frame_ack none.
+        received("FARSTN-0007", "0007");
+        {
+            JsonValue q = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", "FARSTN-0007"}, {"send", "Y"}}));
+            const std::string r7 = str(q, "out_id");
+            CHECK(flag(q, "ok") && flag(q, "marked") && flag(q, "sent") && !r7.empty());
+            CHECK(str(q, "frame_ack") == "none");
+            CHECK(wait_for([&] { return s.state(r7) == "written"; }, 10000));
+            // K again while it waits for its y: already sent, nothing new.
+            const int queued = static_cast<int>(s.core->list(1000).size());
+            JsonValue a = parsed(call(*s.core, {{"cmd", "qsl"}, {"id", "FARSTN-0007"}, {"send", "Y"}}));
+            CHECK(flag(a, "ok") && !flag(a, "marked") && !flag(a, "sent") &&
+                  str(a, "not_sent") == "a receipt for it was already sent: " + r7 + " is written" &&
+                  str(a, "receipt_id") == r7);
+            CHECK(static_cast<int>(s.core->list(1000).size()) == queued);
+            // n cancels it and clears the mark; K again queues a new one.
+            answer_n(prepare(r7));
+            CHECK(s.state(r7) == "cancelled" && qsl_at("FARSTN-0007") == 0);
+            const std::string r7b = receipt("FARSTN-0007");
+            CHECK(r7b != r7 && qsl_at("FARSTN-0007") > 0);
+            CHECK(ok(call(*s.core, {{"cmd", "cancel"}, {"id", r7b}})));
+        }
         // send=N on it still marks it.
         CHECK(flag(parsed(call(*s.core, {{"cmd", "qsl"}, {"id", "FARSTN-0007"}})), "marked"));
         CHECK(qsl_at("FARSTN-0007") > 0 && inbox_state("FARSTN-0007") == "QSL");
