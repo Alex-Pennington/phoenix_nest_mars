@@ -157,12 +157,23 @@ std::string build(const Message& m, std::string* error) {
         return bad("only UNCLAS messages are built: the appliance sends plain text (the cipher is a stand-in)");
     if (!prec_name(m.prec)[0]) return bad("precedence must be Z, O, P or R");
 
-    // Format line 1 (202.c, 138.a).
-    if (m.channel.size() != 3 || !all_upper(m.channel)) return bad("format line 1: channel must be 3 letters");
-    if (m.channel_serial < 1 || m.channel_serial > 999) return bad("format line 1: channel serial must be 1 to 999");
-    char serial[8];
-    std::snprintf(serial, sizeof serial, "%03d", m.channel_serial);
-    std::string fl1 = m.automatic ? "VZCZC" + m.channel + serial : "VV   " + m.channel + serial;
+    // Format line 1 (202.c, 138.a). No channel letters: a bare VZCZC, with no
+    // TI. A departure from 202.a ("A TI is required in the heading of each
+    // message"): 131 and 202.c.(1) are tape-relay rules ("into fully automatic
+    // relay stations"), and a point-to-point circuit with no relay needs no TI
+    // letters (docs/api.md, compose_form). The manual form (VV) keeps them.
+    std::string fl1;
+    if (m.channel.empty()) {
+        if (!m.automatic) return bad("format line 1: a VV heading needs channel letters");
+        fl1 = "VZCZC";
+    } else {
+        if (m.channel.size() != 3 || !all_upper(m.channel)) return bad("format line 1: channel must be 3 letters");
+        if (m.channel_serial < 1 || m.channel_serial > 999)
+            return bad("format line 1: channel serial must be 1 to 999");
+        char serial[8];
+        std::snprintf(serial, sizeof serial, "%03d", m.channel_serial);
+        fl1 = m.automatic ? "VZCZC" + m.channel + serial : "VV   " + m.channel + serial;
+    }
     fl1 += "     " + std::string(2, m.classification);
     L.push_back(fl1);
 
@@ -335,11 +346,18 @@ bool parse(const std::string& raw, Message& m, std::string* error) {
     } else {
         return fail(error, "format line 1: must start VZCZC or VV");
     }
-    if (ti.size() < 6 || !all_upper(ti.substr(0, 3)) || !all_digits(ti.substr(3, 3)))
-        return fail(error, "format line 1: transmission identification must be 3 letters and 3 digits");
-    m.channel = ti.substr(0, 3);
-    m.channel_serial = std::stoi(ti.substr(3, 3));
-    auto rest = split_ws(ti.substr(6));
+    // A bare VZCZC (no TI letters, see build()): nothing, or spaces, after it.
+    const bool bare = m.automatic && (ti.empty() || ti[0] == ' ');
+    if (!bare) {
+        if (ti.size() < 6 || !all_upper(ti.substr(0, 3)) || !all_digits(ti.substr(3, 3)))
+            return fail(error, "format line 1: transmission identification must be 3 letters and 3 digits");
+        m.channel = ti.substr(0, 3);
+        m.channel_serial = std::stoi(ti.substr(3, 3));
+    } else {
+        m.channel.clear();
+        m.channel_serial = 0;
+    }
+    auto rest = split_ws(bare ? ti : ti.substr(6));
     if (!rest.empty()) {
         if (rest.size() != 1 || rest[0].size() != 2 || rest[0][0] != rest[0][1] || !all_upper(rest[0]))
             return fail(error, "format line 1: security warning must be one letter twice");

@@ -192,6 +192,23 @@ int main() {
         CHECK(acp127::parse(out, p, &err) && p.text.find("WORD39") != std::string::npos);
     }
 
+    // No channel letters: a bare VZCZC, built and parsed back (docs/api.md,
+    // compose_form: a departure from ACP 127(G) 202.a for a circuit with no relay).
+    {
+        acp127::Message m = sample();
+        m.automatic = true;
+        m.channel.clear();
+        std::string out = acp127::build(m, &err);
+        CHECK(err.empty() && out.rfind("VZCZC     UU\r\r\n", 0) == 0);
+        acp127::Message p;
+        CHECK(acp127::parse(out, p, &err));
+        CHECK(p.automatic && p.channel.empty() && p.channel_serial == 0 && p.classification == 'U');
+        CHECK(p.originator_ri == m.originator_ri && p.routing == m.routing);
+        CHECK(acp127::build(p, &err) == out);
+        // A heading with letters still needs a whole TI.
+        CHECK(!acp127::parse("VZCZCAB\r\r\n" + out.substr(out.find('\n') + 1), p, &err));
+    }
+
     // What the builder refuses.
     {
         auto refused = [&](std::function<void(acp127::Message&)> change) {
@@ -206,6 +223,8 @@ int main() {
         CHECK(refused([](acp127::Message& m) { m.text = "AT @ SIGN"; }));
         CHECK(refused([](acp127::Message& m) { m.text = ""; }));
         CHECK(refused([](acp127::Message& m) { m.channel = "QX"; }));
+        // A bare heading is automatic only: VV keeps its channel letters.
+        CHECK(refused([](acp127::Message& m) { m.channel.clear(); m.automatic = false; }));
         CHECK(refused([](acp127::Message& m) { m.channel_serial = 1000; }));
         CHECK(refused([](acp127::Message& m) { m.routing = {"RX"}; }));
         CHECK(refused([](acp127::Message& m) { m.routing.clear(); }));

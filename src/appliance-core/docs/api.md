@@ -441,6 +441,34 @@ greybeard-ale's `tools/services.py` refuses it.
   - The table's optional `messages.originator_prefix` and `messages.channel_designator` are
     the service's identity on a composed message. They are not in this list.
     `compose_form`, "Where the identity defaults come from", says how they are read.
+- **Each service's address on a send.** A message goes out under the address of its own
+  service, the one the route function gives it. It never goes under another service's
+  address or a station-wide one. That address fills every originator field:
+
+  | Field | Where it is set |
+  |---|---|
+  | the PNA1 frame's `src` | `submit`, for every send, so the receiver shows it as the source |
+  | the ACP 127 and 16L DE line (`originator`) | the compose default `$CALL` |
+  | the FM line (`from`) and the MSGID signer (`msgid_from`) | `messages.originator_prefix`, if the table has one, then `$CALL` |
+  | the ACP 126 call-up's DE (`net_callup`) | the call-up's service |
+  | the ACK a station sends back for a frame | the address the frame was sent to |
+
+  The address comes from the service's table:
+  - A table that names `keying.identity_file` gives the first address in that file (under
+    GALE-DIR, or `--SERVICE-own-address`; `identity_get` and `identity_set` work on it), with
+    any `@` taken off. The core reads the file at each send, so an `identity_set` counts for
+    the next message.
+  - A table with `keying.identity_file` null gives the station's call (`station`, the setting
+    row and `setup_station`). That is the address of every service with no identity file of
+    its own (see the station rows, above).
+
+  A send of a service with no address of its own is refused, and nothing is queued:
+  `refused: the S service has no address of its own: <what is missing>`, where what is missing
+  is `its identity file NAME is not there`, `its identity file NAME holds no address`, or `this
+  station has no call set`. No other service's address stands in for it.
+
+  A frame sent to any of this station's addresses is this station's: the station's call, or
+  any address in a service's identity file.
 - **`service` on every record.** Every address-book entry (`book_put`, `book_get`,
   `book_list`, and a `service` column in `book_import`/`book_export`), routing rule
   (`route_list`, `route_set`), channel (`channels_list`, `channels_get_full`, `channel_put`) and
@@ -651,7 +679,8 @@ is named in code.
   originator: "Prosign FM; originator's designation", shown "by plain language,
   routing indicator, address group or call sign"; para 133 gives FM as the
   "Originator's sign". `from` and `msgid_from` default to the prefix, a space and
-  the call. A table without the column gives the call alone. The value is capital
+  the call. "The call" is the service's own address (Services, "Each service's address on a
+  send"). A table without the column gives that address alone. The value is capital
   words of A-Z, 0-9 and `-`, one space between them, at most 32 characters, with no
   `/` (a `/` would split the FM line's RI from its plain name, and the MSGID
   line's fields). A table with any other value is refused whole.
@@ -659,13 +688,26 @@ is named in code.
   Channel Designator" of ACP 127(G) para 112.a, which para 202.c.(1) puts after
   ZCZC in the transmission identification. `channel` defaults to it. A table
   without the column gives none. The value is three capital letters A-Z. A table
-  with any other value is refused whole. In ACP127_PLAINDRESS and ACP127_CODRESS
-  the field is required, because ACP 127(G) para 131 puts the channel number in
-  every transmission identification. With none from the table, `compose_check`
-  asks for the letters. 16L and ACP 126 send a bare VZCZC when the field is empty.
+  with any other value is refused whole. The field is optional in every procedure.
+  Left empty, the message goes with a bare VZCZC: no channel letters and no
+  channel serial. 16L, ACP 126, ACP127_PLAINDRESS and ACP127_CODRESS all do this,
+  and the core reads such a message back.
 
-`compose_form` reads the table of `service`. With no `service` there is no
-prefix and no channel. A name with no table is refused, "no table for service
+  **A departure from ACP 127(G).** Para 202.a says "A TI is required in the heading
+  of each message". Para 131 makes the channel number part of the TI. The core
+  sends ACP 127 with no TI letters when the service's table assigns no designator.
+  The reading behind this is that a point-to-point circuit with no relay needs no TI
+  letters. Paras 131 and 202.c.(1) are tape-relay rules: 202.c.(1) gives the TI for
+  stations sending "into fully automatic relay stations". A service that works
+  through relays assigns its designator in its table. The manual form (VV) still
+  needs the letters, and the builder refuses a VV heading without them.
+
+`compose_form` reads the table of `service`, and `$CALL` is that service's own
+address. With no `service` there is no prefix and no channel, and `$CALL` is the
+station's call, because a form named for no service is not yet a send. When the
+named service has no address of its own, `compose_form`, `compose_check` and
+`compose_send` refuse it with the reason (Services, "Each service's address on a
+send"). A name with no table is refused, "no table for service
 `NAME`". `compose_check`, `compose_send` and `compose_advise` fill a field the
 draft leaves out from the same table: the request's `service`, or else the
 service the route function gives the first station in `to_station`, as
@@ -1486,7 +1528,9 @@ writes GALE-DIR/world either: the scanner learns the services worked from the st
 controller.
 
 **Which service the station rows belong to.** None. `station` (the call in `status` and the
-settings row) is the message center's own call, the source of every message in every service.
+settings row) is the message center's own call. It is the source of every message of a service
+whose table names no identity file; a service whose table names one sends from its own address
+(Services, "Each service's address on a send").
 `own-address` is the station's own ALE address, and it is the calls of a service whose table
 names no identity file. A service whose table names one has its own calls, in that file
 (`identity_get`, below), and its station ID is sent from them.
