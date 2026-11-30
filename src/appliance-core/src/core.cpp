@@ -905,11 +905,17 @@ void Core::tick() {
     f.prec = next->prec;
     f.body = next->body;
     const bool plain = next->link == "plain" || (!is_broadcast(f.dst) && store_.link_format(f.dst) == "plain");
-    // Plain text ends its line, as an orderwire or CP answer does: a receiver
-    // cuts bare chat lines (an ACP 201 receipt among them) only at a line end
-    // or after a quiet spell, so two bursts with none run together into one.
-    const std::string bytes =
-        plain ? (f.body.empty() || f.body.back() == '\n' ? f.body : f.body + "\r\n") : encode(f);
+    // An ACP 201 chat line sent plain ends its line, as an orderwire or CP
+    // answer does: a receiver cuts these lines (a QSL receipt among them) only
+    // at a line end or after a quiet spell, so two with none run into one.
+    // ACP 127 ends at NNNN and CP's chat form at its "K DD-HHMMZ": both go as
+    // they are.
+    bool line = false;
+    if (plain && !f.body.empty() && f.body.back() != '\n' && f.body.compare(0, 5, "chat|") != 0) {
+        acp201::Chat lc;
+        line = acp201::parse(f.body, lc, nullptr);
+    }
+    const std::string bytes = plain ? (line ? f.body + "\r\n" : f.body) : encode(f);
     if (sis_link()) {
         const uint16_t mtu = gk_->sis()->bound_mtu(next->world, false);
         if (mtu > 0 && bytes.size() > mtu) {

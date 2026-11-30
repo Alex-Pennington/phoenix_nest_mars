@@ -568,10 +568,11 @@ greybeard-ale's `tools/services.py` refuses it.
   lock, its table's `messages.encryption`, on every send path, as it is queued. Traffic whose service has no table waits queued, with the
   reason, and goes once the table is there; it is never failed for it.
 - **A plain format.** The `PLAIN` procedure is the operator's text alone: no ACP 127 envelope, no
-  MSC digest, no signature and no cipher. It is sent with link format `plain`. Anything sent as
-  plain text ends with CR LF when it doesn't already end its line, as an orderwire does. A
-  receiver cuts bare chat lines only at a line end, or after a quiet spell, so two plain
-  bursts sent back to back without one would read as a single line. `compose_templates`
+  MSC digest, no signature and no cipher. It is sent with link format `plain`. An ACP 201 chat line
+  sent as plain text (a QSL receipt among them) ends with CR LF, as an orderwire does. A
+  receiver cuts these lines only at a line end, or after a quiet spell, so two sent back to
+  back without one would read as a single line. ACP 127 text ends at NNNN and CP's chat form
+  at its `K DD-HHMMZ`, and both go as they are. `compose_templates`
   lists each procedure and template with the `services` it may go in, by Format eligibility,
   below.
 - **Format eligibility comes from each format, not from the table.** A service locks mode and
