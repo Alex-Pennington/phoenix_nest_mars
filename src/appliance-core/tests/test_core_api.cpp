@@ -406,6 +406,7 @@ void reads_change_nothing(const Contract& c, const fs::path& dir) {
         cc.ack_timeout_s = 1;
         cc.ack_retries = 50;
         cc.loose_quiet_s = 1;
+        cc.raw_rx_dir = (sub / "raw").string();  // rx_raw reads what the station heard
         const fs::path own = sub / (call + "-own.txt");
         std::ofstream(own) << call << "\n";
         cc.own_address_files["amateur"] = own.string();
@@ -480,7 +481,12 @@ void reads_change_nothing(const Contract& c, const fs::path& dir) {
     call(r, R"({"cmd":"net_open","name":"TEST NET","roster":"TEST-APS"})");
     call(r, R"({"cmd":"net_checkin","station":"TEST-APS"})");
     call(r, R"({"cmd":"log_add","text":"A LINE"})");
-    call(r, R"({"cmd":"sched_put","name":"TEST SKED","days":"daily","time":"1900","minutes":"60"})");
+    {
+        // Twelve hours off, so the core's own schedule tick says nothing during the sweep.
+        char hhmm[8];
+        std::snprintf(hhmm, sizeof hhmm, "%02d00", static_cast<int>((std::time(nullptr) / 3600 + 12) % 24));
+        call(r, std::string(R"({"cmd":"sched_put","name":"TEST SKED","days":"daily","minutes":"60","time":")") + hhmm + "\"}");
+    }
     call(r, R"({"cmd":"link_format","station":"TEST-APS","format":"pna1"})");
     const std::string card = text_of(call(s, R"({"cmd":"station_card"})"), "card");
     call(r, "{\"cmd\":\"card_import\",\"text\":\"" + quoted(card) + "\"}");
