@@ -2458,7 +2458,8 @@ message is no longer held for the BBS (QRU never lists it).
 
 `list {dir:"in"}`, `pending` and `search` return rows:
 `{"record","id","direction","dtg","prec","from","to","serial","type","state","core_state","mine",
-"read","processed","discarded","delivered","format_error","enciphered","tag","corrected","created_at","qsl":[...]}`
+"read","processed","discarded","delivered","format_error","enciphered","tag","corrected","created_at","qsl":[...],
+"frame_ack","frame_ack_reason","receipt_id","takes_receipt"}`
 
 - `state` is the in-box state, first that applies: `DISC` (discarded),
   `PROC` (processed, by the operator or by a routing rule), `DELIV` (sent on
@@ -2470,6 +2471,16 @@ message is no longer held for the BBS (QRU never lists it).
 - `mine`: addressed to this station (not overheard). `format_error`: heard
   damaged (`garbled`); these are on the errors list.
 - `qsl` names the stations that QSL'd it.
+- `frame_ack` and `frame_ack_reason`: what became of the frame ACK, as on
+  `qsl` (below).
+- `receipt_id`: the live receipt `qsl` queued for it, "" for none (see
+  `qsl`, below).
+- `takes_receipt`: `qsl` with `send=Y` would queue a receipt for it. It came
+  in ACP 127 form, plain or framed, it is not an unverified modem decode, and
+  `receipt_id` is "". The route may still refuse the receipt (a crossing). A
+  screen offers K on a row with `mine` and `takes_receipt`. The row is the
+  message's own: its `id` is the frame's id (PNA1) or `PLAIN-...`, never the
+  `DEC-...` row of the same burst.
 
 ### list with dir
 
@@ -2519,15 +2530,65 @@ with `decoded_note` "No key for this message on this station.") and
 
 - `{"cmd":"qsl","id","send":"N"}` marks it QSL by this station. With
   `send=Y` it marks it and queues MSC's receipt line to the originator, for
-  plain ACP 127 traffic only. Returns `marked`, `sent`, `out_id`, and `emcon`
+  any message received in ACP 127 form, plain or framed (PNA1). Returns
+  `marked`, `sent`, `out_id`, `frame_ack`, `frame_ack_reason`, and `emcon`
   when EMCON holds it. `marked` is true when the call marked it: on
   `send=N`, and on `send=Y` when the receipt is queued.
-  With `send=Y` on a message that takes no receipt, the call changes
+- The receipt and the frame ACK are different things in different layers,
+  and neither waits on the other. The frame ACK is Data link: the link's
+  automatic answer that a frame came in whole. The receipt is Transport: the
+  operator's answer, end to end, that the station has the message. The data
+  link carries a message's blocks in order but cannot guarantee delivery,
+  and the layer above it deals with that [5, para. D.5.2.5]. ACP 201 says an
+  acknowledgement "should not be confused with a reply or receipt" [3, para.
+  320], and that automatic receipts "cannot be relied upon" to show the
+  addressee has read a message [3, para. 222]. The core reads a frame ACK the
+  same way, as an automatic answer that proves nothing to the originator. So
+  a framed message takes the operator's receipt whether or not its ACK went,
+  and `frame_ack` only reports it. ACP 127(G) names receipts only as the
+  station-to-station receipts given for FLASH traffic [1, para. 151.b], and
+  says nothing of link-level acknowledgement.
+- With `send=Y` on a message that takes no receipt, the call changes
   nothing: it answers `"ok":true,"marked":false,"sent":false`, with
-  `not_sent` saying why ("only ACP 127 traffic takes a QSL receipt", or PNA1
-  traffic "was acknowledged on the air when it came in"). The message is not
-  marked QSL, and a mark set before stays. `send=N` marks it.
-  The receipt waits written for the operator's y like any send. When its y
+  `not_sent` saying why:
+  - "only ACP 127 traffic takes a QSL receipt": its text is not in ACP 127
+    form.
+  - "a receipt for it was already sent: `<id>` is `<state>`": a receipt
+    `qsl` queued for it is still live, `queued`, `sending`, `written`,
+    `held`, `sent`, `unacked` or `acked`. The answer gives that receipt's
+    id as `receipt_id`. A receipt `cancelled` (its y answered n, expired or
+    closed, or the operator's `cancel`), `failed` or `expired` does not
+    count, so K may be pressed again and queues a new one.
+  - "an unverified modem decode takes no receipt; K the message the core
+    read from it": a `DEC-...` row, checked by nobody. The frame or plain
+    row read from the same burst takes the receipt.
+  The message is not marked QSL, and a mark set before stays. `send=N` marks
+  it.
+- "Already" is read from the station's database, not from memory, so it
+  holds across a restart: `inbox_receipts` keeps each receipt's id with the
+  received message it is for, and the receipt's state is its row in
+  `messages`. It is per row. The core records no link between a `DEC-...`
+  row and the row read from it, which is why the decode takes no receipt.
+- `frame_ack`, on the answer and on the in-box row, is what became of the
+  latest automatic ACK of the frame that brought the message. The core keeps
+  it in `frame_acks`, one row per frame received, updated as the ACK goes.
+  The message's log keeps every step.
+  - `sent`: it went on the air (the modem finished sending it, or the
+    station controller keyed it).
+  - `pending`: queued for the air, or written to the outbox for the
+    controller to key.
+  - `refused`: it never went. `frame_ack_reason` gives the core's reason as
+    the log says it, for example "the amateur service's table allows no
+    automatic ACKs or answers".
+  - `failed`: it was tried and did not go, or the controller does not say
+    whether it was keyed. `frame_ack_reason` says which.
+  - `none`: framed, with no ACK sent: a broadcast, traffic overheard or
+    heard garbled, a station with ACKs off, or a message stored before the
+    core kept this record. `frame_ack_reason` says which, when the core
+    recorded it, else "".
+  - `not framed`: it did not come in a frame. It is plain traffic
+    (`PLAIN-...`), a chat line (`CHAT-...`) or a modem decode (`DEC-...`).
+- The receipt waits written for the operator's y like any send. When its y
   is answered n (`key_cancel`), expires unanswered, or its connection
   closes, the receipt is `cancelled` and never keyed, and the QSL mark this
   call set is cleared: the message is not marked QSL. A QSL mark set before
@@ -3128,3 +3189,6 @@ In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_canc
 [3] CCEB, *Communication Instructions Internet Protocol (IP) Services*, ACP 201(A).
 
 [4] USMCEB, *ACP 127 US SUP-1(K) Correction 1-1*, addition to para. 203.A.
+
+[5] DoD, *Interoperability and Performance Standards for Medium and High Frequency Radio Systems*,
+MIL-STD-188-141B, Appendix D.

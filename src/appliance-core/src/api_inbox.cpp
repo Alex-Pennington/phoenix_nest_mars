@@ -25,9 +25,12 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace pna {
@@ -91,6 +94,12 @@ public:
              " done TEXT NOT NULL DEFAULT '', done_at INTEGER NOT NULL DEFAULT 0, qsl_at INTEGER NOT NULL DEFAULT 0,"
              " tag TEXT NOT NULL DEFAULT '', corrected BLOB, corrected_at INTEGER NOT NULL DEFAULT 0)");
         exec("CREATE TABLE IF NOT EXISTS inbox_purge (at INTEGER NOT NULL, count INTEGER NOT NULL)");
+        // Each receipt qsl queued, with the received message it is for (Transport):
+        // "already sent" is read from here and the receipt's own state, so it
+        // holds across a restart (docs/api.md, qsl).
+        exec("CREATE TABLE IF NOT EXISTS inbox_receipts (out_id TEXT PRIMARY KEY, msg_id TEXT NOT NULL,"
+             " at INTEGER NOT NULL)");
+        exec("CREATE INDEX IF NOT EXISTS inbox_receipts_msg ON inbox_receipts(msg_id)");
     }
     ~Db() { sqlite3_close(db_); }
     Db(const Db&) = delete;
@@ -163,11 +172,28 @@ void ensure_row(Db& db, const std::string& id) {
     s.step();
 }
 
+// A receipt that still counts: queued, on its way or through. Cancelled,
+// failed and expired ones don't, so K may be pressed again (docs/api.md, qsl).
+const char* kLiveReceipt =
+    "SELECT r.msg_id, r.out_id, m.state FROM inbox_receipts r JOIN messages m ON m.id = r.out_id"
+    " WHERE m.state IN ('queued', 'sending', 'written', 'held', 'sent', 'unacked', 'acked')";
+
+// The live receipt for one received message: its id and state.
+std::optional<std::pair<std::string, std::string>> live_receipt(Db& db, const std::string& msg_id) {
+    Stmt s(db.get(), (std::string(kLiveReceipt) + " AND r.msg_id = ? ORDER BY r.at DESC, r.rowid DESC LIMIT 1").c_str());
+    s.bind(1, msg_id);
+    if (!s.step()) return std::nullopt;
+    return std::make_pair(s.text(1), s.text(2));
+}
+
 // What the BBS knows of a message: who sent QSL for it, and whether a
-// routing rule sent it on (delivered) and marked it processed.
+// routing rule sent it on (delivered) and marked it processed. With it, from
+// the core's tables: the frame ACK's fate, and the live receipt.
 struct BbsView {
     std::map<std::string, std::vector<std::string>> qsl;
     std::map<std::string, std::pair<std::string, bool>> routed;  // state, processed
+    std::map<std::string, std::pair<std::string, std::string>> frame_acks;  // state, reason
+    std::map<std::string, std::string> receipts;                            // msg_id -> live receipt id
 };
 
 BbsView bbs_view(Db& db) {
@@ -180,7 +206,25 @@ BbsView bbs_view(Db& db) {
         Stmt s(db.get(), "SELECT msg_id, state, processed FROM bbs_routed");
         while (s.step()) v.routed[s.text(0)] = {s.text(1), s.i64(2) != 0};
     }
+    if (db.has("frame_acks")) {
+        Stmt s(db.get(), "SELECT msg_id, state, reason FROM frame_acks");
+        while (s.step()) v.frame_acks[s.text(0)] = {s.text(1), s.text(2)};
+    }
+    {
+        Stmt s(db.get(), (std::string(kLiveReceipt) + " ORDER BY r.at, r.rowid").c_str());
+        while (s.step()) v.receipts[s.text(0)] = s.text(1);
+    }
     return v;
+}
+
+// The frame ACK of a received message (docs/api.md, qsl `frame_ack`): the
+// core's record, else what its id says it came as.
+std::pair<std::string, std::string> frame_ack_of(const BbsView& v, const std::string& id) {
+    auto a = v.frame_acks.find(id);
+    if (a != v.frame_acks.end()) return a->second;
+    for (const char* p : {"PLAIN-", "CHAT-", "DEC-"})
+        if (id.compare(0, std::char_traits<char>::length(p), p) == 0) return {"not framed", ""};
+    return {"none", ""};
 }
 
 // ---- messages, read straight from the store's table ----
@@ -282,6 +326,8 @@ struct Item {
     bool mine = false, read = false, processed = false, discarded = false, delivered = false, format_error = false,
          enciphered = false;
     Flags f;
+    std::string frame_ack, frame_ack_reason, receipt_id;
+    bool takes_receipt = false;
 };
 
 std::string usmtf_type(const std::vector<std::string>& text) {
@@ -342,6 +388,13 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
                : !it.qsl.empty() ? "QSL"
                : it.read      ? "READ"
                               : "NEW";
+    if (r.m.direction == "in") {
+        std::tie(it.frame_ack, it.frame_ack_reason) = frame_ack_of(bv, r.m.id);
+        auto rc = bv.receipts.find(r.m.id);
+        if (rc != bv.receipts.end()) it.receipt_id = rc->second;
+        // As qsl send=Y gates it: ACP 127 form, not an unverified decode, no live receipt.
+        it.takes_receipt = it.parsed && r.m.state != "unverified" && it.receipt_id.empty();
+    }
     return it;
 }
 
@@ -376,6 +429,10 @@ void write_item(JsonWriter& w, const Item& it, bool with_body = false) {
     w.begin_array("qsl");
     for (auto& q : it.qsl) w.field("", q);
     w.end_array();
+    w.field("frame_ack", it.frame_ack)
+        .field("frame_ack_reason", it.frame_ack_reason)
+        .field("receipt_id", it.receipt_id)
+        .field("takes_receipt", it.takes_receipt);
     if (with_body) w.field("body", it.row.m.body);
     w.end_object();
 }
@@ -860,14 +917,31 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
     auto r = incoming(db, req["id"], &why);
     if (!r) return err_reply(why);
     const bool send = truthy(req["send"]);
+    // The frame ACK is Data link and the receipt Transport: reported, never a gate.
+    BbsView one;
+    if (db.has("frame_acks")) {
+        Stmt s(db.get(), "SELECT state, reason FROM frame_acks WHERE msg_id = ?");
+        s.bind(1, r->m.id);
+        if (s.step()) one.frame_acks[r->m.id] = {s.text(0), s.text(1)};
+    }
+    const auto [frame_ack, frame_ack_reason] = frame_ack_of(one, r->m.id);
+    // One K at a time, so two presses can't both find no receipt and queue two.
+    static std::mutex one_receipt;
+    std::unique_lock<std::mutex> hold(one_receipt, std::defer_lock);
     // send=Y on a message that takes no receipt changes nothing: no mark, no y, so no n.
     received::Message rm;
-    std::string not_sent;
+    std::string not_sent, receipt_id;
     if (send) {
-        if (!received::parse(r->m.body, rm, nullptr))
+        hold.lock();
+        // Plain or framed alike: a PNA1 row's body is the frame's payload, the ACP 127 text.
+        if (!received::parse(r->m.body, rm, nullptr)) {
             not_sent = "only ACP 127 traffic takes a QSL receipt";
-        else if (r->m.id.compare(0, 6, "PLAIN-") != 0)
-            not_sent = "it was acknowledged on the air when it came in, so no receipt is needed";
+        } else if (r->m.state == "unverified") {
+            not_sent = "an unverified modem decode takes no receipt; K the message the core read from it";
+        } else if (auto live = live_receipt(db, r->m.id)) {
+            receipt_id = live->first;
+            not_sent = "a receipt for it was already sent: " + live->first + " is " + live->second;
+        }
     }
     if (!not_sent.empty()) {
         JsonWriter w;
@@ -877,8 +951,9 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
             .field("marked", false)
             .field("sent", false)
             .field("out_id", "")
-            .field("not_sent", not_sent)
-            .end_object();
+            .field("not_sent", not_sent);
+        if (!receipt_id.empty()) w.field("receipt_id", receipt_id);
+        w.field("frame_ack", frame_ack).field("frame_ack_reason", frame_ack_reason).end_object();
         return w.str();
     }
     ensure_row(db, r->m.id);
@@ -928,6 +1003,10 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
             out_id = core.submit(to, 'R', line, &err,
                                  SendOpts::in(r->m.world.empty() ? req["service"] : r->m.world, "", "ACP201_CHAT"));
             if (out_id.empty()) return refused("receipt refused: " + err);
+            // Kept with the message it is for, so "already sent" holds across a restart.
+            Stmt k(db.get(), "INSERT OR REPLACE INTO inbox_receipts (out_id, msg_id, at) VALUES (?, ?, ?)");
+            k.bind(1, out_id).bind(2, r->m.id).bind(3, now);
+            k.step();
             // Its y answered n (or unanswered) cancels the receipt and clears this mark.
             core.undo_on_n(out_id, r->m.id, marked_at);
         }
@@ -940,7 +1019,9 @@ std::string qsl(Core& core, Db& db, std::map<std::string, std::string>& req) {
         .field("id", r->m.id)
         .field("marked", true)
         .field("sent", !out_id.empty())
-        .field("out_id", out_id);
+        .field("out_id", out_id)
+        .field("frame_ack", frame_ack)
+        .field("frame_ack_reason", frame_ack_reason);
     if (!out_id.empty() && core.emcon()) w.field("emcon", "EMCON is on: the receipt waits in the outbox");
     w.end_object();
     return w.str();

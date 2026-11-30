@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct sqlite3;
@@ -131,6 +132,12 @@ public:
     // in-box calls' table) is cleared; a mark set at another time stays.
     // False when there was none to clear.
     bool clear_qsl(const std::string& msg_id, int64_t at);
+    // A received frame's automatic ACK (Data link, docs/api.md qsl `frame_ack`):
+    // pending, sent, refused, failed or none, with the core's reason. create
+    // starts the frame's row (when it is received); otherwise only a frame
+    // that has a row is updated, so orderwires and chat replies leave none.
+    void frame_ack(const std::string& msg_id, const std::string& state, const std::string& reason, bool create = false);
+    std::optional<std::pair<std::string, std::string>> frame_ack_of(const std::string& msg_id);  // state, reason
     // The message of ours a burst file holds, if any.
     std::optional<std::string> id_by_burst(const std::string& burst);
     // Sent messages whose ack is overdue.
