@@ -312,6 +312,17 @@ int main() {
         } else {
             CHECK(false);
         }
+        // A card whose fingerprint reads as a number and a unit ("3MC4") still
+        // goes: the FP line is not text (phoenix_nest_mars#9, 1 card in ~700).
+        // The same line outside a card is still refused.
+        const std::string fp_send = R"({"cmd":"compose_send","service":"mars","to_station":"STA-B",)"
+                                    R"("template":"FREE_FORM","procedure":"ACP127_PLAINDRESS","prec":"R",)"
+                                    R"("routing":"STA-B","to":"STA-B","text":")";
+        c = parsed(api(*core, fp_send + R"(PNA STATION CARD 1\nSTATION STA-A\nFP 3MC4 ABCD EFGH JKLM\nEND\n"})"));
+        CHECK(okv(c));
+        if (okv(c)) core->cancel(str(c, "id"), &err);
+        const std::string bare_fp = api(*core, fp_send + R"(FP 3MC4 ABCD EFGH JKLM"})");
+        CHECK(!okv(parsed(bare_fp)) && contains(bare_fp, "Text looks like it holds a frequency."));
         // Where the amateur address is the keypair's call, amateur stays signed.
         write(gale / "amateur/own_address.txt", "STA-A\n");
         c = parsed(api(*core, R"({"cmd":"compose_send","service":"amateur","to_station":"TEST-HM1",)" + comspot + "}"));
