@@ -33,7 +33,7 @@ export DRAWS_ENV="$T/station.env" DRAWS_DRY_RUN=1 DRAWS_LOCK="$T/tx.lock" TMPDIR
 
 fail() { echo "FAIL: $*"; exit 1; }
 # A current dummy-load interlock in the enable file (gale-key's format; the
-# age and day rules are tests/interlock-test.sh's).
+# interlock rules are tests/interlock-test.sh's).
 enable() {
     local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'marker = DUMMY_LOAD_CONFIRMED\nradio = test-radio\nhost = test-host\ndate = %s\nwritten = %s\n' \
