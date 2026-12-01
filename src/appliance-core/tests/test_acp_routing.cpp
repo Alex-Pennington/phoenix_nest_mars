@@ -140,7 +140,7 @@ void exercise(Circuit& net) {
                 flag(call(initial_b, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "TEST-RXC"},
                                       {"route", "fixture route to C"}, {"ale", "TEST-RXC"},
                                       {"mark_processed", "false"}}), "ok"),
-                "R01/T01", "configure B as the relay for C")) return;
+                "R01/R12/T01", "configure B as the relay for C")) return;
 
     call(initial_b, {{"cmd", "emcon"}, {"on", "Y"}});
     const auto first = send(*net.a->core, "TEST-RXB", message("TEST-RXC", "0011", "TO TEST-RXC\r\n"));
@@ -211,6 +211,16 @@ void exercise(Circuit& net) {
             }), "R02/R04/T01", "B retains local delivery and the independent confirmed relay");
         }
     }
+
+    const auto formal = call(c, {{"cmd", "compose_check"}, {"service", "mars"}, {"template", "AKNLDG"},
+                                 {"routing", "TEST-RXA"}, {"to", "TEST-RXA"}, {"msgid_from", "TEST-RXC"},
+                                 {"ref_type", "GENADMIN"}, {"ref_from", "TEST-RXA"},
+                                 {"ref_dtg", "291200Z"}, {"ref_serial", "12"}});
+    const auto preview = str(formal, "preview");
+    expect(flag(formal, "ready") && preview.find("MSGID/AKNLDG/TEST-RXC") != std::string::npos &&
+               preview.find("REF/A/GENADMIN/TEST-RXA/291200Z/12//") != std::string::npos &&
+               preview.find("ACTAGCY/TEST-RXC/ACK/") != std::string::npos,
+           "R13", "formal acknowledgment preview identifies the message, reference and responding agency");
 
     const auto missing = send(*net.a->core, "TEST-RXB",
                               message("TEST-UNRES", "0013", "TO UNRESOLVED OFFICE\r\n"));
