@@ -1,0 +1,373 @@
+// The operator's ALE call through the station controller (docs/api.md, "ALE
+// calls"; link control, 141B D.4.2.8.1): ale_call_prepare, ale_call_confirm,
+// ale_call_cancel, ale_calls, ale_call_release. A call reaches the controller
+// only from an operator's act: prepare, then confirm with Y, on the connection
+// that prepared it, as one operator claim with `to`. Only individual
+// addresses; never under EMCON; never in training; never by itself. Against a
+// fake controller only. Every label, address and value here is made up.
+#include "../src/api_ale.h"
+#include "../src/api_key.h"
+#include "../src/api_steps.h"
+#include "../src/gale_key.h"
+#include "../src/web_server.h"
+#include "radio_calls_fixture.h"
+
+#include <atomic>
+#include <thread>
+
+using namespace rc;
+
+namespace {
+
+// The controller's local socket, as GaleKey reaches it.
+class FakeController : public pna::GaleKeyLink {
+public:
+    std::map<std::string, std::string> replies;  // by cmd
+    bool answer = true;
+    pna::GaleKeyReply call(const std::string& request) override { return reply(request, 5000); }
+    pna::GaleKeyReply call_within(const std::string& request, int timeout_ms) override {
+        return reply(request, timeout_ms);
+    }
+    std::string where() const override { return "fake"; }
+    std::vector<std::string> got() {
+        std::lock_guard<std::mutex> g(mu);
+        return got_;
+    }
+    int count(const std::string& cmd) {
+        int n = 0;
+        for (auto& r : got())
+            if (contains(r, "\"cmd\":\"" + cmd + "\"")) ++n;
+        return n;
+    }
+    std::string last(const std::string& cmd) {
+        std::string out;
+        for (auto& r : got())
+            if (contains(r, "\"cmd\":\"" + cmd + "\"")) out = r;
+        return out;
+    }
+    int last_timeout() {
+        std::lock_guard<std::mutex> g(mu);
+        return timeouts_.empty() ? -1 : timeouts_.back();
+    }
+    // Requests that act: a claim or a release (status is a read).
+    int acts() { return count("claim") + count("release"); }
+    void clear() {
+        std::lock_guard<std::mutex> g(mu);
+        got_.clear();
+        timeouts_.clear();
+    }
+
+private:
+    std::mutex mu;
+    std::vector<std::string> got_;
+    std::vector<int> timeouts_;
+    pna::GaleKeyReply reply(const std::string& request, int timeout_ms) {
+        pna::JsonValue q;
+        pna::parse_json(request, q);
+        const std::string cmd = str(q, "cmd");
+        {
+            std::lock_guard<std::mutex> g(mu);
+            got_.push_back(request);
+            timeouts_.push_back(timeout_ms);
+        }
+        pna::GaleKeyReply r;
+        r.reached = true;
+        if (!answer) {
+            r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms";
+            return r;
+        }
+        std::string body = replies.count(cmd) ? replies[cmd] : R"({"ok":false,"reason":"unknown request"})";
+        r.answered = pna::parse_json(body, r.body);
+        auto ok = r.body.get("ok");
+        r.ok = ok && ok->type == pna::JsonValue::Type::Bool && ok->b;
+        r.reason = str(r.body, "reason");
+        return r;
+    }
+};
+
+std::string err_of(const pna::JsonValue& v) { return str(v, "error"); }
+
+struct Clock {
+    std::atomic<double> t{1000.0};
+    void add(double s) { t = t.load() + s; }
+};
+
+// The controller's status with ALE link control on the FT-897D: its send
+// channel, a link list and the ALE outcomes as given.
+std::string status(const std::string& linked = "[]", const std::string& last = "[]", const std::string& radios = "[]",
+                   const std::string& waiting = "[]", const std::string& radio = "\"ft897d\"") {
+    return R"({"ok":true,"radios":)" + radios + R"(,"waiting":)" + waiting +
+           R"(,"send_channel":{"amateur":"PRAC-SEND","other":null},"linked":)" + linked +
+           R"(,"ale":{"radio":)" + radio + R"(,"running":true,"service":"amateur","why":"","last":)" + last + "}}";
+}
+
+std::string prepare(pna::Core& core, const std::string& to = "STAB1", const std::string& service = "amateur") {
+    return api(core, R"({"cmd":"ale_call_prepare","service":")" + service + R"(","to":")" + to + R"("})");
+}
+std::string confirm(pna::Core& core, const std::string& id, const char* y = "Y") {
+    return api(core, R"({"cmd":"ale_call_confirm","prepare_id":")" + id + R"(","confirm":")" + y + R"("})");
+}
+
+}  // namespace
+
+int main() {
+    pna::KeyConnection main_conn;  // the kiosk's connection
+    Scratch s("pna_ale_call");
+    auto core = make_core(s.dir, "STA-A");
+    core->start();
+
+    // ---- No station controller set up: refused with why, for every call.
+    {
+        for (const char* q : {R"({"cmd":"ale_calls"})", R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1"})"}) {
+            pna::JsonValue v = parsed(api(*core, q));
+            CHECK(!okv(v) && contains(err_of(v), "controller-socket"));
+        }
+    }
+
+    auto ctl = std::make_shared<FakeController>();
+    auto gk = std::make_shared<pna::GaleKey>(ctl, (s.dir / "outbox").string());
+    Clock clock;
+    gk->set_clock([&clock] { return clock.t.load(); });
+    core->set_gale_key(gk);
+    ctl->replies["status"] = status();
+    ctl->replies["claim"] = R"({"ok":true,"claim":"C-1a2b","granted":true,"radio":"ft897d","linked":[]})";
+    ctl->replies["release"] = R"({"ok":true,"released":true})";
+
+    // ---- Nothing is sent by itself: status, key_status and time send no claim.
+    {
+        api(*core, R"({"cmd":"status"})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(ctl->acts() == 0);
+    }
+
+    // ---- The address: individual only. No group call, AllCall, AnyCall or
+    // wildcard; nothing asked of the controller for any of them.
+    ctl->clear();
+    {
+        for (const char* to : {"", "@?@", "@@?", "STAB?", "ST@B1", "stab1", "STA-B", "ABCDEFGHIJKLMNOP"}) {
+            pna::JsonValue v = parsed(prepare(*core, to));
+            CHECK(!okv(v) && contains(err_of(v), "individual ALE address"));
+            CHECK(contains(err_of(v), "AllCall"));
+        }
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_prepare","to":"STAB1"})"));
+        CHECK(!okv(v) && contains(err_of(v), "service"));
+        CHECK(pna::ale_individual("ABCDEFGHIJKLMNO") && pna::ale_individual("K1") && !pna::ale_individual("K1@"));
+        CHECK(ctl->got().empty());
+    }
+
+    // ---- EMCON: refused at the prepare, nothing asked.
+    {
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"Y"})"))));
+        pna::JsonValue v = parsed(prepare(*core));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON"));
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
+        CHECK(ctl->got().empty());
+    }
+
+    // ---- No ALE link control, or no send channel: refused with the controller's why.
+    {
+        ctl->replies["status"] = R"({"ok":true,"send_channel":{"amateur":"PRAC-SEND"},"linked":[],)"
+                                 R"("ale":{"radio":null,"running":false,"service":null,"why":"no ale-link is set in gale-rx.conf","last":[]}})";
+        pna::JsonValue v = parsed(prepare(*core));
+        CHECK(!okv(v) && contains(err_of(v), "no ALE link control") && contains(err_of(v), "no ale-link is set"));
+        ctl->replies["status"] = R"({"ok":true,"send_channel":{"amateur":null},"linked":[],)"
+                                 R"("ale":{"radio":"ft897d","running":true,"service":"amateur","why":"","last":[]}})";
+        v = parsed(prepare(*core));
+        CHECK(!okv(v) && contains(err_of(v), "no send channel for amateur"));
+        ctl->replies["status"] = status();
+        // A service the core has no table for never reaches the controller.
+        v = parsed(prepare(*core, "STAB1", "other"));
+        CHECK(!okv(v) && contains(err_of(v), "no table for service"));
+        ctl->answer = false;
+        v = parsed(prepare(*core));
+        CHECK(!okv(v) && contains(err_of(v), "isn't answering"));
+        ctl->answer = true;
+        CHECK(ctl->acts() == 0 && ctl->count("status") == 3 && ctl->last_timeout() == pna::kAleReadMs);
+    }
+
+    // ---- The prepare: the core's own y, held on this connection, no claim yet.
+    ctl->clear();
+    std::string pid;
+    {
+        pna::JsonValue v = parsed(prepare(*core));
+        CHECK(okv(v));
+        pid = str(v, "prepare_id");
+        CHECK(pid.rfind("AC-", 0) == 0 && nm(v, "expires_s") == 120);
+        const pna::JsonValue& c = sub(v, "confirm");
+        CHECK(str(c, "kind") == "ale_call" && str(c, "to") == "STAB1" && str(c, "service") == "amateur" &&
+              str(c, "channel") == "PRAC-SEND" && str(c, "control") == "local");
+        CHECK(ctl->acts() == 0);
+    }
+
+    // ---- Its y: only ale_call_confirm, only with Y, not sooner than 0.5 s,
+    // only on its connection; the step and key confirms never take it.
+    {
+        pna::JsonValue v = parsed(confirm(*core, pid, "N"));
+        CHECK(!okv(v) && contains(err_of(v), "confirm=Y"));
+        v = parsed(confirm(*core, pid));
+        CHECK(!okv(v) && contains(err_of(v), "too soon"));
+        clock.add(1);
+        v = parsed(api(*core, R"({"cmd":"key_confirm","prepare_id":")" + pid + R"(","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "ale_call_confirm"));
+        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
+        CHECK(!okv(v) && contains(err_of(v), "ale_call_confirm"));
+        // key_cancel never drops it.
+        v = parsed(api(*core, R"({"cmd":"key_cancel","prepare_id":")" + pid + R"("})"));
+        CHECK(okv(v) && !bl(v, "dropped"));
+        std::string other;
+        std::thread t([&] {
+            pna::KeyConnection c2;
+            other = confirm(*core, pid);
+        });
+        t.join();
+        CHECK(!okv(parsed(other)) && contains(err_of(parsed(other)), "another connection"));
+        std::thread t2([&] {
+            pna::KeyConnection c2;
+            other = api(*core, R"({"cmd":"ale_call_cancel","prepare_id":")" + pid + R"("})");
+        });
+        t2.join();
+        CHECK(!okv(parsed(other)) && contains(err_of(parsed(other)), "another connection"));
+        // EMCON between the question and the y: refused, still held.
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"Y"})"))));
+        v = parsed(confirm(*core, pid));
+        CHECK(!okv(v) && contains(err_of(v), "EMCON") && contains(err_of(v), "still held"));
+        CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
+        CHECK(ctl->acts() == 0);
+    }
+
+    // ---- The y places the call: one operator claim with to, on the channel
+    // the y showed, owner core; never a standing mode.
+    {
+        pna::JsonValue v = parsed(confirm(*core, pid));
+        CHECK(okv(v) && str(v, "kind") == "ale_call" && str(v, "claim") == "C-1a2b" && bl(v, "granted"));
+        CHECK(str(v, "to") == "STAB1" && str(v, "channel") == "PRAC-SEND");
+        CHECK(ctl->count("claim") == 1 && ctl->last_timeout() == pna::kAleClaimMs);
+        pna::JsonValue q = parsed(ctl->last("claim"));
+        CHECK(str(q, "owner") == "core" && str(q, "kind") == "operator" && str(q, "service") == "amateur" &&
+              str(q, "to") == "STAB1" && str(q, "channel") == "PRAC-SEND");
+        CHECK(!has(q, "standing") && !has(q, "hold_s"));
+        // Spent: a second y places nothing.
+        v = parsed(confirm(*core, pid));
+        CHECK(!okv(v) && contains(err_of(v), "no such y dialog"));
+        CHECK(ctl->count("claim") == 1);
+    }
+
+    // ---- ale_calls: the call's state from the controller's status.
+    {
+        // Calling: a radio holds the claim.
+        ctl->replies["status"] = status("[]", "[]", R"([{"radio":"ft897d","claim":{"claim":"C-1a2b","to":"STAB1"}}])");
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(okv(v) && str(sub(v, "ale"), "radio") == "ft897d" && bl(sub(v, "ale"), "running"));
+        const pna::JsonValue* calls = v.get("calls");
+        CHECK(calls && calls->is_array() && calls->arr.size() == 1);
+        CHECK(str(calls->arr[0], "state") == "calling" && str(calls->arr[0], "to") == "STAB1" &&
+              str(calls->arr[0], "claim") == "C-1a2b");
+        // Linked: status.linked holds its claim; and the link is listed.
+        ctl->replies["status"] = status(
+            R"([{"radio":"ft897d","service":"amateur","channel":"PRAC-SEND","to":"STAB1","role":"caller","claim":"C-1a2b",)"
+            R"("since":"2099-12-31T15:00:00Z","lqa":{"rx":"20","tx":null}}])",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","channel":"PRAC-SEND","result":"linked","why":""}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "linked" &&
+              str(v.get("calls")->arr[0], "since") == "2099-12-31T15:00:00Z");
+        CHECK(v.get("linked")->arr.size() == 1 && str(v.get("linked")->arr[0], "role") == "caller");
+        // Failed, with the controller's why: the newest outcome wins.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"failed","why":"no response"},)"
+            R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"linked","why":""}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "failed" && str(v.get("calls")->arr[0], "why") == "no response");
+        // Ended (released); and with no outcome at all.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released"}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "ended");
+        ctl->replies["status"] = status();
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "ended" && contains(str(v.get("calls")->arr[0], "why"), "no outcome"));
+        // Waiting in line.
+        ctl->replies["status"] = status("[]", "[]", "[]",
+                                        R"([{"claim":"C-1a2b","radio":"ft897d","service":"amateur","why":"the radio is busy"}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "waiting" && str(v.get("calls")->arr[0], "why") == "the radio is busy");
+        // Calls to this station, answered or not: role called, never a call of ours.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":null,"to":"STAC1","service":"amateur","role":"called","result":"refused",)"
+            R"("why":"no standing grant for ale in service amateur","at":"2099-12-31T15:01:00Z"},)"
+            R"({"claim":"C-9","to":"STAC1","service":"amateur","role":"called","result":"linked","why":""},)"
+            R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","role":"caller","result":"failed","why":"no response"}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        const pna::JsonValue* ans = v.get("answers");
+        CHECK(ans && ans->arr.size() == 2 && str(ans->arr[0], "result") == "refused" && str(ans->arr[0], "from") == "STAC1");
+        CHECK(contains(str(ans->arr[0], "why"), "no standing grant for ale"));
+        CHECK(ctl->acts() == 1);  // reads send nothing that acts
+    }
+
+    // ---- Release: only a call placed here; the controller's answer passed on.
+    {
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_release","claim":"C-other"})"));
+        CHECK(!okv(v) && contains(err_of(v), "not an ALE call placed here"));
+        CHECK(ctl->count("release") == 0);
+        v = parsed(api(*core, R"({"cmd":"ale_call_release","claim":"C-1a2b"})"));
+        CHECK(okv(v) && bl(v, "released") && str(v, "to") == "STAB1");
+        CHECK(ctl->count("release") == 1 && contains(ctl->last("release"), "\"claim\":\"C-1a2b\""));
+    }
+
+    // ---- A claim the controller refuses: its reason, nothing kept.
+    {
+        ctl->replies["status"] = status();
+        ctl->replies["claim"] = R"({"ok":false,"reason":"no ALE link to STAB1: the radio is not free"})";
+        std::string id = str(parsed(prepare(*core)), "prepare_id");
+        clock.add(1);
+        pna::JsonValue v = parsed(confirm(*core, id));
+        CHECK(!okv(v) && contains(err_of(v), "the station controller: no ALE link to STAB1"));
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(v.get("calls")->arr.size() == 1);  // only the first call
+    }
+
+    // ---- Cancel, and expiry: nothing sent.
+    ctl->clear();
+    {
+        std::string id = str(parsed(prepare(*core)), "prepare_id");
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_cancel","prepare_id":")" + id + R"("})"));
+        CHECK(okv(v) && bl(v, "dropped"));
+        clock.add(1);
+        CHECK(!okv(parsed(confirm(*core, id))));
+        id = str(parsed(prepare(*core)), "prepare_id");
+        clock.add(121);
+        v = parsed(confirm(*core, id));
+        CHECK(!okv(v) && (contains(err_of(v), "expired") || contains(err_of(v), "no such y dialog")));
+        CHECK(ctl->acts() == 0);
+    }
+
+    // ---- The web port runs the calls that wait on the controller off its reader.
+    {
+        CHECK(pna::web::waits_on_controller(R"({"cmd":"ale_call_prepare","rid":1})"));
+        CHECK(pna::web::waits_on_controller(R"({"cmd":"ale_call_confirm","rid":2})"));
+        CHECK(pna::web::waits_on_controller(R"({"cmd":"ale_call_release","rid":3})"));
+        CHECK(!pna::web::waits_on_controller(R"({"cmd":"ale_calls","rid":4})"));
+    }
+
+    // ---- Training: every ALE call refused, nothing sent.
+    ctl->clear();
+    {
+        CHECK(okv(parsed(api(*core, R"({"cmd":"training","on":"Y"})"))));
+        for (const char* q : {R"({"cmd":"ale_calls"})", R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1"})",
+                              R"({"cmd":"ale_call_confirm","prepare_id":"AC-0","confirm":"Y"})",
+                              R"({"cmd":"ale_call_cancel","prepare_id":"AC-0"})",
+                              R"({"cmd":"ale_call_release","claim":"C-1a2b"})"}) {
+            pna::JsonValue v = parsed(api(*core, q));
+            CHECK(!okv(v) && err_of(v) == pna::kAleTraining && bl(v, "training"));
+        }
+        CHECK(okv(parsed(api(*core, R"({"cmd":"training","on":"N"})"))));
+        CHECK(ctl->got().empty());
+    }
+
+    // ---- Nothing by itself, at the end too.
+    ctl->clear();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(ctl->acts() == 0);
+
+    core->stop();
+    return check::report("test_ale_call");
+}

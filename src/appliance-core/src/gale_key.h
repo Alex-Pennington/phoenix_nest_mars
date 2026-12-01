@@ -312,7 +312,8 @@ public:
     // A token held against one y dialog. The token never leaves this object.
     struct Held {
         std::string id;     // the prepare_id the kiosk holds
-        std::string kind;   // "air" (one burst), "standing" (a mode) or "step" (a station step)
+        std::string kind;   // "air" (one burst), "standing" (a mode), "step" (a station step) or
+                            // "ale_call" (the operator's ALE call: the core's own y, no token)
         KeyItem item;       // air
         std::string wav, sha256;  // air: the WAV gale-key bound the token to, and its bytes' sha256
         std::string mode, service;  // standing; service also for a step
@@ -339,14 +340,25 @@ public:
     // Takes a held token out for its y. False with *error, and the token still
     // held, when it is sooner than 0.5 s after its prepare. False with *error
     // when there is no such prepare, or it has expired (then it is gone).
-    // step: true takes only a step's token (step_confirm), false only another
-    // kind's (key_confirm); the other kind is refused and stays held.
+    // step: true takes only a step's token (step_confirm), false only an air or
+    // standing one (key_confirm); any other kind is refused and stays held.
     bool take(const std::string& prepare_id, Held& out, std::string* error, bool step = false);
-    // Drops a held token, never a step's (step_cancel drops those). False
-    // when there was none (unknown, spent or expired). unanswered: the
-    // operator's n (key_cancel), told as below; false when the core drops a
-    // prepare it made itself and never showed.
+    // Drops a held token, never a step's (step_cancel drops those) nor an ALE
+    // call's (ale_call_cancel). False when there was none (unknown, spent or
+    // expired). unanswered: the operator's n (key_cancel), told as below; false
+    // when the core drops a prepare it made itself and never showed.
     bool cancel(const std::string& prepare_id, bool unanswered = true);
+
+    // The operator's ALE call (docs/api.md, "ALE calls"; link control,
+    // 141B D.4.2.8.1). The y is the core's own, as key_prepare's is on the
+    // controller link: no gale-key token, h.token empty. h.service,
+    // item.to and item.channel are the caller's. Bound to this thread's
+    // connection, for kGaleKeyTokenS; an older ALE call held on the same
+    // connection is dropped. Returns the prepare_id ("AC-...") and *expires_s.
+    std::string hold_ale_call(Held h, int* expires_s);
+    // take for an ALE call's y (ale_call_confirm): the same rules as take
+    // (0.5 s, its connection, its life), only for kind ale_call.
+    bool take_ale_call(const std::string& prepare_id, Held& out, std::string* error);
 
     // Told of each air y dialog dropped without its y: answered n
     // (key_cancel), past its life, or its connection closed. Never of one a
@@ -369,6 +381,8 @@ public:
     // Drops a step's token held by this connection. other_connection (and
     // still held) when another connection holds it.
     StepDrop cancel_step(const std::string& prepare_id);
+    // Drops an ALE call's y held by this connection (ale_call_cancel).
+    StepDrop cancel_ale_call(const std::string& prepare_id);
     // A token of a step that keys (bench, first_on_air) is held now.
     bool keying_step_held();
     // The step a held step token is for; "" when none is held under that id.
@@ -499,6 +513,8 @@ private:
     void take_radio(const GaleKeyReply& r);
     std::string wav_path(const std::string& burst) const;
     std::string new_id(const char* prefix = "KP-");
+    // take, for the kinds `want` names: "step", "ale_call", or "" for air and standing.
+    bool take_kind(const std::string& prepare_id, const std::string& want, Held& out, std::string* error);
     void drop_expired();  // caller holds mu_
     // An air token dropped without its y (caller holds mu_): kept for tell_gone.
     void gone(const Held& h, const char* why);

@@ -753,6 +753,22 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
 }
 
 bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error, bool step) {
+    return take_kind(prepare_id, step ? "step" : "", out, error);
+}
+
+bool GaleKey::take_ale_call(const std::string& prepare_id, Held& out, std::string* error) {
+    return take_kind(prepare_id, "ale_call", out, error);
+}
+
+namespace {
+// The kinds a confirm takes: "step", "ale_call", or "" for air and standing.
+std::string confirm_kind(const std::string& kind) { return kind == "step" || kind == "ale_call" ? kind : std::string(); }
+const char* confirm_call(const std::string& kind) {
+    return kind == "step" ? "step_confirm" : kind == "ale_call" ? "ale_call_confirm" : "key_confirm";
+}
+}  // namespace
+
+bool GaleKey::take_kind(const std::string& prepare_id, const std::string& want, Held& out, std::string* error) {
     TellGone tg{*this};
     std::lock_guard<std::mutex> g(mu_);
     auto it = held_.find(prepare_id);
@@ -760,10 +776,14 @@ bool GaleKey::take(const std::string& prepare_id, Held& out, std::string* error,
         if (error) *error = "no such y dialog held (cancelled, used or expired): open it again";
         return false;
     }
-    if ((it->second.kind == "step") != step) {
-        if (error)
-            *error = step ? "that is not a step's dialog: confirm it with key_confirm"
-                          : "that is a step's dialog: confirm it with step_confirm";
+    if (const std::string have = confirm_kind(it->second.kind); have != want) {
+        if (error) {
+            const std::string with = std::string(": confirm it with ") + confirm_call(have);
+            *error = want == "step"       ? "that is not a step's dialog" + with
+                     : want == "ale_call" ? "that is not an ALE call's dialog" + with
+                     : have == "step"     ? "that is a step's dialog" + with
+                                          : "that is an ALE call's dialog" + with;
+        }
         return false;
     }
     const double now = clock_();
@@ -791,7 +811,7 @@ bool GaleKey::cancel(const std::string& prepare_id, bool unanswered) {
     std::lock_guard<std::mutex> g(mu_);
     drop_expired();
     auto it = held_.find(prepare_id);
-    if (it == held_.end() || it->second.kind == "step") return false;
+    if (it == held_.end() || it->second.kind == "step" || it->second.kind == "ale_call") return false;
     if (unanswered) gone(it->second, "the operator answered n");
     held_.erase(it);
     return true;
@@ -826,6 +846,36 @@ GaleKey::StepDrop GaleKey::cancel_step(const std::string& prepare_id) {
     drop_expired();
     auto it = held_.find(prepare_id);
     if (it == held_.end() || it->second.kind != "step") return StepDrop::none;
+    if (it->second.conn != 0 && it->second.conn != KeyConnection::current()) return StepDrop::other_connection;
+    held_.erase(it);
+    return StepDrop::dropped;
+}
+
+std::string GaleKey::hold_ale_call(Held h, int* expires_s) {
+    TellGone tg{*this};
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    h.kind = "ale_call";
+    h.conn = KeyConnection::current();
+    h.token.clear();
+    for (auto x = held_.begin(); x != held_.end();) {
+        if (x->second.kind == "ale_call" && x->second.conn == h.conn) x = held_.erase(x);
+        else ++x;
+    }
+    h.id = new_id("AC-");
+    h.at = clock_();
+    h.until = h.at + kGaleKeyTokenS;
+    if (expires_s) *expires_s = static_cast<int>(kGaleKeyTokenS);
+    held_[h.id] = h;
+    return h.id;
+}
+
+GaleKey::StepDrop GaleKey::cancel_ale_call(const std::string& prepare_id) {
+    TellGone tg{*this};
+    std::lock_guard<std::mutex> g(mu_);
+    drop_expired();
+    auto it = held_.find(prepare_id);
+    if (it == held_.end() || it->second.kind != "ale_call") return StepDrop::none;
     if (it->second.conn != 0 && it->second.conn != KeyConnection::current()) return StepDrop::other_connection;
     held_.erase(it);
     return StepDrop::dropped;

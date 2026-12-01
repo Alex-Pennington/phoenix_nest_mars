@@ -62,6 +62,7 @@ refuses it.
 | Any level-zero form (setup, book, channels, schedules, bundles, keymasters, tapes, backups) | `form_list`, `form_get`, `form_check`, `form_submit` |
 | The y dialog that keys a written burst | `key_prepare` when it opens, `key_confirm` on the keyboard y, `key_cancel` on No or leaving it |
 | The y dialog that turns an automatic mode on, and turning it off | `standing_prepare`, `key_confirm`, `key_cancel`; `standing_off` |
+| The y dialog that places an ALE call, its state, and ending it | `ale_call_prepare`, `ale_call_confirm`, `ale_call_cancel`; `ale_calls`; `ale_call_release` |
 
 `send`, `send_acp127`, `send_acp126`, `send_chat`, `parse_acp127` and
 `parse_traffic` stay as they were for tools that build the envelope
@@ -111,7 +112,8 @@ serves the kiosk screen, on 127.0.0.1 only, no TLS
     the frame goes to the handler exactly as sent. A reply with no `rid` is a
     push (none are sent yet: a screen polls, as "Following a message to
     `written`, `sent` or `failed`" says).
-  - A call that waits on the station controller (`key_confirm`, `step_prepare`, `step_confirm`;
+  - A call that waits on the station controller (`key_confirm`, `step_prepare`, `step_confirm`,
+    `ale_call_prepare`, `ale_call_confirm`, `ale_call_release`;
     a bench key's `step_confirm` waits up to 160 s) is answered on a thread of its own when its
     request carries `rid`. The frames sent after it are answered while it waits, so a screen's
     `steps`, `status`, `receivers_status` or `channels_list` poll is not held behind it, and its
@@ -3191,7 +3193,8 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
 The three parts of D.4.2.8:
 
 1. **Link control** (D.4.2.8.1). The controller claims the radio for each message itself. The
-   core asks for no link.
+   core asks for a link only on the operator's ALE call: one `claim` with `to`, after his y (see
+   ALE calls).
 2. **Link quality reporting** (D.4.2.8.2). Reports per station feed the core's stations heard,
    and they name no channel. Today they come from the scanner, and stage 1 adds none.
 3. **Network messages** (D.4.2.8.3). The frame goes over SIS. The service is its SAP, and the
@@ -3200,8 +3203,8 @@ The three parts of D.4.2.8:
 **The core reads the controller's `status`** on its local socket, `--controller-socket` (default
 `/run/gale-rx/control.sock`), for the y question and `key_status`. The other requests it
 sends there are `grant` and `revoke`, for the standing modes, `channels` and `channels_reload`
-(the channel table of record), and the steps (`steps`, `step_prepare`, `step`, `step_cancel`;
-see Steps).
+(the channel table of record), the steps (`steps`, `step_prepare`, `step`, `step_cancel`;
+see Steps), and the operator's ALE call (`claim` with `to`, and `release`; see ALE calls).
 
 A frame is handed down only when all of these hold. Otherwise the call is refused with the
 reason, or, for an automatic send, the reason is logged once:
@@ -3573,6 +3576,104 @@ controller ends a held step with its claim, at most 120 s after the prepare.
 
 In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_cancel`) is refused,
 "training: the station's steps are not taken in practice", and nothing is sent.
+
+## ALE calls: ale_call_prepare, ale_call_confirm, ale_call_cancel, ale_calls, ale_call_release (Data link: link control)
+
+The operator places a 2G ALE call (MIL-STD-188-141B Appendix A) to one station from the kiosk's
+station book (gale-web's BOOK, `l` on the picked entry; greybeard-ale `docs/station-controller.md`,
+"ALE link control"). This is link control [141B D.4.2.8.1]:
+the core asks the station controller for a link to a station by its ALE address, and the
+controller reports who is linked. SIS carries no link request, so the request is the controller's
+local `claim` with `to` (greybeard-ale `docs/station-controller.md`, "ALE link control"). The
+controller tunes, reads back, and keys each frame of the call (the call, the acknowledgment, the
+TWAS) as one gale-key order under the claim, control `local`, through every gate an operator's
+burst passes. **The call is an operator transmission.** It is placed only on the operator's y,
+and never under a standing grant: `ale` covers only the called station's answer to a call to its
+own address, and the controller keys an operator claim's frames under no standing mode. The core
+places no call by itself: no schedule, no automatic mode, no retry.
+
+Only an individual address is called: 1 to 15 of A-Z and 0-9, the controller's own rule. A group
+call, AllCall (`@?@`), AnyCall (`@@?`) or a wildcard (`?`) is refused, and nothing is sent (stage 4
+widens it only as each JITC call type is built). The service must be one the core has a table for.
+
+### ale_call_prepare
+
+`{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}` →
+
+    {"ok":true,"prepare_id":"AC-0123456789abcdef","expires_s":120,
+     "confirm":{"kind":"ale_call","to":"<ADDRESS>","service":"S","channel":"<LABEL>","control":"local"}}
+
+The core reads the controller's `status` and holds the y. `channel` is the controller's
+`send_channel` for the service: the call is placed there, and the claim names it. As with
+`key_prepare` on the controller link, the y is the core's own and no gale-key token is held. The
+dialog belongs to the connection that opened it, lasts 120 s, and is confirmed only there; a new
+prepare on the same connection drops the one before. Refused, with nothing held and no claim
+sent: no `service`, a `to` that is not an individual address, EMCON on, no controller socket set,
+a controller that does not answer, a controller whose `status.ale.radio` is null (no ALE link
+control: its `why`), and a service with no `send_channel`.
+
+### ale_call_confirm
+
+`{"cmd":"ale_call_confirm","prepare_id":"AC-...","confirm":"Y"}`, sent on the keyboard y. The core
+sends the controller
+
+    {"cmd":"claim","owner":"core","service":"S","kind":"operator","to":"<ADDRESS>","channel":"<LABEL>"}
+
+with no `hold_s` (the controller's `claim-max-s`), and answers
+
+    {"ok":true,"kind":"ale_call","claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","granted":true}
+
+and, when the claim waits in line, `granted` false and `waiting` with the controller's why. The
+answer means the call is asked for, not that the link is up: read `ale_calls`. Refused, and nothing
+sent: without `confirm` of `Y`; sooner than 0.5 s after the prepare; after `ale_call_cancel`, after
+its y, past 120 s, or on another connection; under EMCON (still held). `key_confirm` and
+`step_confirm` never take an ALE call's dialog, and `ale_call_confirm` never takes theirs. A
+controller that refuses the claim gives `"error":"the station controller: <reason>"`, and nothing
+is kept. One that cannot be reached gives "isn't answering ... not sent"; one that took the claim
+and did not answer gives "isn't answering ... it took the call: read ale_calls".
+
+### ale_call_cancel
+
+`{"cmd":"ale_call_cancel","prepare_id":"AC-..."}` → `{"ok":true,"prepare_id":"AC-...","dropped":true}`.
+Send it when the operator answers No or leaves the dialog. Nothing is sent to the controller. A
+dialog held by another connection is refused. `key_cancel` never drops an ALE call's dialog.
+
+### ale_calls
+
+`{"cmd":"ale_calls"}` (read only) → the controller's `status`, read for the kiosk:
+
+    {"ok":true,
+     "ale":{"radio":"ft897d","running":true,"service":"S","why":""},
+     "calls":[{"claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","placed":"...Z",
+               "state":"linked","why":"","since":"...Z"}],
+     "linked":[{"to":"<ADDRESS>","role":"caller","service":"S","channel":"<LABEL>","since":"...Z"}],
+     "answers":[{"from":"<ADDRESS>","service":"S","result":"refused","why":"...","at":"...Z"}]}
+
+- `calls`: the last 8 calls placed here, newest first, kept in memory (a restart forgets them).
+  `state` is `linked` while `status.linked` holds the call's claim; otherwise the newest outcome
+  `status.ale.last` gives for it, `linked`, `failed` (with the controller's why, for example "no
+  response") or `ended` (released); otherwise `calling` while a radio holds the claim, `waiting`
+  while it is in line (with why), and `ended` with "no outcome" once the controller no longer has it.
+- `linked`: every link now, those this station called (`caller`) and those it answered (`called`).
+- `answers`: the controller's outcomes for calls to this station (`role` `called` in
+  `status.ale.last`), newest first: `linked` when it answered, and `refused` when it would not
+  answer, with the controller's why ("no standing grant for ale in service S: ..."), so the kiosk
+  shows a call it did not answer without the grant.
+- `ale.why` says why there is no ALE link control (`ale.radio` empty).
+
+Labels and addresses only: no dial and no frequency. A controller that refuses or does not answer
+gives ok false with why.
+
+### ale_call_release
+
+`{"cmd":"ale_call_release","claim":"C-1a2b"}` → `{"ok":true,"claim":"C-1a2b","to":"<ADDRESS>","released":true,"why":""}`.
+The operator ends a call placed here: the core sends the controller `release`, which keys the TWAS
+under the claim and ends the link (the controller answers `released` false, with why, while the
+TWAS is under way; the claim ends with the link). A claim this core did not place is refused and
+nothing is sent.
+
+In training every ALE call is refused, "training: no ALE call is placed in practice", and nothing
+is sent.
 
 ## Round-trip test: roundtrip_status, roundtrip_start (Application)
 

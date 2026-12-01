@@ -1,0 +1,355 @@
+#include "api_ale.h"
+
+#include "core.h"
+#include "gale_key.h"
+#include "json.h"
+
+#include <ctime>
+#include <deque>
+#include <mutex>
+
+namespace pna {
+
+namespace {
+
+constexpr const char* kNoController =
+    "no station controller is set up for this station (controller-socket): no ALE call is placed";
+constexpr const char* kNotIndividual =
+    "to is an individual ALE address: 1 to 15 of A-Z and 0-9; group calls, AllCall and AnyCall are not placed";
+
+// A call the operator placed here: the controller's claim, and what was asked.
+struct Placed {
+    std::string claim, to, service, channel, placed;
+};
+
+// The calls placed, per core (a loopback pair has two), newest first.
+std::mutex g_mu;
+std::map<const Core*, std::deque<Placed>> g_placed;
+
+std::string err(const std::string& why) {
+    JsonWriter w;
+    w.begin_object().field("ok", false).field("error", no_frequency(why)).end_object();
+    return w.str();
+}
+
+std::string now_text() {
+    char b[32];
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    std::strftime(b, sizeof b, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return b;
+}
+
+const JsonValue* member(const JsonValue& v, const char* k) { return v.is_object() ? v.get(k) : nullptr; }
+std::string str_of(const JsonValue& v, const char* k) {
+    const JsonValue* x = member(v, k);
+    return x && x->type == JsonValue::Type::String ? no_frequency(x->s) : std::string();
+}
+
+std::string silence(const GaleKeyReply& r) {
+    return "the station controller isn't answering: " +
+           (r.reason.empty() ? std::string("no reply") : no_frequency(r.reason));
+}
+std::string refusal(const GaleKeyReply& r, const char* none) {
+    std::string why = r.reason.empty() ? str_of(r.body, "error") : no_frequency(r.reason);
+    return "the station controller: " + (why.empty() ? std::string(none) : why);
+}
+
+// The controller's `status`, or ok false with why.
+bool read_status(GaleKey& gk, JsonValue& out, std::string* why) {
+    GaleKeyReply r = gk.ask_within("{\"cmd\":\"status\"}", kAleReadMs);
+    if (!r.answered) {
+        *why = silence(r);
+        return false;
+    }
+    if (!r.ok) {
+        *why = refusal(r, "it refused status, and gave no reason");
+        return false;
+    }
+    out = r.body;
+    return true;
+}
+
+// Why this station has no ALE link control now, or "" (status.ale).
+std::string no_ale(const JsonValue& st) {
+    const JsonValue* ale = member(st, "ale");
+    if (!ale || !ale->is_object()) return "the station controller reports no ALE link control";
+    if (str_of(*ale, "radio").empty()) {
+        const std::string why = str_of(*ale, "why");
+        return "no ALE link control on this station" + (why.empty() ? std::string() : ": " + why);
+    }
+    return "";
+}
+
+std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    const std::string service = req["service"], to = req["to"];
+    if (service.empty()) return err("give the service the ALE call is in (service)");
+    if (!ale_individual(to)) return err(kNotIndividual);
+    if (core.emcon()) return err("EMCON is on: no ALE call is placed until it is off; nothing sent");
+    JsonValue st;
+    std::string why;
+    if (!read_status(gk, st, &why)) return err(why + "; not prepared");
+    if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    // The channel the controller would call on: the service's send channel. The
+    // claim names it, so the call goes where the y said.
+    const JsonValue* sc = member(st, "send_channel");
+    const std::string channel = sc ? str_of(*sc, service.c_str()) : std::string();
+    if (channel.empty())
+        return err("the station controller names no send channel for " + service + ": no ALE call in it; not prepared");
+    GaleKey::Held h;
+    h.service = service;
+    h.item.service = service;
+    h.item.to = to;
+    h.item.channel = channel;
+    int expires_s = 0;
+    const std::string id = gk.hold_ale_call(h, &expires_s);
+    JsonWriter w;
+    w.begin_object().field("ok", true).field("prepare_id", id).field("expires_s", expires_s);
+    w.begin_object("confirm")
+        .field("kind", "ale_call")
+        .field("to", to)
+        .field("service", service)
+        .field("channel", channel)
+        .field("control", "local")
+        .end_object()
+        .end_object();
+    core.note("ALE call to " + to + " (" + service + ", " + channel + ") prepared for the operator's y");
+    return w.str();
+}
+
+std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    const std::string id = req["prepare_id"];
+    if (id.empty()) return err("give prepare_id");
+    // The core never makes up a Y: confirm goes as the operator gave it.
+    if (req["confirm"] != "Y" && req["confirm"] != "y")
+        return err("confirm=Y is the operator's y; nothing sent, the dialog is still held");
+    if (core.emcon()) return err("EMCON is on: no ALE call is placed until it is off; nothing sent, still held");
+    GaleKey::Held h;
+    std::string why;
+    if (!gk.take_ale_call(id, h, &why)) return err(why);
+    // An operator claim with `to`: the controller tunes the channel, reads it
+    // back, and keys each frame of the call through gale-key, control local.
+    JsonWriter q;
+    q.begin_object()
+        .field("cmd", "claim")
+        .field("owner", "core")
+        .field("service", h.service)
+        .field("kind", "operator")
+        .field("to", h.item.to)
+        .field("channel", h.item.channel)
+        .end_object();
+    GaleKeyReply r = gk.ask_within(q.str(), kAleClaimMs);
+    if (!r.reached) {
+        core.note("ALE call to " + h.item.to + " not sent: " + no_frequency(r.reason));
+        return err(silence(r) + "; not sent: nothing is keyed, place the call again");
+    }
+    if (!r.answered) {
+        core.note("ALE call to " + h.item.to + ": the station controller took it and did not answer");
+        return err(silence(r) + "; it took the call: read ale_calls before calling again");
+    }
+    if (!r.ok) {
+        core.note("ALE call to " + h.item.to + " refused: " + refusal(r, "no reason given"));
+        return err(refusal(r, "it refused the call, and gave no reason") + "; nothing is keyed");
+    }
+    const std::string claim = str_of(r.body, "claim");
+    const JsonValue* g = member(r.body, "granted");
+    const bool granted = g && g->type == JsonValue::Type::Bool && g->b;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto& d = g_placed[&core];
+        d.push_front({claim, h.item.to, h.service, h.item.channel, now_text()});
+        while (d.size() > kAleCallsKept) d.pop_back();
+    }
+    core.note("ALE call to " + h.item.to + " (" + h.service + ", " + h.item.channel +
+              ") placed on the operator's y: claim " + claim + (granted ? ", granted" : ", waiting for the radio"));
+    JsonWriter w;
+    w.begin_object()
+        .field("ok", true)
+        .field("kind", "ale_call")
+        .field("claim", claim)
+        .field("to", h.item.to)
+        .field("service", h.service)
+        .field("channel", h.item.channel)
+        .field("granted", granted);
+    if (!granted) w.field("waiting", str_of(r.body, "waiting"));
+    w.end_object();
+    return w.str();
+}
+
+std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
+    const std::string id = req["prepare_id"];
+    if (id.empty()) return err("give prepare_id");
+    const GaleKey::StepDrop d = gk.cancel_ale_call(id);
+    if (d == GaleKey::StepDrop::other_connection)
+        return err("that ALE call was prepared on another connection: cancel it there; nothing sent");
+    JsonWriter w;
+    w.begin_object().field("ok", true).field("prepare_id", id).field("dropped", d == GaleKey::StepDrop::dropped).end_object();
+    return w.str();
+}
+
+// One call's state, from the controller's status: linked while status.linked
+// holds its claim; else the newest outcome status.ale.last gives for it;
+// else calling while a radio holds the claim, waiting while it is in line,
+// and ended with no outcome when the controller no longer has it.
+void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
+    std::string state, why, since;
+    if (const JsonValue* l = member(st, "linked"); l && l->is_array())
+        for (auto& e : l->arr)
+            if (str_of(e, "claim") == p.claim && !p.claim.empty()) {
+                state = "linked";
+                since = str_of(e, "since");
+                break;
+            }
+    if (state.empty())
+        if (const JsonValue* ale = member(st, "ale"); ale && ale->is_object())
+            if (const JsonValue* last = member(*ale, "last"); last && last->is_array())
+                for (auto& e : last->arr)
+                    if (str_of(e, "claim") == p.claim && !p.claim.empty()) {
+                        const std::string res = str_of(e, "result");
+                        state = res == "released" ? "ended" : res;
+                        why = str_of(e, "why");
+                        break;
+                    }
+    if (state.empty())
+        if (const JsonValue* rs = member(st, "radios"); rs && rs->is_array())
+            for (auto& e : rs->arr)
+                if (const JsonValue* c = member(e, "claim"); c && c->is_object() && str_of(*c, "claim") == p.claim)
+                    state = "calling";
+    if (state.empty())
+        if (const JsonValue* ws = member(st, "waiting"); ws && ws->is_array())
+            for (auto& e : ws->arr)
+                if (str_of(e, "claim") == p.claim) {
+                    state = "waiting";
+                    why = str_of(e, "why");
+                }
+    if (state.empty()) {
+        state = "ended";
+        why = "the station controller no longer holds it, and gave no outcome";
+    }
+    w.begin_object()
+        .field("claim", p.claim)
+        .field("to", p.to)
+        .field("service", p.service)
+        .field("channel", p.channel)
+        .field("placed", p.placed)
+        .field("state", state)
+        .field("why", why)
+        .field("since", since)
+        .end_object();
+}
+
+std::string calls_reply(Core& core, GaleKey& gk) {
+    JsonValue st;
+    std::string why;
+    if (!read_status(gk, st, &why)) return err(why);
+    std::deque<Placed> placed;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        placed = g_placed[&core];
+    }
+    JsonWriter w;
+    w.begin_object().field("ok", true);
+    const JsonValue* ale = member(st, "ale");
+    static const JsonValue none;
+    const JsonValue& a = ale && ale->is_object() ? *ale : none;
+    const JsonValue* run = member(a, "running");
+    w.begin_object("ale")
+        .field("radio", str_of(a, "radio"))
+        .field("running", run && run->type == JsonValue::Type::Bool && run->b)
+        .field("service", str_of(a, "service"))
+        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st))
+        .end_object();
+    w.begin_array("calls");
+    for (auto& p : placed) write_state(w, p, st);
+    w.end_array();
+    // Every link now, this station's calls and the calls it answered (labels only, never a dial).
+    w.begin_array("linked");
+    if (const JsonValue* l = member(st, "linked"); l && l->is_array())
+        for (auto& e : l->arr)
+            w.begin_object()
+                .field("to", str_of(e, "to"))
+                .field("role", str_of(e, "role"))
+                .field("service", str_of(e, "service"))
+                .field("channel", str_of(e, "channel"))
+                .field("since", str_of(e, "since"))
+                .end_object();
+    w.end_array();
+    // The calls to this station it answered or would not answer, newest first:
+    // status.ale.last's outcomes whose role is called (an answer is the
+    // controller's own claim; a refused answer has none).
+    w.begin_array("answers");
+    if (const JsonValue* last = member(a, "last"); last && last->is_array())
+        for (auto& e : last->arr) {
+            const std::string c = str_of(e, "claim");
+            bool mine = false;
+            for (auto& p : placed) mine = mine || (!c.empty() && p.claim == c);
+            if (mine || str_of(e, "role") != "called") continue;
+            w.begin_object()
+                .field("from", str_of(e, "to"))
+                .field("service", str_of(e, "service"))
+                .field("result", str_of(e, "result"))
+                .field("why", str_of(e, "why"))
+                .field("at", str_of(e, "at"))
+                .end_object();
+        }
+    w.end_array();
+    w.end_object();
+    return w.str();
+}
+
+std::string release_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    const std::string claim = req["claim"];
+    if (claim.empty()) return err("give claim");
+    std::string to;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        for (auto& p : g_placed[&core])
+            if (p.claim == claim) to = p.to;
+    }
+    if (to.empty()) return err("claim " + claim + " is not an ALE call placed here: nothing sent");
+    JsonWriter q;
+    q.begin_object().field("cmd", "release").field("claim", claim).end_object();
+    GaleKeyReply r = gk.ask_within(q.str(), kAleClaimMs);
+    if (!r.answered) return err(silence(r) + "; read ale_calls before ending it again");
+    if (!r.ok) return err(refusal(r, "it refused the release, and gave no reason"));
+    const JsonValue* rel = member(r.body, "released");
+    const bool released = rel && rel->type == JsonValue::Type::Bool && rel->b;
+    core.note("ALE call to " + to + ": the operator ended it (claim " + claim + ")");
+    JsonWriter w;
+    w.begin_object()
+        .field("ok", true)
+        .field("claim", claim)
+        .field("to", to)
+        .field("released", released)
+        .field("why", str_of(r.body, "why"))
+        .end_object();
+    return w.str();
+}
+
+}  // namespace
+
+bool ale_individual(const std::string& to) {
+    if (to.empty() || to.size() > 15) return false;
+    for (char c : to)
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+    return true;
+}
+
+bool is_ale_call(const std::string& cmd) {
+    return cmd == "ale_call_prepare" || cmd == "ale_call_confirm" || cmd == "ale_call_cancel" || cmd == "ale_calls" ||
+           cmd == "ale_call_release";
+}
+
+std::optional<std::string> handle_ale(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+    if (!is_ale_call(cmd)) return std::nullopt;
+    GaleKey* gk = core.gale_key();
+    if (!gk) return err(kNoController);
+    if (cmd == "ale_call_prepare") return prepare_reply(core, *gk, req);
+    if (cmd == "ale_call_confirm") return confirm_reply(core, *gk, req);
+    if (cmd == "ale_call_cancel") return cancel_reply(*gk, req);
+    if (cmd == "ale_call_release") return release_reply(core, *gk, req);
+    return calls_reply(core, *gk);
+}
+
+}  // namespace pna
