@@ -606,8 +606,8 @@ list.
 | `config/gpsd` and `config/chrony-draws.conf` | GPS and PPS time |
 | `alsa/asound.conf` | named devices for both ports, with dmix and dsnoop |
 | `alsa/yaesu-data.amixer` | starting codec levels for the 817/857/897 DATA jack, fed to `amixer -s` |
-| `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the tx-enabled interlock holds (through `draws-txwav --check`; `on --checked` skips it only under the tx lock, for an ALE answer), `off` always |
-| `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the tx-enabled interlock holds (`--check` tests it alone); plays through the held player, else aplay |
+| `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the operator's DUMMY LOAD attestation in tx-enabled holds (through `draws-txwav --check`; `on --checked` skips this second check only under the tx lock, for an ALE answer), `off` always |
+| `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the operator's DUMMY LOAD attestation in tx-enabled holds (`--check` tests it alone); plays through the held player, else aplay |
 | `bin/draws-txplay` | the transmit device held open, playing silence; plays each file `draws-txwav` hands it, and says when it started |
 | `bin/draws-send` | on the upstream host: copy one WAV to the Pi, verify it, and have the Pi send exactly that file (`--ale-answer` for an ALE answer frame) |
 | `bin/draws-setfreq` | set the frequency through rigctld and read frequency and mode back; only a frequency on the authorised list; never sets the mode |

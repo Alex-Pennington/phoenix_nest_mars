@@ -479,11 +479,11 @@ if grep -n -E 'draws-ptt|pinctrl|rigctl|4532|draws_left_tx|draws_right_tx|tx-ena
     fail "draws-rtp touches PTT, CAT or the transmit path"
 fi
 pass "draws-rtp names no PTT, CAT or transmit device"
-# The held player plays and nothing more: no PTT, no CAT, no interlock of its own.
+# The held player plays and nothing more: no PTT, no CAT, no DUMMY LOAD check of its own.
 if grep -n -E 'draws-ptt|pinctrl|rigctl|4532|tx-enabled|TX_ENABLE' "$HERE/bin/draws-txplay"; then
-    fail "draws-txplay touches PTT, CAT or the interlock"
+    fail "draws-txplay touches PTT, CAT or the DUMMY LOAD attestation"
 fi
-pass "draws-txplay names no PTT, CAT or interlock"
+pass "draws-txplay names no PTT, CAT or DUMMY LOAD attestation"
 
 # 13. CAT finder (pseudo-terminals as fake ports).
 if ! python3 -I "$HERE/tests/findcat-test.py" | sed 's/^/     /'; then fail "findcat tests"; fi

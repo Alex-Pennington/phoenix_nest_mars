@@ -173,12 +173,12 @@ TXFILE="$WORK/tx48k.wav"
 sox -q "$IN" -r 48000 -c 1 -b 16 -e signed-integer "$TXFILE" rate -v 48000
 
 WATCHDOG_PID=""
-TXPLAY_PID=""
+TXPLAY_CHILD=""
 unkey() {
     "$PTT" off >&2 || true
     if [[ -n "$WATCHDOG_PID" ]]; then kill "$WATCHDOG_PID" 2>/dev/null || true; fi
     # the held player drops the file as soon as this client's socket closes
-    if [[ -n "$TXPLAY_PID" ]]; then kill "$TXPLAY_PID" 2>/dev/null || true; fi
+    if [[ -n "${TXPLAY_CHILD:-}" ]]; then kill "$TXPLAY_CHILD" 2>/dev/null || true; fi
     rm -rf "$WORK"
 }
 trap unkey EXIT
@@ -229,7 +229,10 @@ try:
     s.settimeout(2.0)
     s.connect(path)
     fd = os.open(wav, os.O_RDONLY)
-    socket.send_fds(s, [b"LOAD\n"], [fd])
+    try:
+        socket.send_fds(s, [b"LOAD\n"], [fd])
+    except OSError:
+        pass  # a player that refused (busy) has said why and closed: its line is read below
     os.close(fd)
     s.settimeout(None)
     r = line(False)
@@ -260,6 +263,9 @@ elif [[ ! -S "$TXPLAY_SOCK" ]]; then
     HELD_WHY="no held player (no socket $TXPLAY_SOCK)"
 else
     coproc TXPLAY { exec 9>&- timeout --signal=KILL "$(( TX_MAX_SECONDS + 15 ))" python3 -I -c "$TXPLAY_PY" "$TXPLAY_SOCK" "$TXFILE"; }
+    # bash unsets TXPLAY_PID itself once it reaps the coprocess: keep our own copy
+    # shellcheck disable=SC2153  # set by coproc
+    TXPLAY_CHILD="$TXPLAY_PID"
     TXPLAY_IN="${TXPLAY[1]}"
     TXPLAY_OUT="${TXPLAY[0]}"
     line=""
@@ -269,8 +275,8 @@ else
     else
         HELD_WHY="the held player did not take the file: ${line#NO }"
         [[ -n "$line" ]] || HELD_WHY="the held player did not answer"
-        kill "$TXPLAY_PID" 2>/dev/null || true
-        TXPLAY_PID=""
+        kill "$TXPLAY_CHILD" 2>/dev/null || true
+        TXPLAY_CHILD=""
     fi
 fi
 if (( ! HELD )); then
