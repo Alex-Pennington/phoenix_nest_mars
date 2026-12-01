@@ -435,6 +435,51 @@ int main() {
         CHECK(ctl->acts() == 0);
     }
 
+    // ---- The operator's pick of channel (BOOK picks the channel; Alex, 2026-12-01; the calling station chooses
+    // the channel it calls on, MIL-STD-188-141B A.5.5.2.3): a channel of the service in the channel plan goes in
+    // the y and in the claim; any other is refused at the prepare, nothing asked; no pick is the send channel.
+    // A core with a station book: its channel plan is where a pick is looked up.
+    ctl->clear();
+    {
+        fs::create_directories(s.dir / "booked");
+        auto booked = make_core(s.dir / "booked", "STA-C");
+        booked->set_ops(std::make_shared<pna::Ops>("STA-C", (s.dir / "booked" / "STA-C.db").string()));
+        booked->set_gale_key(gk);
+        booked->start();
+        const std::string claim_was = ctl->replies["claim"], status_was = ctl->replies["status"];
+        ctl->replies["claim"] = R"({"ok":true,"claim":"C-2b3c","granted":true,"radio":"ft897d","linked":[]})";
+        ctl->replies["status"] = status();
+        CHECK(okv(parsed(api(*booked, R"({"cmd":"channel_put","name":"PRAC-TWO","service":"amateur"})"))));
+        auto prepare_on = [&](const std::string& ch) {
+            return parsed(api(*booked, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","channel":")" + ch + R"("})"));
+        };
+        pna::JsonValue v = prepare_on("PRAC-TWO");
+        CHECK(okv(v) && str(sub(v, "confirm"), "channel") == "PRAC-TWO");
+        clock.add(1);
+        v = parsed(confirm(*booked, str(v, "prepare_id")));
+        CHECK(okv(v) && str(v, "channel") == "PRAC-TWO");
+        CHECK(contains(ctl->last("claim"), R"("channel":"PRAC-TWO")"));
+        for (const char* bad : {"NOT-A-CHANNEL", "PRAC-NONE"}) {
+            ctl->clear();
+            v = prepare_on(bad);
+            CHECK(!okv(v) && contains(err_of(v), "is not a channel of amateur in the channel plan"));
+            CHECK(ctl->acts() == 0);
+        }
+        v = parsed(prepare(*booked));  // no pick: the controller's send channel, as before
+        CHECK(okv(v) && str(sub(v, "confirm"), "channel") == "PRAC-SEND");
+        api(*booked, R"({"cmd":"ale_call_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})");
+        booked->stop();
+        ctl->replies["claim"] = claim_was;
+        ctl->replies["status"] = status_was;
+    }
+    // A core with no station book takes no pick: refused, nothing asked.
+    ctl->clear();
+    {
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","channel":"PRAC-TWO"})"));
+        CHECK(!okv(v) && contains(err_of(v), "is not a channel of amateur in the channel plan"));
+        CHECK(ctl->acts() == 0);
+    }
+
     // ---- The web port runs the calls that wait on the controller off its reader.
     {
         CHECK(pna::web::waits_on_controller(R"({"cmd":"ale_call_prepare","rid":1})"));
