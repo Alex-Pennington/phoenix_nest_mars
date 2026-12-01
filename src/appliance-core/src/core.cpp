@@ -1986,7 +1986,12 @@ bool Core::requeue(const std::string& id, std::string* error) {
     const auto setup = service_setup(m->world);
     if (auto r = store_.out_receipt(id); r && setup && setup->delivery_close != DeliveryClose::FrameAck)
         return refuse(error, "receipted by " + r->by + " at " + utc_text(r->at) + ": it was delivered");
-    if (m->state != "failed" && m->state != "unacked" && m->state != "cancelled" && m->state != "held" &&
+    // A successful transmit result alone does not confirm a QSL-only hop.
+    // Permit explicit operator retry on that same ID so the receiver can deduplicate.
+    const bool awaiting_qsl = m->state == "sent" && setup && setup->circuit.qsl &&
+                              !setup->circuit.frame_ack && setup->delivery_close == DeliveryClose::Qsl &&
+                              store_.is_open_relay_copy(id, m->world);
+    if (!awaiting_qsl && m->state != "failed" && m->state != "unacked" && m->state != "cancelled" && m->state != "held" &&
         m->state != "expired" && m->state != "written")
         return refuse(error, id + " is " + m->state +
                                  "; only failed, unacked, cancelled, expired, written or held traffic can be requeued");
@@ -1996,7 +2001,7 @@ bool Core::requeue(const std::string& id, std::string* error) {
         return refuse(error, rt.refusal);
     overdue_.erase(id);
     if (m->state == "expired") no_expire_.insert(id);
-    store_.requeue(id, false);
+    store_.requeue(id, awaiting_qsl);
     // The operator's own from here: no standing grant keys it, only a y.
     store_.set_key_mode(id, "");
     key_retry_.erase(id);

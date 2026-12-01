@@ -120,6 +120,7 @@ struct Routed {
     int64_t due = 0;     // unix seconds
     bool processed = false;
     bool confirmed = false;
+    bool awaiting_qsl = false;
     std::string why;
 };
 

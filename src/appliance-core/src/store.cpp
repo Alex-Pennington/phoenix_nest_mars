@@ -231,6 +231,14 @@ bool Store::queue_relay(const Message& m, const RelayIntent& intent) {
     }
 }
 
+bool Store::is_open_relay_copy(const std::string& out_id, const std::string& service) {
+    Stmt table(db_, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bbs_routed'");
+    if (!table.step()) return false;
+    Stmt route(db_, "SELECT 1 FROM bbs_routed r JOIN messages incoming ON incoming.id = r.msg_id"
+                    " WHERE r.out_id = ? AND r.state = 'queued' AND incoming.world = ?");
+    return route.bind(1, out_id).bind(2, service).step();
+}
+
 bool Store::queue_misroute_draft(const Message& m, const std::string& input) {
     exec("BEGIN IMMEDIATE");
     try {

@@ -1329,6 +1329,8 @@ std::vector<Routed> Engine::routed(int limit) {
             r.confirmed = r.state == "queued" && setup &&
                 ((m->state == "acked" && setup->delivery_close != DeliveryClose::Qsl) ||
                  (setup->delivery_close != DeliveryClose::FrameAck && core_.out_receipt(m->id).has_value()));
+            r.awaiting_qsl = r.state == "queued" && !r.confirmed && m->state == "sent" && setup &&
+                             setup->delivery_close == DeliveryClose::Qsl && !setup->circuit.frame_ack;
         }
         out.push_back(r);
     }

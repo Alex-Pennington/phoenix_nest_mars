@@ -85,6 +85,7 @@ public:
         int64_t at;
     };
     bool queue_relay(const Message& message, const RelayIntent& intent);
+    bool is_open_relay_copy(const std::string& out_id, const std::string& service);
     bool queue_misroute_draft(const Message& message, const std::string& input);
     bool queue_auto_qsl(const Message& m, const std::string& input, int64_t at);
     bool has_auto_qsl_intent(const std::string& out_id, const std::string& service);

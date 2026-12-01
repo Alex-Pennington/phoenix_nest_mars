@@ -358,6 +358,12 @@ struct NetworkWire {
                     continue;
                 }
                 split_id = f.id;
+                if (split_fault == 'S') {
+                    ++transmissions[f.id];
+                    split_dropped = true;
+                    endpoints.at(packet.station).on_tx_done(true, "");
+                    continue;  // Sender sees success, receiver sees nothing.
+                }
                 if (split_fault == 'M') {
                     ++transmissions[f.id];
                     split_dropped = true;
@@ -653,8 +659,8 @@ void network(const fs::path& root) {
                 (info ? "INFO " + address(prefix, 'C') + "\r\n" : ""));
             return str(queue('B', svc, address(prefix, 'C'), body), "id");
         };
-        const auto qsl = [&](char from, char to, const std::string& number) {
-            if (prefix != 'M') return true;
+        const auto qsl = [&](char from, char to, const std::string& number, bool force = false) {
+            if (prefix != 'M' && !force) return true;
             const auto peer = address(prefix, to), me = address(prefix, from);
             return flag(queue(from, svc, peer, peer + "-CM DE " + me + "-CM//QSL _R_" +
                               address(prefix, 'B') + " #" + number + " 3331200/" + me + "  //1200K"), "ok");
@@ -769,6 +775,88 @@ void network(const fs::path& root) {
                "A06/A05", "only the routed destination closes; configured service drafts one notice");
         if (prefix == 'H')
             expect(outbound(at('C'), address('H', 'B')).empty(), "A06/A05", "operator-only service drafts no notice");
+
+        // Keep the original misroute policy and select the QSL-only circuit
+        // for the second service as well. The normal network already uses it for MARS.
+        if (prefix == 'H') {
+            auto ham_qsl = change(ham, "\"qsl\": false", "\"qsl\": true");
+            ham_qsl = change(ham_qsl, "\"frame_ack\": true", "\"frame_ack\": false");
+            ham_qsl = change(ham_qsl, "\"delivery_close\": \"frame_ack\"", "\"delivery_close\": \"qsl\"");
+            const auto qsl_tables = Services::from_texts({{"mars", mars}, {"amateur", ham_qsl}}, nullptr);
+            expect(qsl_tables->valid(svc), "A07", "load amateur QSL-only profile with its original misroute policy");
+            for (auto& [name, core] : nodes) core->set_services(qsl_tables);
+        }
+        const std::string silent_no = "0060";
+        expect(flag(route('C', svc, prefix, 'F', 'H'), "ok"), "A07", "restore a valid route to F");
+        wire.split_fault = 'S';
+        wire.split_dropped = false;
+        wire.split_id.clear();
+        const auto silent = put(silent_no, false);
+        const bool dropped = eventually([&] {
+            tick();
+            const auto leg = track('C', prefix, silent, 'F');
+            return wire.split_dropped && id_of(leg) == wire.split_id && flag(leg, "awaiting_qsl");
+        });
+        wire.split_fault = 0;
+        if (!expect(dropped, "A07", "silent frame loss leaves the successful transmit awaiting QSL")) continue;
+
+        const auto silent_d = id_of(track('C', prefix, silent, 'D'));
+        const auto silent_f = wire.split_id;
+        expect(eventually([&] { tick(); return arrived('G', 'D', silent_d); }) &&
+                   processed_locally(at('D'), id_of(track('G', prefix, silent_d, 'D'))) &&
+                   qsl('D', 'G', silent_no, true) && qsl('G', 'C', silent_no, true),
+               "A07/A04", "sibling reaches D and supplies its own QSL");
+        // Even a well-formed frame ACK for the right ID cannot close this circuit's obligation.
+        Frame unexpected;
+        unexpected.type = FrameType::Ack;
+        unexpected.id = silent_f;
+        unexpected.src = address(prefix, 'H');
+        unexpected.dst = address(prefix, 'C');
+        ModemDecode decode;
+        decode.bytes = encode(unexpected);
+        decode.source = "fixture link";
+        decode.service = svc;
+        decode.live = true;
+        wire.endpoints.at('C').on_decode(decode);
+        wire.endpoints.at('C').on_rx(decode.bytes);
+
+        const auto review_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+        while (std::chrono::steady_clock::now() < review_until) {
+            tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        const auto open = track('C', prefix, silent, 'F');
+        expect(flag(track('C', prefix, silent, 'D'), "confirmed") &&
+                   flag(open, "awaiting_qsl") && !flag(open, "confirmed") &&
+                   wire.transmissions[silent_f] == 1 && !flag(detail(at('H'), silent_f, "inbox"), "mine") &&
+                   (prefix == 'M' ? notice(silent_no) == 0 : outbound(at('C'), address('H', 'B')).empty()),
+               "A07/A05", "loss stays open for operator review without retry, frame ACK closure, or a misroute draft");
+        const auto retried = call(at('C'), {{"cmd", "requeue"}, {"id", silent_f}});
+        if (expect(flag(retried, "ok") && eventually([&] {
+                tick();
+                return wire.transmissions[silent_f] == 2 && arrived('H', 'F', silent_f);
+            }), "A07/A04", "operator retry reuses the original relay copy and reaches F")) {
+            const auto final = id_of(track('H', prefix, silent_f, 'F'));
+            expect(processed_locally(at('F'), final) &&
+                       flag(track('C', prefix, silent, 'F'), "awaiting_qsl") &&
+                       qsl('F', 'H', silent_no, true) && qsl('H', 'C', silent_no, true) &&
+                       eventually([&] {
+                tick();
+                return flag(track('H', prefix, silent_f, 'F'), "confirmed") &&
+                       flag(track('C', prefix, silent, 'F'), "confirmed");
+            }), "A07/A04", "F's own QSL closes each hop after retry");
+            size_t deliveries = 0;
+            const auto list = call(at('F'), {{"cmd", "list"}, {"limit", "1000"}});
+            if (const auto* rows = list.get("messages"))
+                for (const auto& row : rows->arr)
+                    deliveries += str(row, "direction") == "in" && str(row, "state") == "received" &&
+                                  str(row, "service") == svc &&
+                                  str(row, "body").find("#" + silent_no + " ") != std::string::npos;
+            expect(deliveries == 1 && legs('C', silent).size() == 2 &&
+                       id_of(track('C', prefix, silent, 'F')) == silent_f &&
+                       !flag(call(at('C'), {{"cmd", "requeue"}, {"id", silent_f}}), "ok"),
+                   "A07/R03", "one final copy and a confirmed leg cannot be retried");
+        }
     }
     expect(wire.invalid == 0, "A06/T02", "split traffic stays within its service and fixture topology");
     for (auto& [name, core] : nodes) {

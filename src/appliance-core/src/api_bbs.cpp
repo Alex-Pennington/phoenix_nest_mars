@@ -88,6 +88,7 @@ void write_routed(JsonWriter& w, const bbs::Routed& r) {
         .field("destinations", r.destinations)
         .field("next_hop", r.next_hop)
         .field("confirmed", r.confirmed)
+        .field("awaiting_qsl", r.awaiting_qsl)
         .field("rule", static_cast<long long>(r.rule))
         .field("state", r.state)
         .field("out_id", r.out_id)
