@@ -3598,19 +3598,26 @@ widens it only as each JITC call type is built). The service must be one the cor
 
 ### ale_call_prepare
 
-`{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}` →
+`{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}`, or with the operator's pick of channel,
+`{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>","channel":"<LABEL>"}` →
 
     {"ok":true,"prepare_id":"AC-0123456789abcdef","expires_s":120,
      "confirm":{"kind":"ale_call","to":"<ADDRESS>","service":"S","channel":"<LABEL>","control":"local"}}
 
-The core reads the controller's `status` and holds the y. `channel` is the controller's
-`send_channel` for the service: the call is placed there, and the claim names it. As with
+The core reads the controller's `status` and holds the y. `channel` is the channel the operator
+picked, when the request names one (BOOK picks the channel; Alex, 2026-12-01): the calling station
+chooses the channel it calls on (MIL-STD-188-141B A.5.5.2.3). It must be a channel of the service in
+this core's channel plan, by its label or designator, and the reply names it by its label; the
+controller checks it again as it checks every claim's channel, and tunes it before the call. Without
+a pick, `channel` is the controller's `send_channel` for the service, as before. Either way the call is
+placed there, and the claim names it. As with
 `key_prepare` on the controller link, the y is the core's own and no gale-key token is held. The
 dialog belongs to the connection that opened it, lasts 120 s, and is confirmed only there; a new
 prepare on the same connection drops the one before. Refused, with nothing held and no claim
 sent: no `service`, a `to` that is not an individual address, EMCON on, no controller socket set,
 a controller that does not answer, a controller whose `status.ale.radio` is null (no ALE link
-control: its `why`), and a service with no `send_channel`.
+control: its `why`), a service with no `send_channel` (when no channel is picked), and a picked
+channel that is not a channel of the service in the channel plan (or a core with no station book).
 
 ### ale_call_confirm
 

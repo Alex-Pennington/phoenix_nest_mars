@@ -9,6 +9,7 @@
 #include <ctime>
 #include <deque>
 #include <mutex>
+#include <optional>
 
 namespace pna {
 
@@ -115,10 +116,21 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     std::string why;
     if (!read_status(gk, st, &why)) return err(why + "; not prepared");
     if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
-    // The channel the controller would call on: the service's send channel. The
-    // claim names it, so the call goes where the y said.
-    const JsonValue* sc = member(st, "send_channel");
-    const std::string channel = sc ? str_of(*sc, service.c_str()) : std::string();
+    // The channel the call goes on. The operator may pick one of the service's channels (BOOK's pick; the
+    // calling station chooses the channel it calls on, MIL-STD-188-141B A.5.5.2.3): it must be a channel of
+    // the service in this core's channel plan, and the controller checks it again as it checks every claim's
+    // channel. Without a pick, the controller's send channel for the service, as before. The claim names it,
+    // so the call goes where the y said.
+    std::string channel;
+    if (const std::string pick = no_frequency(req["channel"]); !pick.empty()) {
+        std::optional<Channel> c = core.ops() ? core.ops()->channels().by_label(pick) : std::nullopt;
+        if (!c || c->world != service)
+            return err("channel `" + pick + "` is not a channel of " + service + " in the channel plan; not prepared");
+        channel = c->label.empty() ? c->name : c->label;
+    } else {
+        const JsonValue* sc = member(st, "send_channel");
+        channel = sc ? str_of(*sc, service.c_str()) : std::string();
+    }
     if (channel.empty())
         return err("the station controller names no send channel for " + service + ": no ALE call in it; not prepared");
     GaleKey::Held h;
