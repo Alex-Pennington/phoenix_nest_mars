@@ -202,6 +202,8 @@ public:
     // True when a frame to `call` is this station's: its call, or an address
     // in any service's identity file.
     bool is_own_address(const std::string& call) const;
+    // Formal addressee matching uses only the receiving service's identities.
+    bool is_own_address(const std::string& call, const std::string& service) const;
     // A QSL receipt back (docs/api.md, "A receipt back"): for a message of
     // ours, and the message a received receipt answers.
     std::optional<Store::OutReceipt> out_receipt(const std::string& out_id);

@@ -366,7 +366,8 @@ std::string usmtf_type(const std::vector<std::string>& text) {
     return "";
 }
 
-Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const BbsView& bv, const std::string& me) {
+Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const BbsView& bv, const Core& core) {
+    const auto& me = core.station();
     Item it;
     it.row = r;
     auto fi = flags.find(r.m.id);
@@ -407,7 +408,14 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
     const bool relayed = ri != bv.routed.end() && ri->second.first == "relayed";
     if (relayed) it.relay_state = "relayed";
     else if (queued) it.relay_state = "queued";
-    it.delivered = it.mine && it.f.done == "processed";
+    if (it.mine && it.f.done == "processed" && it.parsed) {
+        const auto local = [&](const acp127::Address& address) {
+            // In RI/PLA, the RI identifies the serving station and the PLA identifies the addressee.
+            return core.is_own_address(upper(trim(address.plain.empty() ? address.ri : address.plain)), r.m.world);
+        };
+        it.delivered = std::any_of(it.rm.to.begin(), it.rm.to.end(), local) ||
+                       std::any_of(it.rm.info.begin(), it.rm.info.end(), local);
+    }
     it.discarded = it.f.done == "discarded";
     it.processed = it.f.done == "processed" || ((queued || relayed) && ri->second.second);
     it.read = it.f.read_at != 0;
@@ -665,15 +673,13 @@ private:
 
 // ---- helpers for the calls ----
 
-std::string station_of(Core& core) { return core.station(); }
-
 std::vector<Item> items(Core& core, Db& db, const std::string& dir, int64_t below,
                         const std::function<bool(const Item&)>& keep, int limit) {
     auto flags = load_flags(db);
     BbsView bv = bbs_view(db);
     std::vector<Item> out;
     each_row(db, dir, below, [&](const Row& r) {
-        Item it = make_item(r, flags, bv, station_of(core));
+        Item it = make_item(r, flags, bv, core);
         if (keep(it)) out.push_back(std::move(it));
         return static_cast<int>(out.size()) < limit;
     });
@@ -925,7 +931,7 @@ std::string mark(Core& core, Db& db, std::map<std::string, std::string>& req) {
     }
     core.note_on(r->m.id, "marked " + st + " by the operator");
     auto flags = load_flags(db);
-    Item it = make_item(*r, flags, bbs_view(db), core.station());
+    Item it = make_item(*r, flags, bbs_view(db), core);
     JsonWriter w;
     w.begin_object().field("ok", true).field("id", r->m.id).field("state", it.label).end_object();
     return w.str();
@@ -1694,7 +1700,6 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
         while (s.step()) part_sent.insert(s.text(0));
     }
     const BbsView bv = bbs_view(db);
-    const std::string me = core.station();
     auto qsl_answered = [&](const std::string& id) {
         Stmt s(db.get(), "SELECT 1 FROM events WHERE text LIKE ? LIMIT 1");
         s.bind(1, "%(QSL " + id + ")%");
@@ -1723,7 +1728,7 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
             return true;
         }
         // Owed: processed, and it still takes a receipt (plain or framed, ours, none live).
-        if (f.done == "processed" && !f.qsl_at && make_item(r, flags, bv, me).takes_receipt &&
+        if (f.done == "processed" && !f.qsl_at && make_item(r, flags, bv, core).takes_receipt &&
             !qsl_answered(r.m.id)) {
             ++kept["owed_qsl"];
             return true;
@@ -1805,7 +1810,7 @@ void write_inbox_extras(JsonWriter& w, Core& core, const Message& m, bool read) 
         auto r = row_of(db, m.id);
         if (!r) return;
         auto flags = load_flags(db);
-        Item it = make_item(*r, flags, bbs_view(db), core.station());
+        Item it = make_item(*r, flags, bbs_view(db), core);
         w.begin_array("inbox");
         write_item(w, it);
         w.end_array();
