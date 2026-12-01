@@ -223,7 +223,7 @@ std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
 // from the newest outcome of the claim that carries
 // reply_ms (greybeard-ale docs/ale-link.md, "The reply's start"), else null.
 void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
-    std::string state, why, since;
+    std::string state, why, since, at;
     const JsonValue* reply = nullptr;
     if (const JsonValue* ale = member(st, "ale"); ale && ale->is_object() && !p.claim.empty())
         if (const JsonValue* last = member(*ale, "last"); last && last->is_array())
@@ -248,6 +248,7 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
                         const std::string res = str_of(e, "result");
                         state = res == "released" ? "ended" : res;
                         why = str_of(e, "why");
+                        at = str_of(e, "at");  // when the controller gave the outcome: the link's end, or the call's failure
                         break;
                     }
     if (state.empty())
@@ -275,6 +276,7 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .field("state", state)
         .field("why", why)
         .field("since", since)
+        .field("at", at)
         .raw("reply_ms", ms_text(reply ? member(*reply, "reply_ms") : nullptr))
         .raw("twr_ms", ms_text(reply ? member(*reply, "twr_ms") : nullptr))
         .raw("reply_early_ms", ms_text(reply ? member(*reply, "reply_early_ms") : nullptr))
@@ -335,6 +337,7 @@ std::string calls_reply(Core& core, GaleKey& gk) {
             w.begin_object()
                 .field("from", str_of(e, "to"))
                 .field("service", str_of(e, "service"))
+                .field("channel", str_of(e, "channel"))
                 .field("result", str_of(e, "result"))
                 .field("why", str_of(e, "why"))
                 .field("at", str_of(e, "at"));

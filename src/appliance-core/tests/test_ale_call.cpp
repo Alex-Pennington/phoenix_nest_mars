@@ -331,14 +331,18 @@ int main() {
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"linked","why":""}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         CHECK(str(v.get("calls")->arr[0], "state") == "failed" && str(v.get("calls")->arr[0], "why") == "no response");
-        // Ended (released); and with no outcome at all.
+        CHECK(str(v.get("calls")->arr[0], "at").empty());  // an outcome with no at: none
+        // Ended (released), with when the link ended (MAIN shows the drop and its time; MIL-STD-188-141B
+        // A.5.5.3.5); and with no outcome at all, no time.
         ctl->replies["status"] = status("[]",
-            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released"}])");
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released",)"
+            R"("at":"2099-12-31T15:02:00Z"}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
-        CHECK(str(v.get("calls")->arr[0], "state") == "ended");
+        CHECK(str(v.get("calls")->arr[0], "state") == "ended" && str(v.get("calls")->arr[0], "at") == "2099-12-31T15:02:00Z");
         ctl->replies["status"] = status();
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         CHECK(str(v.get("calls")->arr[0], "state") == "ended" && contains(str(v.get("calls")->arr[0], "why"), "no outcome"));
+        CHECK(str(v.get("calls")->arr[0], "at").empty());
         // Waiting in line.
         ctl->replies["status"] = status("[]", "[]", "[]",
                                         R"([{"claim":"C-1a2b","radio":"ft897d","service":"amateur","why":"the radio is busy"}])");
@@ -346,9 +350,9 @@ int main() {
         CHECK(str(v.get("calls")->arr[0], "state") == "waiting" && str(v.get("calls")->arr[0], "why") == "the radio is busy");
         // Calls to this station, answered or not: role called, never a call of ours.
         ctl->replies["status"] = status("[]",
-            R"([{"claim":null,"to":"STAC1","service":"amateur","role":"called","result":"refused",)"
+            R"([{"claim":null,"to":"STAC1","service":"amateur","channel":null,"role":"called","result":"refused",)"
             R"("why":"no standing grant for ale in service amateur","at":"2099-12-31T15:01:00Z"},)"
-            R"({"claim":"C-9","to":"STAC1","service":"amateur","role":"called","result":"linked","why":"",)"
+            R"({"claim":"C-9","to":"STAC1","service":"amateur","channel":"PRAC-SEND","role":"called","result":"linked","why":"",)"
             R"("answer_tx_ms":802.04,"answer_order_ms":3.1,"answer_gate_ms":63,"answer_send_ms":7,"answer_ptt_ms":175,)"
             R"("answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9,"unit_times":{"order":"x"}},)"
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","role":"caller","result":"failed","why":"no response"}])");
@@ -356,6 +360,8 @@ int main() {
         const pna::JsonValue* ans = v.get("answers");
         CHECK(ans && ans->arr.size() == 2 && str(ans->arr[0], "result") == "refused" && str(ans->arr[0], "from") == "STAC1");
         CHECK(contains(str(ans->arr[0], "why"), "no standing grant for ale"));
+        // The channel it was answered on (MAIN shows the link's channel); none for a call not answered.
+        CHECK(str(ans->arr[0], "channel").empty() && str(ans->arr[1], "channel") == "PRAC-SEND");
         // The answer phase by phase, as the controller timed it (greybeard-ale docs/ale-link.md, "The answer's
         // timing"): numbers to 0.1 ms, null where it gave none; a refused call has none.
         if (ans && ans->arr.size() == 2) {
