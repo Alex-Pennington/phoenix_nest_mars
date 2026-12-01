@@ -214,7 +214,7 @@ int main() {
     CHECK(row(after, s22) == nullptr);  // processed is hidden by default
     JsonValue withp = call(a, {{"cmd", "list"}, {"dir", "in"}, {"include_processed", "Y"}});
     CHECK(row(withp, s22) && str(*row(withp, s22), "state") == "PROC");
-    CHECK(row(withp, s22) && flag(*row(withp, s22), "delivered"));
+    CHECK(row(withp, s22) && !flag(*row(withp, s22), "delivered"));  // no TO or INFO
     p = call(a, {{"cmd", "pending"}});
     CHECK(num(p, "pending_count") == 2);
     CHECK(str(p, "last_processed") == s22);
@@ -527,14 +527,22 @@ int main() {
     // Relay state is separate from an operator's local delivery.
     {
         const auto file = (dir / "relay.db").string();
-        Core relay(CoreConfig{"TEST-RXA", file, 3, 1, false}, std::make_unique<LoopbackModem>(0));
+        CoreConfig config{"TEST-RXA", file, 3, 1, false};
+        const auto identity = dir / "relay-identity.txt";
+        std::ofstream(identity) << "TEST-RXH\nTEST-RXJ\n";
+        config.own_address_files["amateur"] = identity.string();
+        Core relay(config, std::make_unique<LoopbackModem>(0));
+        relay.set_services(test_services());
         Store store(file);
         Message m;
         m.id = "TEST-RXB-1";
         m.direction = "in";
         m.src = "TEST-RXB";
         m.dst = "TEST-RXA";
-        m.body = "TEST";
+        const std::string heading = "VZCZC\r\nRR TEST-RXA DE TEST-RXB #0011 3331200\r\n"
+                                    "R 291200Z NOV 2099\r\nFM TEST-RXB\r\n";
+        const std::string ending = "\r\nBT\r\nUNCLAS\r\nTEST\r\nBT\r\nNNNN\r\n";
+        m.body = heading + "TO TEST-RXA/TEST-RXC" + ending;
         m.state = "received";
         m.world = "mars";
         store.insert(m);
@@ -550,8 +558,9 @@ int main() {
                               "INSERT INTO bbs_routed VALUES('TEST-RXB-1','queued',0,'TEST-RXA-1');",
                            nullptr, nullptr, nullptr) == SQLITE_OK);
         sqlite3_close(db);
+        CHECK(ok(call(relay, {{"cmd", "mark"}, {"id", "TEST-RXB-1"}, {"state", "processed"}})));
         auto check_relay = [&](const std::string& state, const std::string& label) {
-            const auto list = call(relay, {{"cmd", "list"}, {"dir", "in"}, {"hide_delivered", "Y"}});
+            const auto list = call(relay, {{"cmd", "list"}, {"dir", "in"}, {"hide_delivered", "Y"}, {"include_processed", "Y"}});
             const auto* item = row(list, "TEST-RXB-1");
             CHECK(item && str(*item, "state") == label && str(*item, "relay_state") == state && !flag(*item, "delivered"));
         };
@@ -560,6 +569,24 @@ int main() {
         check_relay("queued", "QUEUED FOR RELAY");
         store.set_state(m.id, "acked");
         check_relay("relayed", "RELAYED");
+
+        const auto check_delivery = [&](const std::string& id, const std::string& address,
+                                        const std::string& service, bool delivered) {
+            Message incoming = m;
+            incoming.id = id;
+            incoming.direction = "in";
+            incoming.state = "received";
+            incoming.body = heading + address + ending;
+            incoming.world = service;
+            store.insert(incoming);
+            CHECK(ok(call(relay, {{"cmd", "mark"}, {"id", id}, {"state", "processed"}})));
+            const auto reply = call(relay, {{"cmd", "get"}, {"id", id}});
+            CHECK(ok(reply) && len(reply, "inbox") == 1 && flag(at(reply, "inbox", 0), "delivered") == delivered);
+        };
+        check_delivery("TEST-RXB-2", "TO TEST-RXA", "mars", true);
+        check_delivery("TEST-RXB-3", "INFO TEST-RXJ", "amateur", true);
+        check_delivery("TEST-RXB-4", "INFO TEST-RXJ", "mars", false);
+        check_delivery("TEST-RXB-5", "TO TEST-RXC\r\nXMT TEST-RXA", "mars", false);
     }
 
     // ---- reports: a message written to the outbox and not keyed yet is not SENT,

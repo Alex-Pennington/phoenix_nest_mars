@@ -347,6 +347,18 @@ bool Core::is_own_address(const std::string& call) const {
     return false;
 }
 
+bool Core::is_own_address(const std::string& call, const std::string& service) const {
+    if (call.empty()) return false;
+    const auto tables = std::atomic_load(&services_);
+    const Service* sv = tables ? tables->find(service) : nullptr;
+    if (!sv) return false;
+    const auto file = own_file(*sv, sv::paths());
+    if (file.empty()) return call == cfg_.station;
+    bool found = false;
+    const auto addresses = identity_addresses(file, &found);
+    return std::find(addresses.begin(), addresses.end(), call) != addresses.end();
+}
+
 std::string Core::call_service(const std::string& call, std::string* why) const {
     std::string c;
     for (char ch : call)
