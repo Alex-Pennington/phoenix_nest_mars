@@ -3064,7 +3064,9 @@ That answer is the result:
 - `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
   station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
   queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
-  again (see States).
+  again (see States). With ARQ (below, "ARQ on the ALE link"), the confirm means more: the far
+  station's client has it. The message still becomes `sent` the same way, because the message
+  engine does not change, and the log adds "delivered by the link (5066 ARQ)".
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.
@@ -3088,7 +3090,8 @@ no one waiting for its SIS answer. Nor has one whose answer did not come in time
 connection dropped. At start, at the deadline and at the drop, the core settles each such
 message from the controller's `status.last`, under the frame's sha256:
 
-- `result` `keyed`: `sent`, and the ack clock starts, as for a confirm.
+- `result` `keyed`, or `delivered` (ARQ: the far station's client has it): `sent`, and the ack clock
+  starts, as for a confirm.
 - `result` `refused`: `failed`, "not keyed: why", with the controller's `why`.
 - `result` `unknown` (gale-key has the order): the message waits, still `written`.
 - Not in `status.last`, or the frame is gone from the outbox: `failed`, with the error
@@ -3150,6 +3153,17 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   is no limit, and the answer is then waited for until it comes or the connection drops. Stage 1 makes no link, and the frame's
   header names the addressee, as on every path. Priority comes from the precedence, as in that
   document, and the time to live is `s5066-ttl` (600 s).
+- **ARQ on the ALE link.** While the controller's `status.linked` has an entry for the message's
+  service whose `to` is the message's station and whose `arq` is true, the request asks for ARQ
+  instead: transmission mode ARQ (0001), client delivery confirmation (10), in order (Figure
+  A-29). `arq` is true only while the controller's STANAG 5066 node (greybeard-ale
+  docs/station-controller.md, "The 5066 node") would take the message to that station's node on the
+  link now. The destination address stays the all-stations address: the core holds no 5066 node
+  address, and the controller names the far node from the station its ALE link reaches. Its
+  confirm comes when the far station's client has the message (A.2.1.7), and its `status.last`
+  says `delivered`. A reject is a reject, as above. With no such entry, or a controller that does
+  not answer the status read, the request is non-ARQ, as above. The core reads `status.linked`
+  once per request, at the submit.
 - **At most the bound MTU.** The MTU comes from S_BIND_ACCEPTED on the message's service
   socket: Annex A A.2.1.3 (7) says 2048 bytes for a general-purpose node, but the controller
   may give a different value. The core never cuts a frame into pieces on this link, because

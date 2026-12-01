@@ -535,6 +535,8 @@ private:
     // Reads the frame once and submits those bytes. With sha256 given (the
     // y's), bytes of another sha256 are not submitted.
     GaleKeyReply submit_sis(const KeyItem& it, bool automatic, const std::string& sha256);
+    // True while the controller's status.linked says ARQ for service's link to `to`.
+    bool linked_arq(const std::string& service, const std::string& to);
     // late: the answer of a request that had ended unanswered. It settles that
     // frame, waiting on status or already settled, and no other.
     void on_sis(const std::string& burst, const std::string& msg_id, const std::string& sha256, bool confirmed,

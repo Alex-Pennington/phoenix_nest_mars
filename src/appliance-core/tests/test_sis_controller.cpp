@@ -130,6 +130,7 @@ struct FakeController {
     std::vector<Req> reqs;
     std::vector<JsonValue> json;  // every local request
     std::vector<std::string> last;  // status.last entries, JSON text, newest first
+    std::string linked = "[]";      // status.linked, JSON text (greybeard-ale tools/arq_ctl.py adds arq)
     // status.heard (docs/api.md, In box, "reception"): the bursts gale-rx heard, newest first.
     struct Heard {
         long long seq = 0;
@@ -242,7 +243,7 @@ struct FakeController {
         w.end_array().end_object();
         std::string out = w.str();
         out.pop_back();  // the closing brace: "last" goes in by hand
-        out += ",\"last\":[";
+        out += ",\"linked\":" + linked + ",\"last\":[";
         for (size_t i = 0; i < last.size(); ++i) out += (i ? "," : "") + last[i];
         out += "],\"heard\":[";
         for (size_t i = 0; i < heard.size(); ++i) {
@@ -320,7 +321,7 @@ struct FakeController {
             .field("sha256", sha)
             .field("service", r.service)
             .field("channel", send_channel[r.service])
-            .field("result", confirm ? "keyed" : "refused")
+            .field("result", !confirm ? "refused" : r.p.service.tx_mode == s5066::kArq ? "delivered" : "keyed")
             .field("why", confirm ? std::string() : reject_why)
             .end_object();
         last.insert(last.begin(), e.str());
@@ -668,6 +669,32 @@ int main() {
             CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 24 && num(k, "room") == 22);
             CHECK(num(k, "resets_at") > 0);
             CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 12 && num(cap, "room") == 12);
+        }
+
+        // ---- ARQ while the controller's status.linked says it for the message's station: mode 1, client
+        // confirm; the confirm is delivered, and the message is sent as before (the message engine is unchanged)
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.linked = R"([{"radio":"ft897d","service":"amateur","to":"FARAM","role":"caller","arq":true},)"
+                       R"({"radio":"ft897d","service":"amateur","to":"OTHER","role":"caller","arq":false}])";
+        }
+        f.mode = "confirm";
+        const size_t r0 = f.count_reqs();
+        const std::string aq = s.written("FARAM", "ARQ ON THE LINK", "amateur");
+        s.y(aq);
+        CHECK(wait_for([&] { return s.state(aq) == "sent"; }, 5000));
+        CHECK(f.count_reqs() == r0 + 1);
+        CHECK(f.req(r0).p.service.tx_mode == s5066::kArq && f.req(r0).p.service.confirm == s5066::kClientConfirm);
+        CHECK(has(s.events_text(), "goes with ARQ: the controller's 5066 node, on the ALE link to FARAM"));
+        CHECK(has(s.events_text(), "delivered by the link (5066 ARQ)"));
+        // another station, or a link the controller does not say ARQ for: non-ARQ, as before
+        const std::string nq = s.written("OTHER", "NOT ARQ", "amateur");
+        s.y(nq);
+        CHECK(wait_for([&] { return s.state(nq) == "sent"; }, 5000));
+        CHECK(f.count_reqs() == r0 + 2 && f.req(r0 + 1).p.service.tx_mode == s5066::kNonArqBroadcast);
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.linked = "[]";
         }
 
         // ---- over 2048 bytes: refused before the y, nothing handed down
