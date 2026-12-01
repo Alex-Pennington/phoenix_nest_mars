@@ -3647,9 +3647,14 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
      "calls":[{"claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","placed":"...Z",
                "state":"linked","why":"","since":"...Z",
                "reply_ms":1043.5,"twr_ms":1306.7,"reply_early_ms":4.0,
-               "reply_unmeasured":["rx_path","tx_start"]}],
+               "reply_unmeasured":["rx_path","tx_start"],"reply_tx_start_ms":45.2,"reply_rx_path_ms":12.3}],
      "linked":[{"to":"<ADDRESS>","role":"caller","service":"S","channel":"<LABEL>","since":"...Z"}],
-     "answers":[{"from":"<ADDRESS>","service":"S","result":"refused","why":"...","at":"...Z"}]}
+     "answers":[{"from":"<ADDRESS>","service":"S","result":"linked","why":"","at":"...Z",
+                 "answer_tx_ms":802.0,"answer_order_ms":3.1,"answer_gate_ms":63.0,"answer_send_ms":7.0,
+                 "answer_ptt_ms":175.0,"answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9},
+                {"from":"<ADDRESS>","service":"S","result":"refused","why":"...","at":"...Z",
+                 "answer_tx_ms":null,"answer_order_ms":null,"answer_gate_ms":null,"answer_send_ms":null,
+                 "answer_ptt_ms":null,"answer_play_ms":null,"answer_sum_ms":null,"answer_rx_ms":null}]}
 
 - `calls`: the last 8 calls placed here, newest first, kept in memory (a restart forgets them).
   `state` is `linked` while `status.linked` holds the call's claim; otherwise the newest outcome
@@ -3661,17 +3666,27 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
   Appendix A, 10 Tw, 1306.7 ms); `reply_early_ms` is the most `reply_ms` can read early, and null
   when that is not bounded (the call's end was the key's, not its player's); `reply_unmeasured` names
   the terms not in it (greybeard-ale `docs/ale-link.md`, "The reply's start": `rx_path`, `tx_start`
-  or `tx_tail`, and `decoder_refine` or `first_word_lost` when they apply). All four come from the
-  newest outcome of the call in
+  or `tx_tail`, and `decoder_refine` or `first_word_lost` when they apply). `reply_tx_start_ms` and
+  `reply_rx_path_ms` are the late terms the controller measured, each only for a term named in
+  `reply_unmeasured` and null when it was not measured: the call's player start-up to its sound card's
+  start, and the receive path's least lag to ale-link (greybeard-ale `docs/ale-link.md`, "The reply's
+  start"). `reply_ms` is not moved by them. All six come from the newest outcome of the call in
   `status.ale.last` that carries `reply_ms`, so they stay after the link ends. Before the
-  controller gives them, `reply_ms`, `twr_ms` and `reply_early_ms` are null and `reply_unmeasured`
-  is empty. A row
-  is the contract's `AleCallState`.
+  controller gives them, `reply_ms`, `twr_ms`, `reply_early_ms` and the two measured terms are null
+  and `reply_unmeasured` is empty. A row is the contract's `AleCallState`.
 - `linked`: every link now, those this station called (`caller`) and those it answered (`called`).
 - `answers`: the controller's outcomes for calls to this station (`role` `called` in
   `status.ale.last`), newest first: `linked` when it answered, and `refused` when it would not
   answer, with the controller's why ("no standing grant for ale in service S: ..."), so the kiosk
-  shows a call it did not answer without the grant.
+  shows a call it did not answer without the grant. With each, the answer phase by phase as the
+  controller timed it, in ms, each from the stamp before it that was taken (greybeard-ale
+  `docs/ale-link.md`, "The answer's timing"): `answer_tx_ms` the call's decoded end to ale-link's
+  answer frame, `answer_order_ms` to the controller's order, `answer_gate_ms` to the DUMMY LOAD
+  attestation read back, `answer_send_ms` to draws-send's start and `answer_ptt_ms` to the Pi's PTT on
+  (a radio head, the Pi's clock), `answer_play_ms` to gale-key's player start, `answer_sum_ms` the
+  call's decoded end to the last of them, and `answer_rx_ms` the receive path's least lag to ale-link,
+  on the sender's clock. Each is null where the controller gave none; a refused call has none. A row
+  is the contract's `AleAnswer`.
 - `ale.why` says why there is no ALE link control (`ale.radio` empty).
 
 Labels and addresses only: no dial and no frequency. A controller that refuses or does not answer

@@ -217,8 +217,10 @@ std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
 // else calling while a radio holds the claim, waiting while it is in line,
 // and ended with no outcome when the controller no longer has it. With it,
 // where the called station's reply started after the call ended, Twr, the
-// most it can read early (null: not bounded), and the terms not in it: from
-// the newest outcome of the claim that carries
+// most it can read early (null: not bounded), the terms not in it, and the
+// late terms the controller measured (the call's player start-up to its sound
+// card's start, and the receive path's lag to ale-link; null: not measured):
+// from the newest outcome of the claim that carries
 // reply_ms (greybeard-ale docs/ale-link.md, "The reply's start"), else null.
 void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
     std::string state, why, since;
@@ -277,6 +279,8 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .raw("twr_ms", ms_text(reply ? member(*reply, "twr_ms") : nullptr))
         .raw("reply_early_ms", ms_text(reply ? member(*reply, "reply_early_ms") : nullptr))
         .raw("reply_unmeasured", terms_text(reply ? member(*reply, "reply_unmeasured") : nullptr))
+        .raw("reply_tx_start_ms", ms_text(reply ? member(*reply, "reply_tx_start_ms") : nullptr))
+        .raw("reply_rx_path_ms", ms_text(reply ? member(*reply, "reply_rx_path_ms") : nullptr))
         .end_object();
 }
 
@@ -318,7 +322,9 @@ std::string calls_reply(Core& core, GaleKey& gk) {
     w.end_array();
     // The calls to this station it answered or would not answer, newest first:
     // status.ale.last's outcomes whose role is called (an answer is the
-    // controller's own claim; a refused answer has none).
+    // controller's own claim; a refused answer has none). With each, the
+    // answer phase by phase as the controller timed it, in ms (greybeard-ale
+    // docs/ale-link.md, "The answer's timing"); null where it gave none.
     w.begin_array("answers");
     if (const JsonValue* last = member(a, "last"); last && last->is_array())
         for (auto& e : last->arr) {
@@ -331,8 +337,11 @@ std::string calls_reply(Core& core, GaleKey& gk) {
                 .field("service", str_of(e, "service"))
                 .field("result", str_of(e, "result"))
                 .field("why", str_of(e, "why"))
-                .field("at", str_of(e, "at"))
-                .end_object();
+                .field("at", str_of(e, "at"));
+            for (const char* k : {"answer_tx_ms", "answer_order_ms", "answer_gate_ms", "answer_send_ms", "answer_ptt_ms",
+                                  "answer_play_ms", "answer_sum_ms", "answer_rx_ms"})
+                w.raw(k, ms_text(member(e, k)));
+            w.end_object();
         }
     w.end_array();
     w.end_object();
