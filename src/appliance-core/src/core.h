@@ -104,6 +104,8 @@ struct SendOpts {
     std::string route_service;  // the service of the routing rule it goes on ("" none)
     std::string format;         // its compose format (procedure id), checked against the service's cipher lock ("" not named)
     bool enciphered = false;    // codress: only in a service whose table allows encryption
+    std::optional<Store::RelayIntent> relay;
+    std::string misroute_for;  // Source of an operator-held service-notice draft.
     std::string auto_qsl_for;  // Internal BBS intent to claim atomically with the send.
     int64_t auto_qsl_at = 0;
     static SendOpts in(std::string service, std::string channel = "", std::string format = "") {
@@ -160,6 +162,7 @@ public:
     // service is refused.
     void set_services(std::shared_ptr<const Services> s) { std::atomic_store(&services_, std::move(s)); }
     const Services* services() const { return std::atomic_load(&services_).get(); }
+    std::shared_ptr<const Service> service_setup(const std::string& name) const;
     std::shared_ptr<const Services> services_ptr() const { return std::atomic_load(&services_); }
 
     // The radio's channel as the station controller reports it (gale_key.h);

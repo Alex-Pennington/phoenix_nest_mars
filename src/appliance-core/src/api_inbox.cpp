@@ -204,23 +204,29 @@ struct BbsView {
     std::map<std::string, std::string> receipt_for;
 };
 
-BbsView bbs_view(Db& db) {
+BbsView bbs_view(Db& db, const Core& core) {
     BbsView v;
     if (db.has("bbs_qsl")) {
         Stmt s(db.get(), "SELECT msg_id, by FROM bbs_qsl ORDER BY at, by");
         while (s.step()) v.qsl[s.text(0)].push_back(s.text(1));
     }
     if (db.has("bbs_routed")) {
-        const std::string receipt = db.has("out_receipts")
-            ? " OR EXISTS (SELECT 1 FROM out_receipts q JOIN messages receipt ON receipt.id = q.receipt_msg_id"
-              " WHERE q.out_id = outgoing.id AND receipt.world = incoming.world)"
-            : "";
-        Stmt s(db.get(), ("SELECT r.msg_id, CASE WHEN r.state = 'queued' AND"
-                          " (outgoing.state = 'acked'" + receipt + ") THEN 'relayed' ELSE r.state END, r.processed"
-                          " FROM bbs_routed r JOIN messages incoming ON incoming.id = r.msg_id"
-                          " LEFT JOIN messages outgoing ON outgoing.id = r.out_id AND outgoing.world = incoming.world"
-                          " AND outgoing.direction = 'out'").c_str());
-        while (s.step()) v.routed[s.text(0)] = {s.text(1), s.i64(2) != 0};
+        Stmt rows(db.get(), "SELECT r.msg_id, r.state, r.processed, incoming.world, outgoing.state,"
+                            " EXISTS (SELECT 1 FROM out_receipts q JOIN messages receipt ON receipt.id = q.receipt_msg_id"
+                            " WHERE q.out_id = outgoing.id AND receipt.world = incoming.world)"
+                            " FROM bbs_routed r JOIN messages incoming ON incoming.id = r.msg_id"
+                            " LEFT JOIN messages outgoing ON outgoing.id = r.out_id AND outgoing.world = incoming.world"
+                            " AND outgoing.direction = 'out'");
+        while (rows.step()) {
+            std::string state = rows.text(1);
+            const auto setup = core.service_setup(rows.text(3));
+            if (state == "queued" && setup) {
+                const bool frame = rows.text(4) == "acked" && setup->delivery_close != DeliveryClose::Qsl;
+                const bool qsl = rows.i64(5) != 0 && setup->delivery_close != DeliveryClose::FrameAck;
+                if (frame || qsl) state = "relayed";
+            }
+            v.routed[rows.text(0)] = {state, rows.i64(2) != 0};
+        }
     }
     if (db.has("frame_acks")) {
         Stmt s(db.get(), "SELECT msg_id, state, reason FROM frame_acks");
@@ -431,7 +437,8 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
         auto rc = bv.receipts.find(r.m.id);
         if (rc != bv.receipts.end()) it.receipt_id = rc->second;
         // As qsl send=Y gates it: received for us (mine), ACP 127 form, no live receipt.
-        it.takes_receipt = it.mine && it.parsed && it.receipt_id.empty();
+        const auto setup = core.service_setup(r.m.world);
+        it.takes_receipt = it.mine && it.parsed && it.receipt_id.empty() && setup && setup->circuit.qsl;
         auto rf = bv.receipt_for.find(r.m.id);
         if (rf != bv.receipt_for.end()) it.receipt_for = rf->second;
     } else {
@@ -676,7 +683,7 @@ private:
 std::vector<Item> items(Core& core, Db& db, const std::string& dir, int64_t below,
                         const std::function<bool(const Item&)>& keep, int limit) {
     auto flags = load_flags(db);
-    BbsView bv = bbs_view(db);
+    BbsView bv = bbs_view(db, core);
     std::vector<Item> out;
     each_row(db, dir, below, [&](const Row& r) {
         Item it = make_item(r, flags, bv, core);
@@ -931,7 +938,7 @@ std::string mark(Core& core, Db& db, std::map<std::string, std::string>& req) {
     }
     core.note_on(r->m.id, "marked " + st + " by the operator");
     auto flags = load_flags(db);
-    Item it = make_item(*r, flags, bbs_view(db), core);
+    Item it = make_item(*r, flags, bbs_view(db, core), core);
     JsonWriter w;
     w.begin_object().field("ok", true).field("id", r->m.id).field("state", it.label).end_object();
     return w.str();
@@ -1699,7 +1706,7 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
         Stmt s(db.get(), "SELECT sent_id FROM part_asks WHERE sent_id <> ''");
         while (s.step()) part_sent.insert(s.text(0));
     }
-    const BbsView bv = bbs_view(db);
+    const BbsView bv = bbs_view(db, core);
     auto qsl_answered = [&](const std::string& id) {
         Stmt s(db.get(), "SELECT 1 FROM events WHERE text LIKE ? LIMIT 1");
         s.bind(1, "%(QSL " + id + ")%");
@@ -1810,7 +1817,7 @@ void write_inbox_extras(JsonWriter& w, Core& core, const Message& m, bool read) 
         auto r = row_of(db, m.id);
         if (!r) return;
         auto flags = load_flags(db);
-        Item it = make_item(*r, flags, bbs_view(db), core);
+        Item it = make_item(*r, flags, bbs_view(db, core), core);
         w.begin_array("inbox");
         write_item(w, it);
         w.end_array();

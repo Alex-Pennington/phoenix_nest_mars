@@ -167,6 +167,25 @@ void Core::stop() {
     modem_->stop();
 }
 
+namespace {
+bool formal_ack_body(const std::string& body) {
+    std::istringstream lines(body);
+    for (std::string line; std::getline(lines, line);) {
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == std::string::npos) continue;
+        for (char& c : line) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (line.compare(start, 13, "MSGID/AKNLDG/") == 0) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::shared_ptr<const Service> Core::service_setup(const std::string& name) const {
+    const auto tables = services_ptr();
+    const Service* service = tables ? tables->find(name) : nullptr;
+    return service ? std::shared_ptr<const Service>(tables, service) : nullptr;
+}
+
 std::string Core::submit(const std::string& to, char prec, const std::string& body, std::string* error,
                          const SendOpts& o) {
     auto fail = [&](const std::string& e) {
@@ -195,7 +214,17 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
         if (std::string why = compose::format_refusal(o.format, rt.service, sv->encryption); !why.empty())
             return fail("refused: " + why);
     }
-    const bool held = o.held;
+    const auto setup = service_setup(rt.service);
+    if (!setup) return fail(no_table(rt.service));
+    if (prec == 'Z' && !setup->flash_allowed) return fail("FLASH is disabled for service " + rt.service);
+    if (!setup->circuit.qsl) {
+        acp201::Chat chat;
+        if (acp201::parse(body, chat, nullptr) && chat.kind == acp201::Kind::Receipt)
+            return fail("QSL is disabled for service " + rt.service);
+    }
+    if (!setup->circuit.formal_ack && formal_ack_body(body))
+        return fail("formal acknowledgment is disabled for service " + rt.service);
+    const bool held = o.held || (prec == 'Z' && setup->hold_flash);
     // The source is the service's own address, never a station-wide one.
     std::string why_no_address;
     const std::string source = service_address(rt.service, &why_no_address);
@@ -214,7 +243,11 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.body = body;
     m.state = held ? "held" : "queued";
     m.created_at = m.updated_at = now_utc();
-    if (o.auto_qsl_for.empty()) {
+    if (o.relay) {
+        if (!store_.queue_relay(m, *o.relay)) return fail("relay intent is not due in its service");
+    } else if (!o.misroute_for.empty()) {
+        if (!store_.queue_misroute_draft(m, o.misroute_for)) return fail("misroute notice already drafted");
+    } else if (o.auto_qsl_for.empty()) {
         store_.insert(m);
     } else if (!store_.queue_auto_qsl(m, o.auto_qsl_for, o.auto_qsl_at)) {
         return fail("automatic QSL is already queued or its intent is missing");
@@ -383,7 +416,7 @@ namespace {
 // Whether a service's table allows an automatic mode; "ack" is the core's own
 // ACKs and answers: its `acks`, or (until stage 5 sets `acks`) machine answers.
 bool table_allows(const Service& sv, const std::string& mode) {
-    if (mode == "ack") return sv.acks_traffic() || sv.allows("machine");
+    if (mode == "ack") return sv.circuit.frame_ack && (sv.acks_traffic() || sv.allows("machine"));
     return sv.allows(mode);
 }
 std::string mode_words(const std::string& mode) {
@@ -441,6 +474,14 @@ std::string Core::heard_service(const ModemDecode& d) {
 std::string Core::submit_codress(const std::string& to, char prec, const std::string& codress,
                                  const std::string& clear, const std::string& key, std::string* error,
                                  const SendOpts& o) {
+    if (formal_ack_body(clear)) {
+        const auto route = route_for(o.service, to, o.channel, o.route_service);
+        const auto setup = service_setup(route.service);
+        if (route.ok && setup && !setup->circuit.formal_ack) {
+            if (error) *error = "formal acknowledgment is disabled for service " + route.service;
+            return "";
+        }
+    }
     SendOpts oc = o;
     oc.enciphered = true;
     if (oc.format.empty()) oc.format = "ACP127_CODRESS";
@@ -891,6 +932,12 @@ void Core::tick() {
         next = store_.next_to_send(now_utc());
     }
     if (!next) return;
+    const auto setup = service_setup(next->world);
+    if (next->prec == 'Z' && setup && !setup->flash_allowed) {
+        store_.set_state(next->id, "failed", "FLASH is disabled for this service");
+        log(next->id, "refused at the air: FLASH is disabled for this service");
+        return;
+    }
     // The airtime point: the route function again, with the message's own
     // service and channel, so a book entry changed since it was queued is caught.
     if (Route rt = route_for(next->world.empty() ? std::string("(none)") : next->world, next->dst, next->channel);
@@ -1023,7 +1070,9 @@ void Core::handle_tx_done(bool ok, const std::string& err) {
         }
         // Only our own frames and CP's chat form are answered on the air.
         const bool cp_chat = plain && f.body.compare(0, 5, "chat|") == 0;
-        const bool awaits = !is_broadcast(f.dst) && cfg_.send_acks && (!plain || cp_chat);
+        const auto setup = now_m ? service_setup(now_m->world) : nullptr;
+        const bool awaits = setup && setup->circuit.frame_ack && !is_broadcast(f.dst) &&
+                            cfg_.send_acks && (!plain || cp_chat);
         store_.mark_sent(f.id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0);
         if (is_broadcast(f.dst)) log(f.id, "sent to all stations, no ack expected");
         else if (plain && !cp_chat) log(f.id, "sent as plain text; this link has no ack on the air");
@@ -1433,7 +1482,9 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     }
     const bool plain = m->link == "plain" || (!is_broadcast(m->dst) && store_.link_format(m->dst) == "plain");
     const bool cp_chat = plain && m->body.compare(0, 5, "chat|") == 0;
-    const bool awaits = !is_broadcast(m->dst) && cfg_.send_acks && (!plain || cp_chat);
+    const auto setup = service_setup(m->world);
+    const bool awaits = setup && setup->circuit.frame_ack && !is_broadcast(m->dst) &&
+                        cfg_.send_acks && (!plain || cp_chat);
     store_.mark_sent(m->id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0);
     // The Transport ack clock (QSL, resend) starts here, at the key's result.
     if (is_broadcast(m->dst)) log(m->id, burst + " " + kd + ": sent to all stations, no ack expected");
@@ -1699,7 +1750,7 @@ void Core::handle_rx(const std::string& bytes) {
                     log(f.id, "refused ACK match from " + f.src + ": inbound service " +
                                   (rx_service_.empty() ? "(unknown)" : rx_service_) + " differs from outbound service " +
                                   (m->world.empty() ? "(unknown)" : m->world));
-                } else {
+                } else if (const auto setup = service_setup(rx_service_); setup && setup->circuit.frame_ack) {
                     heard(f.src);
                     if (m->state != "acked") {
                         store_.set_state(f.id, "acked");
@@ -1751,7 +1802,8 @@ void Core::handle_rx(const std::string& bytes) {
         // A QSL receipt in a frame: its body is the chat line (Transport).
         receipt_in(f.id, f.body);
         // Nobody acks a broadcast: every station on the net would answer at once.
-        if (cfg_.send_acks && !to_all) {
+        const auto setup = service_setup(rx_service_);
+        if (cfg_.send_acks && !to_all && (!setup || setup->circuit.frame_ack)) {
             Answer a;
             a.f.type = FrameType::Ack;
             a.f.id = f.id;
@@ -1886,6 +1938,9 @@ bool Core::release(const std::string& id, std::string* error) {
     auto m = store_.get(id);
     if (!m || m->direction != "out") return refuse(error, "no message " + id + " of ours");
     if (m->state != "held") return refuse(error, id + " is " + m->state + ", not held");
+    const auto setup = service_setup(m->world);
+    if (m->prec == 'Z' && setup && !setup->flash_allowed)
+        return refuse(error, "FLASH is disabled for service " + m->world);
     // The route function, with the message's own service and channel.
     if (Route rt = route_for(m->world.empty() ? std::string("(none)") : m->world, m->dst, m->channel); !rt.ok)
         return refuse(error, rt.refusal);
@@ -1928,7 +1983,8 @@ bool Core::requeue(const std::string& id, std::string* error) {
     auto m = store_.get(id);
     if (!m || m->direction != "out") return refuse(error, "no message " + id + " of ours");
     // Delivered end to end (Transport): nothing is owed, so it never goes again.
-    if (auto r = store_.out_receipt(id))
+    const auto setup = service_setup(m->world);
+    if (auto r = store_.out_receipt(id); r && setup && setup->delivery_close != DeliveryClose::FrameAck)
         return refuse(error, "receipted by " + r->by + " at " + utc_text(r->at) + ": it was delivered");
     if (m->state != "failed" && m->state != "unacked" && m->state != "cancelled" && m->state != "held" &&
         m->state != "expired" && m->state != "written")
@@ -2006,7 +2062,8 @@ void Core::heard(const std::string& who) {
     size_t again = 0;
     for (auto& m : un) {
         if (waits_for_y(m.id)) continue;  // the operator's requeue sends it, never the core by itself
-        if (store_.out_receipt(m.id)) continue;  // receipted: delivered end to end, never sent again by itself
+        const auto setup = service_setup(m.world);
+        if (setup && setup->delivery_close != DeliveryClose::FrameAck && store_.out_receipt(m.id)) continue;
         Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
         if (!rt.ok && !rt.no_table) {
             store_.set_state(m.id, "failed", rt.refusal);
@@ -2169,6 +2226,8 @@ void Core::cut_loose(bool flush) {
 void Core::receipt_in(const std::string& rid, const std::string& text) {
     acp201::Chat c;
     if (!acp201::parse(text, c, nullptr) || c.kind != acp201::Kind::Receipt) return;
+    const auto setup = service_setup(rx_service_);
+    if (!setup || !setup->circuit.qsl) return;
     const std::string from = up_call(first_word(c.from));
     if (auto done = store_.receipt_for(rid)) {
         auto m = store_.get(done->out_id);
@@ -2251,8 +2310,9 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     }
     const int64_t at = now_utc();
     if (!store_.add_out_receipt({hit->id, rid, from, at})) return;
-    const bool dropped = store_.stop_resend(hit->id);
-    log(hit->id, "receipted by " + from + " at " + utc_text(at) + ": resends stopped" +
+    const bool closes = setup->delivery_close != DeliveryClose::FrameAck;
+    const bool dropped = closes && store_.stop_resend(hit->id);
+    log(hit->id, "receipted by " + from + " at " + utc_text(at) + (closes ? ": resends stopped" : ": link ACK still required") +
                      (dropped ? " (the resend the ack timer queued is dropped)" : "") + "; receipt " + rid);
     log(rid, "the receipt for " + hit->id + ", our message to " + hit->dst);
 }

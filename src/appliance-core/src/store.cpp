@@ -67,6 +67,8 @@ Store::Store(const std::string& path, bool durable) {
         "CREATE TABLE IF NOT EXISTS events ("
         " ts INTEGER NOT NULL, msg_id TEXT, text TEXT NOT NULL)");
     exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS bbs_misroute (msg_id TEXT NOT NULL, service TEXT NOT NULL,"
+         " out_id TEXT NOT NULL, PRIMARY KEY(msg_id, service))");
     exec("CREATE TABLE IF NOT EXISTS bbs_auto_qsl (msg_id TEXT NOT NULL, service TEXT NOT NULL,"
          " dst TEXT NOT NULL, body TEXT NOT NULL, due INTEGER NOT NULL, out_id TEXT NOT NULL DEFAULT '',"
          " PRIMARY KEY (msg_id, service))");
@@ -203,6 +205,45 @@ void Store::insert(const Message& m) {
     s.bind(9, m.created_at).bind(10, m.updated_at).bind(11, m.next_try_at).bind(12, m.last_error);
     s.bind(13, m.world).bind(14, m.channel).bind(15, m.link);
     s.step();
+}
+
+bool Store::queue_relay(const Message& m, const RelayIntent& intent) {
+    exec("BEGIN IMMEDIATE");
+    try {
+        Stmt claim(db_, "UPDATE bbs_routed SET state = 'queued', out_id = ?, ale_pos = ?, processed = ?, why = ''"
+                        " WHERE msg_id = ? AND state = 'due' AND EXISTS"
+                        " (SELECT 1 FROM messages WHERE id = bbs_routed.msg_id AND world = ?)");
+        claim.bind(1, m.id).bind(2, static_cast<int64_t>(intent.position))
+             .bind(3, static_cast<int64_t>(intent.processed)).bind(4, intent.input).bind(5, m.world).step();
+        const bool claimed = sqlite3_changes(db_) == 1;
+        if (claimed) {
+            insert(m);
+            set_key_mode(m.id, "routing");
+            Stmt(db_, "INSERT INTO bbs_auto(at, kind, msg_id) VALUES (?, 'route', ?)")
+                .bind(1, intent.at).bind(2, m.id).step();
+            Stmt(db_, "DELETE FROM bbs_auto WHERE at < ?").bind(1, intent.at - 7 * 86400).step();
+        }
+        exec("COMMIT");
+        return claimed;
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+}
+
+bool Store::queue_misroute_draft(const Message& m, const std::string& input) {
+    exec("BEGIN IMMEDIATE");
+    try {
+        Stmt claim(db_, "INSERT OR IGNORE INTO bbs_misroute (msg_id, service, out_id) VALUES (?, ?, ?)");
+        claim.bind(1, input).bind(2, m.world).bind(3, m.id).step();
+        const bool claimed = sqlite3_changes(db_) == 1;
+        if (claimed) insert(m);
+        exec("COMMIT");
+        return claimed;
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
 }
 
 bool Store::queue_auto_qsl(const Message& m, const std::string& input, int64_t at) {

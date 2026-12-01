@@ -78,6 +78,14 @@ public:
     int64_t next_counter(const std::string& key, int64_t wrap);
 
     void insert(const Message& m);
+    struct RelayIntent {
+        std::string input;
+        int position;
+        bool processed;
+        int64_t at;
+    };
+    bool queue_relay(const Message& message, const RelayIntent& intent);
+    bool queue_misroute_draft(const Message& message, const std::string& input);
     bool queue_auto_qsl(const Message& m, const std::string& input, int64_t at);
     bool has_auto_qsl_intent(const std::string& out_id, const std::string& service);
     bool exists(const std::string& id);

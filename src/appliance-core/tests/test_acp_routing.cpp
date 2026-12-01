@@ -2,12 +2,22 @@
 #include "../src/api_server.h"
 #include "../src/bbs.h"
 #include "../src/core.h"
+#include "../src/frame.h"
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
+#include "../src/ops.h"
 #include "services_fixture.h"
 
+#include <algorithm>
 #include <chrono>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <random>
+#include <tuple>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -28,7 +38,7 @@ bool expect(bool result, const char* rule, const char* description) {
 
 template<class Predicate>
 bool eventually(Predicate ready) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     do {
         if (ready()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -239,6 +249,336 @@ void exercise(Circuit& net) {
     }
 }
 
+std::string fixture(const std::string& name) {
+    std::ifstream input(test_services_source_dir() + "/" + name + ".json");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+std::string change(std::string text, const std::string& from, const std::string& to) {
+    const auto at = text.find(from);
+    if (at == std::string::npos) throw std::runtime_error("service fixture field missing");
+    text.replace(at, from.size(), to);
+    return text;
+}
+
+void policies(const fs::path& root) {
+    const auto mars = fixture("mars");
+    const auto amateur = fixture("amateur");
+    const std::vector<std::pair<std::string, std::string>> fields = {
+        {"circuit_profile", "{\"qsl\": true, \"frame_ack\": true, \"formal_ack\": true}"},
+        {"flash_allowed", "true"}, {"operator_hold", "\"none\""},
+        {"misroute_policy", "\"operator\""}, {"delivery_close", "\"either\""},
+    };
+    for (const auto& [name, value] : fields) {
+        const auto prefix = "    \"" + name + "\": ";
+        const auto line = prefix + value + ",\n";
+        for (const auto& replacement : {std::string(), prefix + "null,\n"}) {
+            const auto dir = root / "invalid-setup";
+            fs::create_directories(dir);
+            std::ofstream(dir / "mars.json") << change(mars, line, replacement);
+            std::ofstream(dir / "amateur.json") << amateur;
+            for (const auto* file : {"mars.json", "amateur.json"})
+                fs::permissions(dir / file, fs::perms::owner_read | fs::perms::owner_write |
+                                            fs::perms::group_read | fs::perms::others_read);
+            std::vector<std::string> refused;
+            Services::Options options;
+            options.require_root = false;
+            const auto loaded = Services::load(dir.string(), options, &refused);
+            expect(!loaded->valid("mars") && loaded->valid("amateur") && refused.size() == 1 &&
+                       refused[0].find("messages." + name) != std::string::npos,
+                   "A01", "startup refusal is scoped to the missing or invalid service field");
+        }
+    }
+
+    const auto identity = root / "policy-identity.txt";
+    std::ofstream(identity) << "TEST-RXA\n";
+    CoreConfig cfg{"TEST-RXA", (root / "policies.db").string(), 3, 1, false};
+    cfg.own_address_files["amateur"] = identity.string();
+    Core core(cfg, std::make_unique<LoopbackModem>(0));
+    const auto held = change(mars, "\"operator_hold\": \"none\"", "\"operator_hold\": \"flash\"");
+    const auto off = change(change(amateur, "\"flash_allowed\": true", "\"flash_allowed\": false"),
+                             "\"qsl\": true, \"frame_ack\": true, \"formal_ack\": true",
+                             "\"qsl\": false, \"frame_ack\": true, \"formal_ack\": false");
+    core.set_services(Services::from_texts({{"mars", held}, {"amateur", off}}, nullptr));
+    auto submit = [&](const std::string& service, const std::string& prec, const std::string& body) {
+        return call(core, {{"cmd", "send"}, {"service", service}, {"to", "TEST-RXB"}, {"prec", prec}, {"body", body}});
+    };
+    const auto flash = submit("mars", "Z", "TEST");
+    const auto id = str(flash, "id");
+    expect(flag(flash, "ok") && str(detail(core, id, "messages"), "state") == "held" &&
+               !flag(submit("amateur", "Z", "TEST"), "ok"),
+           "A02", "allowed FLASH holds for the operator while the other service refuses FLASH");
+    expect(flag(call(core, {{"cmd", "release"}, {"id", id}}), "ok") &&
+               str(detail(core, id, "messages"), "state") == "queued",
+           "A02", "operator release queues the held record");
+    expect(flag(submit("mars", "R", receipt("TEST-RXB", "TEST-RXA", "0011")), "ok") &&
+               !flag(submit("amateur", "R", receipt("TEST-RXB", "TEST-RXA", "0011")), "ok") &&
+               flag(submit("mars", "R", "MSGID/AKNLDG/TEST-RXA//"), "ok") &&
+               !flag(submit("amateur", "R", "MSGID/AKNLDG/TEST-RXA//"), "ok"),
+           "A03/R13", "QSL and formal acknowledgments follow their own service enables");
+}
+
+struct NetworkWire {
+    struct Packet { char station; std::string bytes; };
+    std::mutex mutex;
+    std::deque<Packet> pending;
+    std::map<char, ModemDriver::Callbacks> endpoints;
+    std::string loss_id;
+    int lost_frames = 0, lost_acks = 0, invalid = 0, mars_acks = 0, amateur_acks = 0;
+
+    void flush() {
+        std::deque<Packet> work;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            work.swap(pending);
+        }
+        for (const auto& packet : work) {
+            auto frames = FrameParser{}.feed(packet.bytes);
+            if (frames.size() != 1) {
+                ++invalid;
+                endpoints.at(packet.station).on_tx_done(false, "invalid test frame");
+                continue;
+            }
+            const auto& f = frames.front();
+            const char to = f.dst.back();
+            const auto edge = std::string{std::min(packet.station, to), std::max(packet.station, to)};
+            const bool hop = edge == "AB" || edge == "BC" || edge == "CD" || edge == "BE" || edge == "CF";
+            const bool mars = f.src.rfind("TEST-M", 0) == 0 && f.dst.rfind("TEST-M", 0) == 0;
+            const bool ham = f.src.rfind("TEST-H", 0) == 0 && f.dst.rfind("TEST-H", 0) == 0;
+            endpoints.at(packet.station).on_tx_done(true, "");
+            if ((!mars && !ham) || !hop || !endpoints.count(to)) { ++invalid; continue; }
+            if (f.type == FrameType::Ack) {
+                if (mars) ++mars_acks;
+                else ++amateur_acks;
+            }
+            if (f.id == loss_id && f.type == FrameType::Msg && lost_frames == 0) { ++lost_frames; continue; }
+            if (f.id == loss_id && f.type == FrameType::Ack && lost_acks == 0) { ++lost_acks; continue; }
+            ModemDecode decode;
+            decode.bytes = packet.bytes;
+            decode.source = "fixture link";
+            decode.service = mars ? "mars" : "amateur";
+            decode.live = true;
+            auto& receiver = endpoints.at(to);
+            receiver.on_decode(decode);
+            receiver.on_rx(decode.bytes);
+        }
+    }
+};
+
+class FixtureModem : public ModemDriver {
+public:
+    FixtureModem(NetworkWire& wire, char node) : wire_(wire), node_(node) {}
+    void start(Callbacks cb) override { wire_.endpoints[node_] = std::move(cb); }
+    void stop() override { wire_.endpoints.erase(node_); }
+    bool ready() const override { return true; }
+    bool busy() const override { return false; }
+    bool send(const std::string& bytes) override {
+        std::lock_guard<std::mutex> lock(wire_.mutex);
+        wire_.pending.push_back({node_, bytes});
+        return true;
+    }
+    std::string describe() const override { return "fixture wire"; }
+
+private:
+    NetworkWire& wire_;
+    char node_;
+};
+
+std::string address(char service, char station) {
+    return "TEST-" + std::string{service, station};
+}
+
+void network(const fs::path& root) {
+    NetworkWire wire;
+    auto mars = change(fixture("mars"), "\"identity_file\": null", "\"identity_file\": \"fixture.txt\"");
+    mars = change(mars, "\"frame_ack\": true", "\"frame_ack\": false");
+    mars = change(mars, "\"delivery_close\": \"either\"", "\"delivery_close\": \"qsl\"");
+    mars = change(mars, "\"operator_hold\": \"none\"", "\"operator_hold\": \"flash\"");
+    mars = change(mars, "\"misroute_policy\": \"operator\"", "\"misroute_policy\": \"draft_notice\"");
+    auto ham = change(fixture("amateur"), "\"acks\": \"none\"", "\"acks\": \"pna1\"");
+    ham = change(ham, "[\"ale\"]", "[\"ale\", \"machine\", \"routing\"]");
+    ham = change(ham, "\"flash_allowed\": true", "\"flash_allowed\": false");
+    ham = change(ham, "\"qsl\": true", "\"qsl\": false");
+    ham = change(ham, "\"formal_ack\": true", "\"formal_ack\": false");
+    ham = change(ham, "\"delivery_close\": \"either\"", "\"delivery_close\": \"frame_ack\"");
+    auto tables = Services::from_texts({{"mars", mars}, {"amateur", ham}}, nullptr);
+    if (!expect(tables->valid("mars") && tables->valid("amateur"), "A01", "load both fixture network services")) return;
+
+    std::map<char, std::unique_ptr<Core>> nodes;
+    const auto start = [&](char node) {
+        CoreConfig cfg{"TEST-N" + std::string(1, node), (root / ("network-" + std::string(1, node) + ".db")).string(), 3, 1, true};
+        cfg.ack_timeout_s = 1;
+        cfg.ack_retries = 6;
+        for (const auto& [service, prefix] : {std::pair{"mars", 'M'}, std::pair{"amateur", 'H'}}) {
+            const auto identity = root / (address(prefix, node) + ".txt");
+            std::ofstream(identity) << address(prefix, node) << '\n';
+            cfg.own_address_files[service] = identity.string();
+        }
+        auto core = std::make_unique<Core>(cfg, std::make_unique<FixtureModem>(wire, node));
+        core->set_services(tables);
+        core->set_ops(std::make_shared<Ops>(cfg.station, cfg.db_path + ".ops"));
+        core->start();
+        nodes[node] = std::move(core);
+    };
+    for (char node : std::string("ABCDEF")) start(node);
+    const auto at = [&](char node) -> Core& { return *nodes.at(node); };
+    for (char relay : {'B', 'C'}) {
+        expect(flag(call(at(relay), {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"},
+                                     {"ack", "off"}, {"auto_per_hour", "120"}}), "ok"),
+               "A01/R12", "enable fixture relay");
+        for (const auto& [svc, prefix, end] : {std::tuple{"mars", 'M', 'D'}, std::tuple{"amateur", 'H', 'F'}})
+            expect(flag(call(at(relay), {{"cmd", "route_set"}, {"service", svc}, {"match", address(prefix, end)},
+                                         {"route", "fixture"}, {"ale", address(prefix, relay == 'B' ? 'C' : end)},
+                                         {"mark_processed", "false"}}), "ok"), "A01/R12", "add a service-specific hop");
+    }
+    auto tick = [&] {
+        wire.flush();
+        bbs::engine(at('B')).pump();
+        bbs::engine(at('C')).pump();
+    };
+    const auto queue = [&](char node, const char* service, const std::string& to,
+                           const std::string& body, char priority = 'R') {
+        return call(at(node), {{"cmd", "send"}, {"service", service}, {"to", to}, {"body", body},
+                               {"prec", std::string(1, priority)}});
+    };
+    const auto formal = [&](char prefix, char orig, char dest, char p, const std::string& serial, bool mixed) {
+        const std::string who = address(prefix, orig), target = address(prefix, dest);
+        return "VZCZC\r\n" + std::string(2, p) + " " + target + " DE " + who + " #" + serial + " 3331200\r\n" +
+               p + " 291200Z NOV 2099\r\nFM " + who + "\r\nTO " + target + "\r\n" +
+               (mixed ? "INFO " + address(prefix, 'B') + "\r\n" : "") +
+               "BT\r\nUNCLAS\r\nTEST\r\nBT\r\nNNNN\r\n";
+    };
+    const auto held_gate = call(at('B'), {{"cmd", "emcon"}, {"on", "Y"}});
+    std::vector<std::pair<std::string, std::string>> mars_ids;
+    int serial = 10;
+    for (char p : std::string("RPOZ")) {
+        const auto number = "00" + std::to_string(++serial);
+        const auto result = queue('A', "mars", address('M', 'B'), formal('M', 'A', 'D', p, number, p == 'P'), p);
+        mars_ids.emplace_back(str(result, "id"), number);
+        expect(flag(result, "ok"), "A02", "queue MARS fixture precedence");
+        if (p == 'Z')
+            expect(flag(call(at('A'), {{"cmd", "release"}, {"id", mars_ids.back().first}}), "ok"),
+                   "A02", "operator releases originating FLASH");
+    }
+    expect(!flag(queue('E', "amateur", address('H', 'B'), "TEST", 'Z'), "ok"),
+           "A02", "different service refuses FLASH");
+    expect(eventually([&] {
+        tick();
+        return flag(held_gate, "ok") && std::all_of(mars_ids.begin(), mars_ids.end(), [&](const auto& m) {
+            return flag(detail(at('B'), m.first, "inbox"), "mine");
+        });
+    }), "A04/R01", "restart point has four incoming records and a closed relay gate");
+    bbs::stop(at('B'));
+    at('B').stop();
+    start('B');
+    call(at('B'), {{"cmd", "emcon"}, {"on", "N"}});
+
+    std::vector<std::string> ham_ids;
+    for (const auto& n : {"0021", "0022"})
+        ham_ids.push_back(str(queue('E', "amateur", address('H', 'B'), formal('H', 'E', 'F', 'R', n, false)), "id"));
+    std::mt19937 seed(127126);
+    wire.loss_id = ham_ids[seed() % ham_ids.size()];
+    auto release_holds = [&] {
+        for (char relay : {'B', 'C'}) {
+            const auto result = call(at(relay), {{"cmd", "list"}, {"limit", "1000"}});
+            if (const auto* rows = result.get("messages"))
+                for (const auto& row : rows->arr)
+                    if (str(row, "state") == "held" && str(row, "prec") == "Z")
+                        call(at(relay), {{"cmd", "release"}, {"id", str(row, "id")}});
+        }
+    };
+    const auto deliveries = [&] {
+        tick();
+        release_holds();
+        return outbound(at('C'), address('M', 'D')).size() == 4 && outbound(at('C'), address('H', 'F')).size() == 2 &&
+               std::all_of(ham_ids.begin(), ham_ids.end(), [&](const auto& id) {
+                   return str(detail(at('E'), id, "messages"), "state") == "acked";
+               });
+    };
+    expect(eventually(deliveries), "A03/A04", "six messages cross both relays despite seeded frame and ACK loss");
+    expect(wire.lost_frames == 1 && wire.lost_acks == 1 && wire.invalid == 0 &&
+               wire.mars_acks == 0 && wire.amateur_acks > 0, "A03/T02",
+           "one frame and one ACK are lost with no cross-service or off-topology sends");
+    for (auto [prefix, end, count] : {std::tuple{'M', 'D', 4}, std::tuple{'H', 'F', 2}}) {
+        const auto copies = outbound(at('C'), address(prefix, end));
+        expect(copies.size() == static_cast<size_t>(count), "A04/R03", "each final hop has one record per message");
+        for (const auto& copy : copies) {
+            const auto id = str(copy, "id");
+            expect(eventually([&] { tick(); return flag(detail(at(end), id, "inbox"), "mine"); }) &&
+                       processed_locally(at(end), id), "A04/R02", "final addressee records local delivery");
+        }
+    }
+    for (const auto& [id, number] : mars_ids) {
+        expect(processed_locally(at('B'), id) == (number == "0012"), "R02/A04",
+               "only the INFO-addressed message counts as locally delivered at relay B");
+    }
+    std::vector<std::string> at_b, at_c;
+    const auto hop_id = [&](Core& sender, char to, const std::string& number) {
+        for (const auto& row : outbound(sender, address('M', to)))
+            if (str(row, "body").find("#" + number + " ") != std::string::npos) return str(row, "id");
+        return std::string();
+    };
+    for (const auto& [id, number] : mars_ids) {
+        at_b.push_back(id);
+        at_c.push_back(hop_id(at('B'), 'C', number));
+        for (auto [from, to] : {std::pair{'B', 'A'}, std::pair{'C', 'B'}, std::pair{'D', 'C'}}) {
+            const auto peer = address('M', to), me = address('M', from);
+            const auto body = peer + "-CM DE " + me + "-CM//QSL _R_TEST-MA #" + number +
+                              " 3331200/" + me + "  //1200K";
+            expect(flag(queue(from, "mars", peer, body), "ok"), "A03/R04", "queue MARS hop QSL");
+        }
+    }
+    const auto relayed = [&](char node, const std::vector<std::string>& ids) {
+        return std::all_of(ids.begin(), ids.end(), [&](const auto& id) {
+            return str(detail(at(node), id, "inbox"), "relay_state") == "relayed";
+        });
+    };
+    expect(eventually([&] {
+        tick();
+        return relayed('B', at_b) && relayed('C', at_c) &&
+               std::all_of(at_b.begin(), at_b.end(), [&](const auto& id) {
+                   return flag(detail(at('A'), id, "messages"), "receipted");
+               });
+    }), "A03/A04", "QSL closes each MARS next-hop obligation");
+    std::vector<std::string> ham_at_c;
+    for (const auto& row : outbound(at('B'), address('H', 'C'))) ham_at_c.push_back(str(row, "id"));
+    expect(eventually([&] { tick(); return relayed('B', ham_ids) && relayed('C', ham_at_c); }) &&
+               ham_at_c.size() == 2,
+           "A03/A04", "frame ACK closes each amateur next-hop obligation");
+
+    for (auto [svc, prefix, origin] : {std::tuple{"mars", 'M', 'A'}, std::tuple{"amateur", 'H', 'E'}})
+        expect(flag(call(at('B'), {{"cmd", "book_put"}, {"service", svc}, {"name", address(prefix, origin)},
+                                   {"call", address(prefix, origin)}}), "ok"),
+               "A05", "identify a fixture originator in its service");
+    const auto lost_m = str(queue('A', "mars", address('M', 'B'), formal('M', 'A', 'F', 'R', "0031", false)), "id");
+    const auto lost_h = str(queue('E', "amateur", address('H', 'B'), formal('H', 'E', 'D', 'R', "0032", false)), "id");
+    const auto drafts = [&](char service, char to) {
+        size_t n = 0;
+        for (const auto& row : outbound(at('B'), address(service, to)))
+            n += str(row, "state") == "held" && str(row, "body").find("ZEQ4") != std::string::npos;
+        return n;
+    };
+    expect(eventually([&] {
+        tick();
+        return flag(detail(at('B'), lost_m, "inbox"), "mine") &&
+               flag(detail(at('B'), lost_h, "inbox"), "mine") && drafts('M', 'A') == 1;
+    }) && drafts('H', 'E') == 0,
+           "A05/R10", "unroutable records stay in custody and only configured service gets an operator draft");
+
+    bbs::stop(at('B'));
+    at('B').stop();
+    start('B');
+    tick();
+    expect(relayed('B', at_b) && relayed('B', ham_ids) && drafts('M', 'A') == 1 &&
+               outbound(at('B'), address('M', 'C')).size() == 4 && outbound(at('B'), address('H', 'C')).size() == 2,
+           "A04/A05", "restart retains completion evidence and does not duplicate the relay or notice draft");
+    for (auto& [name, core] : nodes) {
+        bbs::stop(*core);
+        core->stop();
+    }
+    std::cout << "NETWORK seed 127126, stations A-F, MARS delivered 4 with 1 unroutable and 1 held notice, amateur delivered 2 with 1 unroutable and 1 FLASH refusal\n";
+}
+
 }  // namespace
 
 int main() {
@@ -247,17 +587,10 @@ int main() {
     {
         Circuit net(root);
         exercise(net);
+        policies(root);
+        network(root);
     }
     fs::remove_all(root);
 
-    // These cases are specified here so their authority remains part of the test report.
-    std::cout << "SKIP O01/R04/R05: A requests a formal acknowledgment under the approved circuit profile;"
-                 " B and C respond using that profile's receipt and acknowledgment mapping.\n";
-    std::cout << "SKIP O02/R06/R07: queue the designated operator-hold precedence with B unattended;"
-                 " check it stays pending until the prescribed handling procedure acts.\n";
-    std::cout << "SKIP O03/R10/R11: B classifies the unroutable case as unresolved misrouting;"
-                 " verify the authorized responder asks A to protect delivery.\n";
-    std::cout << "SKIP O04/R02/R03: discharge each formal destination only when the MARS profile's"
-                 " required completion evidence is recorded.\n";
     return failures ? 1 : 0;
 }

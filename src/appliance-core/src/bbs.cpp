@@ -2,6 +2,7 @@
 
 #include "acp201.h"
 #include "codress.h"
+#include "compose.h"
 #include "core.h"
 #include "crypto.h"
 #include "frame.h"
@@ -768,8 +769,8 @@ void Engine::count_auto(const std::string& kind, const std::string& id) {
     d.bind(1, clock_() - 7 * 86400);
     d.step();
     // Its standing mode (gale_key.h): its burst is keyed under that grant,
-    // only while the mode is on. Automatic QSL sets its mode in the queue transaction.
-    core_.set_key_mode(id, kind == "route" ? "routing" : "machine");
+    // only while the mode is on. Relays and automatic QSL set theirs in their queue transactions.
+    core_.set_key_mode(id, "machine");
 }
 
 // Queues one automatic answer if the gate allows. Returns its id, or "".
@@ -1055,7 +1056,7 @@ Routed Engine::route_one(const Held& m, const Rule& r, const Settings&, bool dry
     Stmt s(db_, "INSERT OR IGNORE INTO bbs_routed (msg_id, rule, state, due, at, why) VALUES (?, ?, 'due', ?, ?, ?)");
     s.bind(1, m.id).bind(2, r.id).bind(3, rt.due).bind(4, clock_()).bind(5, rt.why);
     s.step();
-    if (rt.due <= clock_()) send_routed(rt);
+    if (sqlite3_changes(db_) == 1 && rt.due <= clock_()) send_routed(rt);
     return rt;
 }
 
@@ -1118,6 +1119,9 @@ bool Engine::send_routed(Routed& rt) {
     for (int pos = std::max(0, rt.ale_pos); pos < static_cast<int>(rule->ale.size()) && id.empty(); ++pos) {
         dst = rule->ale[pos];
         err.clear();
+        SendOpts opts = SendOpts::in(rule->world);
+        opts.route_service = rule->world;
+        opts.relay = Store::RelayIntent{rt.msg_id, pos, rule->mark_processed, clock_()};
         if (!rule->key.empty() && !codress::is_codress(body)) {
             // Our own cipher only (the cipher slot), as compose_send does.
             std::string ind = resolve_key(core_.keyring(), rule->key), secret, out;
@@ -1126,15 +1130,11 @@ bool Engine::send_routed(Routed& rt) {
             } else if (!codress::encipher(*core_.cipher(), body, ind, secret, out, &err)) {
                 // err says why
             } else {
-                SendOpts o = SendOpts::in(rule->world);
-                o.route_service = rule->world;
-                id = core_.submit_codress(dst, prec, out, body, ind, &err, o);
+                id = core_.submit_codress(dst, prec, out, body, ind, &err, opts);
             }
             crypto::wipe(secret);
         } else {
-            SendOpts o = SendOpts::in(rule->world);
-            o.route_service = rule->world;
-            id = core_.submit(dst, prec, body, &err, o);
+            id = core_.submit(dst, prec, body, &err, opts);
         }
         if (id.empty()) {
             refusals += (refusals.empty() ? "" : "; ") + dst + ": " + err;
@@ -1152,12 +1152,10 @@ bool Engine::send_routed(Routed& rt) {
         core_.note("BBS: routing " + rt.msg_id + " by rule " + std::to_string(rule->id) + " refused: " + rt.why);
         return false;
     }
-    count_auto("route", id);
     rt.state = "queued";
     rt.out_id = id;
     rt.processed = rule->mark_processed;
     rt.why = "";
-    save();
     core_.note("BBS: routed " + rt.msg_id + " by rule " + std::to_string(rule->id) + " (" + rule->route +
                "), queued as " + id + " for " + dst + " (ALE address " + std::to_string(rt.ale_pos + 1) + " of " +
                std::to_string(rule->ale.size()) + "); ALE call order " + join(rule->ale, ",") +
@@ -1321,7 +1319,9 @@ void Engine::process(const std::string& id) {
     // Traffic: auto QSL for plain traffic (it gets no ack on the air), then routing.
     received::Message rm;
     if (!received::parse(h.body, rm, nullptr)) return;
-    if (h.state == "received" && s.machine_mode && s.ack == "auto" && id.compare(0, 6, "PLAIN-") == 0) {
+    const auto setup = core_.service_setup(answer_service_);
+    if (setup && setup->circuit.qsl && h.state == "received" && s.machine_mode && s.ack == "auto" &&
+        id.compare(0, 6, "PLAIN-") == 0) {
         acp201::Chat r;
         std::string to = s.ack_to.empty() ? strip_cm(rm.originator.empty() ? h.src : rm.originator) : s.ack_to;
         int64_t now = clock_();
@@ -1352,7 +1352,36 @@ void Engine::process(const std::string& id) {
     if (s.routing && h.src != me) {
         if (!held_for(h, s, guard())) return;
         auto rs = rules();
-        if (auto r = rule_for(h, rs, s)) route_one(h, *r, s, false);
+        if (auto r = rule_for(h, rs, s)) {
+            route_one(h, *r, s, false);
+        } else if (h.state == "received" && setup && setup->misroute_policy == MisroutePolicy::DraftNotice &&
+                   !rm.routing.empty() && (!rm.to.empty() || !rm.info.empty()) && rm.warnings.empty()) {
+            const auto local = [&](const acp127::Address& addr) {
+                return core_.is_own_address(upper(trim(addr.plain.empty() ? addr.ri : addr.plain)), setup->name);
+            };
+            if (std::any_of(rm.to.begin(), rm.to.end(), local) ||
+                std::any_of(rm.info.begin(), rm.info.end(), local)) return;
+            const auto origin = strip_cm(first_word_of(rm.originator));
+            if (origin.empty() || rm.serial.empty() || rm.time_filed.empty() ||
+                core_.call_service(origin) != setup->name || !core_.auto_refusal(h.src, setup->name, "routing").empty())
+                return;
+            SendOpts opts = SendOpts::in(setup->name);
+            opts.held = true;
+            opts.misroute_for = h.id;
+            compose::Context context;
+            context.station = core_.service_address(setup->name);
+            if (context.station.empty()) return;
+            const compose::Draft draft{"SVC", "16L_P2P_ABBR",
+                {{"routing", origin}, {"prec", "R"}, {"refs", origin + " #" + rm.serial + " " + rm.time_filed},
+                 {"svc_text", "ZEQ4 REQUEST ORIGINATOR PROTECT DELIVERY"}}};
+            const auto preview = compose::check(draft, context);
+            if (!preview.ready || preview.serial_counter.empty()) return;
+            compose::Serials serials;
+            serials.station_serial = static_cast<int>(core_.next_counter(preview.serial_counter, preview.serial_wrap));
+            const auto notice = compose::check(draft, context, serials);
+            if (notice.ready && !core_.submit(origin, notice.prec, notice.message, nullptr, opts).empty())
+                core_.note_on(h.id, "no route in its service: service notice held for operator");
+        }
     }
 }
 
@@ -1442,7 +1471,8 @@ void Engine::next_ale() {
         if (!m || (m->state != "failed" && m->state != "unacked" && m->state != "expired")) continue;
         // Receipted: delivered end to end, whatever its link state. Its copy is
         // not cancelled and the next address is not called (docs/api.md, BBS).
-        if (auto r = core_.out_receipt(q.out_id)) {
+        const auto setup = core_.service_setup(m->world);
+        if (auto r = core_.out_receipt(q.out_id); r && setup && setup->delivery_close != DeliveryClose::FrameAck) {
             if (told_receipted_.insert(q.out_id).second)
                 core_.note("BBS: routed " + q.msg_id + " was receipted by " + r->by + " (" + q.out_id +
                            "): delivered, so the rule's next ALE address is not called");

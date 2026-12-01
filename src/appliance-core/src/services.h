@@ -29,6 +29,15 @@
 
 namespace pna {
 
+enum class DeliveryClose { Qsl, FrameAck, Either };
+enum class MisroutePolicy { Operator, DraftNotice };
+
+struct CircuitProfile {
+    bool qsl = false;
+    bool frame_ack = false;
+    bool formal_ack = false;
+};
+
 struct Service {
     std::string name;  // the table's `service`
     std::string display_name;
@@ -45,6 +54,11 @@ struct Service {
     double id_interval_s = 0, id_margin_s = 0, id_wpm = 0;  // keying.station_id, when set
     int keys_per_hour = 0;                     // keying.keys_per_hour: the controller's hourly key cap
     std::string id_form;
+    CircuitProfile circuit;
+    bool flash_allowed = false;
+    bool hold_flash = false;
+    MisroutePolicy misroute_policy = MisroutePolicy::Operator;
+    DeliveryClose delivery_close = DeliveryClose::Qsl;
     std::string acks;                          // messages.acks: "none", or how the core ACKs
     long long reference_old_s = 0;             // messages.reference_old_s
     bool names_private = false;                // messages.names_private

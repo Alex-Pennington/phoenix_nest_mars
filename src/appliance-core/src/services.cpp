@@ -24,7 +24,7 @@ namespace {
 // value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr };
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, CircuitProfile, Ignored, OptStr };
 
 struct Col {
     const char* key;
@@ -56,6 +56,11 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"encryption", K::Bool},
           {"key_source", K::StrOrNull},
           {"acks", K::Str},
+          {"circuit_profile", K::CircuitProfile},
+          {"flash_allowed", K::Bool},
+          {"operator_hold", K::Str},
+          {"misroute_policy", K::Str},
+          {"delivery_close", K::Str},
           {"automatic_modes", K::StrList},
           {"reference_old_s", K::PosInt},
           {"names_private", K::Bool},
@@ -130,6 +135,9 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
     case K::Ignored: return true;
+    case K::CircuitProfile:
+        if (!v.is_object()) break;
+        return check_cols(v, {{"qsl", K::Bool}, {"frame_ack", K::Bool}, {"formal_ack", K::Bool}}, name, why);
     case K::StationId:
         if (v.type == JsonValue::Type::Null) return true;
         if (!v.is_object()) break;
@@ -242,6 +250,27 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
         s.id_form = id.get("form")->s;
         s.id_wpm = id.get("wpm")->n;
     }
+    const auto& profile = *msgs.get("circuit_profile");
+    s.circuit = {profile.get("qsl")->b, profile.get("frame_ack")->b, profile.get("formal_ack")->b};
+    s.flash_allowed = msgs.get("flash_allowed")->b;
+    const auto& hold = msgs.get("operator_hold")->s;
+    if (hold != "none" && hold != "flash")
+        return fail("messages.operator_hold must be none or flash");
+    s.hold_flash = hold == "flash";
+    if (s.hold_flash && !s.flash_allowed)
+        return fail("messages.operator_hold flash requires messages.flash_allowed");
+    const auto& misroute = msgs.get("misroute_policy")->s;
+    if (misroute != "operator" && misroute != "draft_notice")
+        return fail("messages.misroute_policy must be operator or draft_notice");
+    s.misroute_policy = misroute == "draft_notice" ? MisroutePolicy::DraftNotice : MisroutePolicy::Operator;
+    const auto& close = msgs.get("delivery_close")->s;
+    if (close == "qsl") s.delivery_close = DeliveryClose::Qsl;
+    else if (close == "frame_ack") s.delivery_close = DeliveryClose::FrameAck;
+    else if (close == "either") s.delivery_close = DeliveryClose::Either;
+    else return fail("messages.delivery_close must be qsl, frame_ack or either");
+    if ((close == "qsl" && !s.circuit.qsl) || (close == "frame_ack" && !s.circuit.frame_ack) ||
+        (close == "either" && !s.circuit.qsl && !s.circuit.frame_ack))
+        return fail("messages.delivery_close has no enabled circuit event");
     s.acks = msgs.get("acks")->s;
     s.reference_old_s = static_cast<long long>(msgs.get("reference_old_s")->n);
     s.names_private = msgs.get("names_private")->b;
