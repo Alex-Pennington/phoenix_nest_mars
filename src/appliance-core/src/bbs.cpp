@@ -256,6 +256,24 @@ Engine::Engine(Core& core) : core_(core), clock_(system_now) {
          " why TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
     // Audit A: which of the rule's ALE addresses a routed message is on.
     if (!has_column("bbs_routed", "ale_pos")) exec("ALTER TABLE bbs_routed ADD COLUMN ale_pos INTEGER NOT NULL DEFAULT 0");
+    if (!has_column("bbs_routed", "leg")) {
+        exec("BEGIN IMMEDIATE");
+        try {
+            exec("ALTER TABLE bbs_routed RENAME TO bbs_routed_legacy");
+            exec("CREATE TABLE bbs_routed (msg_id TEXT NOT NULL, leg TEXT NOT NULL DEFAULT '',"
+                 " destinations TEXT NOT NULL DEFAULT '', rule INTEGER NOT NULL, state TEXT NOT NULL,"
+                 " out_id TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0,"
+                 " why TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, ale_pos INTEGER NOT NULL DEFAULT 0,"
+                 " PRIMARY KEY(msg_id, leg))");
+            exec("INSERT INTO bbs_routed(msg_id, rule, state, out_id, due, processed, why, at, ale_pos)"
+                 " SELECT msg_id, rule, state, out_id, due, processed, why, at, ale_pos FROM bbs_routed_legacy");
+            exec("DROP TABLE bbs_routed_legacy");
+            exec("COMMIT");
+        } catch (...) {
+            exec("ROLLBACK");
+            throw;
+        }
+    }
     exec("CREATE TABLE IF NOT EXISTS bbs_seen (msg_id TEXT PRIMARY KEY)");
     exec("CREATE TABLE IF NOT EXISTS bbs_qru (requester TEXT NOT NULL, line INTEGER NOT NULL, msg_id TEXT NOT NULL,"
          " PRIMARY KEY(requester, line))");
@@ -1045,27 +1063,99 @@ std::optional<Rule> Engine::rule_for(const Held& m, const std::vector<Rule>& rs,
     return std::nullopt;
 }
 
-Routed Engine::route_one(const Held& m, const Rule& r, const Settings&, bool dry_run) {
-    Routed rt;
-    rt.msg_id = m.id;
-    rt.rule = r.id;
-    rt.state = "due";
-    rt.due = next_due(r.sched, clock_());
-    rt.why = r.sched.empty() ? "" : "waits for " + r.sched;
-    if (dry_run) return rt;
-    Stmt s(db_, "INSERT OR IGNORE INTO bbs_routed (msg_id, rule, state, due, at, why) VALUES (?, ?, 'due', ?, ?, ?)");
-    s.bind(1, m.id).bind(2, r.id).bind(3, rt.due).bind(4, clock_()).bind(5, rt.why);
-    s.step();
-    if (sqlite3_changes(db_) == 1 && rt.due <= clock_()) send_routed(rt);
-    return rt;
+std::vector<Routed> Engine::plan_routes(const Held& m, const std::vector<Rule>& rules, const Settings& s) {
+    const auto service = msg_service(m.id);
+    received::Message message;
+    if (service.empty() || !received::parse(m.body, message, nullptr)) return {};
+    std::vector<std::string> destinations;
+    // Only split explicit, valid routing-line destinations. Formal TO/INFO and
+    // XMT remain intact on the copies and do not create additional split legs.
+    if (message.form == received::Form::Acp127 || message.form == received::Form::Acp127Folded) {
+        for (const auto& line : message.routing) {
+            std::istringstream words(line);
+            for (std::string ri; words >> ri;) {
+                if (ri == s.broadcast_ri || core_.is_own_address(ri, service)) continue;
+                if (acp127::valid_ri(ri) && std::find(destinations.begin(), destinations.end(), ri) == destinations.end())
+                    destinations.push_back(ri);
+            }
+        }
+    }
+    auto make_leg = [&](const Rule& rule) {
+        Routed r;
+        r.msg_id = m.id;
+        r.rule = rule.id;
+        r.state = "due";
+        r.due = next_due(rule.sched, clock_());
+        r.why = rule.sched.empty() ? "" : "waits for " + rule.sched;
+        return r;
+    };
+    if (destinations.size() < 2) {
+        if (auto rule = rule_for(m, rules, s)) {
+            auto leg = make_leg(*rule);
+            if (!destinations.empty()) leg.destinations = destinations.front();
+            return {leg};
+        }
+        return {};
+    }
+    std::map<std::string, Routed> legs;
+    for (const auto& ri : destinations) {
+        const auto rule = std::find_if(rules.begin(), rules.end(), [&](const Rule& candidate) {
+            return candidate.world == service && !candidate.ale.empty() && matches(candidate.match, ri);
+        });
+        if (rule == rules.end()) {
+            Routed missing;
+            missing.msg_id = m.id;
+            missing.leg = "!" + ri;
+            missing.destinations = ri;
+            missing.state = "unroutable";
+            missing.why = "no route in its service";
+            legs.emplace(missing.leg, std::move(missing));
+            continue;
+        }
+        auto [leg, added] = legs.try_emplace(rule->ale.front(), make_leg(*rule));
+        leg->second.leg = leg->first;
+        if (!added && leg->second.rule != rule->id) {
+            // Separate rules for a shared first hop can prescribe different
+            // schedules or fallbacks. Do not silently borrow either rule.
+            leg->second.rule = 0;
+            leg->second.state = "unroutable";
+            leg->second.why = "conflicting rules for the same next hop";
+        }
+        if (!leg->second.destinations.empty()) leg->second.destinations += " ";
+        leg->second.destinations += ri;
+    }
+    std::vector<Routed> out;
+    for (auto& [name, leg] : legs) out.push_back(std::move(leg));
+    return out;
+}
+
+void Engine::save_plan(std::vector<Routed>& plan) {
+    std::vector<size_t> inserted;
+    exec("BEGIN IMMEDIATE");
+    try {
+        for (size_t i = 0; i < plan.size(); ++i) {
+            const auto& r = plan[i];
+            Stmt insert(db_, "INSERT OR IGNORE INTO bbs_routed(msg_id, leg, destinations, rule, state, due, at, why)"
+                             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            insert.bind(1, r.msg_id).bind(2, r.leg).bind(3, r.destinations).bind(4, r.rule)
+                  .bind(5, r.state).bind(6, r.due).bind(7, clock_()).bind(8, r.why).step();
+            if (sqlite3_changes(db_) == 1) inserted.push_back(i);
+        }
+        exec("COMMIT");
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+    for (const auto i : inserted)
+        if (plan[i].state == "due" && plan[i].due <= clock_()) send_routed(plan[i]);
 }
 
 bool Engine::send_routed(Routed& rt) {
     std::string why = gate(true);
     auto save = [&]() {
-        Stmt u(db_, "UPDATE bbs_routed SET state = ?, out_id = ?, processed = ?, why = ?, ale_pos = ? WHERE msg_id = ?");
+        Stmt u(db_, "UPDATE bbs_routed SET state = ?, out_id = ?, processed = ?, why = ?, ale_pos = ? WHERE msg_id = ? AND leg = ?");
         u.bind(1, rt.state).bind(2, rt.out_id).bind(3, static_cast<int64_t>(rt.processed)).bind(4, rt.why)
-            .bind(5, static_cast<int64_t>(rt.ale_pos)).bind(6, rt.msg_id);
+            .bind(5, static_cast<int64_t>(rt.ale_pos)).bind(6, rt.msg_id).bind(7, rt.leg);
         u.step();
     };
     if (!why.empty()) {
@@ -1113,6 +1203,23 @@ bool Engine::send_routed(Routed& rt) {
     }
     char prec = p.empty() ? 'R' : p[0];
     std::string body = strip_ri(raw, load().broadcast_ri);
+    if (!rt.leg.empty() && !rt.destinations.empty()) {
+        const auto start = body.find('\n');
+        size_t de = start;
+        while (de != std::string::npos) {
+            de = body.find("DE ", de + 1);
+            if (de == std::string::npos || std::isspace(static_cast<unsigned char>(body[de - 1]))) break;
+        }
+        if (de == std::string::npos || de <= start + 3 || body[start + 1] != body[start + 2] ||
+            !valid_prec(body[start + 1])) {
+            rt.state = "refused";
+            rt.why = "cannot segregate routing line";
+            save();
+            return false;
+        }
+        const auto separator = body[de - 1] == '\n' ? (body[de - 2] == '\r' ? "\r\n" : "\n") : " ";
+        body.replace(start + 3, de - (start + 3), " " + rt.destinations + separator);
+    }
     // The rule's ALE addresses in calling order, from the one it is on (audit
     // A): an address the core refuses is passed over for the next.
     std::string err, id, dst, refusals;
@@ -1121,7 +1228,7 @@ bool Engine::send_routed(Routed& rt) {
         err.clear();
         SendOpts opts = SendOpts::in(rule->world);
         opts.route_service = rule->world;
-        opts.relay = Store::RelayIntent{rt.msg_id, pos, rule->mark_processed, clock_()};
+        opts.relay = Store::RelayIntent{rt.msg_id, rt.leg, pos, rule->mark_processed, clock_()};
         if (!rule->key.empty() && !codress::is_codress(body)) {
             // Our own cipher only (the cipher slot), as compose_send does.
             std::string ind = resolve_key(core_.keyring(), rule->key), secret, out;
@@ -1177,15 +1284,15 @@ std::vector<Routed> Engine::rerun(bool dry_run, std::string*) {
             if (q.step()) continue;  // already routed (or waiting)
         }
         if (!held_for(h, s, guard_list)) continue;
-        auto r = rule_for(h, rs, s);
-        if (!r) continue;
-        out.push_back(route_one(h, *r, s, dry_run));
+        auto plan = plan_routes(h, rs, s);
+        if (!dry_run && !plan.empty()) save_plan(plan);
+        out.insert(out.end(), plan.begin(), plan.end());
     }
     if (!dry_run) {
         // route_one may have sent: read the rows back as they stand.
         for (auto& o : out) {
-            Stmt q(db_, "SELECT state, out_id, processed, why FROM bbs_routed WHERE msg_id = ?");
-            q.bind(1, o.msg_id);
+            Stmt q(db_, "SELECT state, out_id, processed, why FROM bbs_routed WHERE msg_id = ? AND leg = ?");
+            q.bind(1, o.msg_id).bind(2, o.leg);
             if (q.step()) {
                 o.state = q.text(0);
                 o.out_id = q.text(1);
@@ -1201,7 +1308,7 @@ std::vector<Routed> Engine::rerun(bool dry_run, std::string*) {
 std::vector<Routed> Engine::routed(int limit) {
     std::lock_guard<std::recursive_mutex> g(mu_);
     std::vector<Routed> out;
-    Stmt s(db_, "SELECT msg_id, rule, state, out_id, due, processed, why, ale_pos FROM bbs_routed"
+    Stmt s(db_, "SELECT msg_id, rule, state, out_id, due, processed, why, ale_pos, leg, destinations FROM bbs_routed"
                 " ORDER BY at DESC, rowid DESC LIMIT ?");
     s.bind(1, static_cast<int64_t>(limit));
     while (s.step()) {
@@ -1214,6 +1321,15 @@ std::vector<Routed> Engine::routed(int limit) {
         r.processed = s.i64(5) != 0;
         r.why = s.text(6);
         r.ale_pos = static_cast<int>(s.i64(7));
+        r.leg = s.text(8);
+        r.destinations = s.text(9);
+        if (auto m = core_.get(r.out_id); m && m->world == msg_service(r.msg_id)) {
+            r.next_hop = m->dst;
+            const auto setup = core_.service_setup(m->world);
+            r.confirmed = r.state == "queued" && setup &&
+                ((m->state == "acked" && setup->delivery_close != DeliveryClose::Qsl) ||
+                 (setup->delivery_close != DeliveryClose::FrameAck && core_.out_receipt(m->id).has_value()));
+        }
         out.push_back(r);
     }
     return out;
@@ -1352,9 +1468,11 @@ void Engine::process(const std::string& id) {
     if (s.routing && h.src != me) {
         if (!held_for(h, s, guard())) return;
         auto rs = rules();
-        if (auto r = rule_for(h, rs, s)) {
-            route_one(h, *r, s, false);
-        } else if (h.state == "received" && setup && setup->misroute_policy == MisroutePolicy::DraftNotice &&
+        auto plan = plan_routes(h, rs, s);
+        if (!plan.empty()) save_plan(plan);
+        if ((plan.empty() || std::any_of(plan.begin(), plan.end(), [](const Routed& leg) {
+                 return leg.state == "unroutable";
+             })) && h.state == "received" && setup && setup->misroute_policy == MisroutePolicy::DraftNotice &&
                    !rm.routing.empty() && (!rm.to.empty() || !rm.info.empty()) && rm.warnings.empty()) {
             const auto local = [&](const acp127::Address& addr) {
                 return core_.is_own_address(upper(trim(addr.plain.empty() ? addr.ri : addr.plain)), setup->name);
@@ -1371,9 +1489,12 @@ void Engine::process(const std::string& id) {
             compose::Context context;
             context.station = core_.service_address(setup->name);
             if (context.station.empty()) return;
+            std::string unresolved;
+            for (const auto& leg : plan)
+                if (leg.state == "unroutable") unresolved += "\nUNROUTABLE " + leg.destinations;
             const compose::Draft draft{"SVC", "16L_P2P_ABBR",
                 {{"routing", origin}, {"prec", "R"}, {"refs", origin + " #" + rm.serial + " " + rm.time_filed},
-                 {"svc_text", "ZEQ4 REQUEST ORIGINATOR PROTECT DELIVERY"}}};
+                 {"svc_text", "ZEQ4 REQUEST ORIGINATOR PROTECT DELIVERY" + unresolved}}};
             const auto preview = compose::check(draft, context);
             if (!preview.ready || preview.serial_counter.empty()) return;
             compose::Serials serials;
@@ -1436,7 +1557,7 @@ void Engine::pump() {
     // Routed traffic whose time has come and whose gate is open.
     std::vector<Routed> due;
     {
-        Stmt s(db_, "SELECT msg_id, rule, due, ale_pos FROM bbs_routed WHERE state = 'due' AND due <= ?"
+        Stmt s(db_, "SELECT msg_id, rule, due, ale_pos, leg, destinations FROM bbs_routed WHERE state = 'due' AND due <= ?"
                     " ORDER BY due, rowid");
         s.bind(1, clock_());
         while (s.step()) {
@@ -1445,6 +1566,8 @@ void Engine::pump() {
             r.rule = s.i64(1);
             r.due = s.i64(2);
             r.ale_pos = static_cast<int>(s.i64(3));
+            r.leg = s.text(4);
+            r.destinations = s.text(5);
             r.state = "due";
             due.push_back(r);
         }
@@ -1456,15 +1579,15 @@ void Engine::pump() {
 
 void Engine::next_ale() {
     struct Q {
-        std::string msg_id, out_id;
+        std::string msg_id, out_id, leg, destinations;
         int64_t rule = 0;
         int ale_pos = 0;
         bool processed = false;
     };
     std::vector<Q> qs;
     {
-        Stmt s(db_, "SELECT msg_id, out_id, rule, ale_pos, processed FROM bbs_routed WHERE state = 'queued' AND out_id != ''");
-        while (s.step()) qs.push_back({s.text(0), s.text(1), s.i64(2), static_cast<int>(s.i64(3)), s.i64(4) != 0});
+        Stmt s(db_, "SELECT msg_id, out_id, leg, destinations, rule, ale_pos, processed FROM bbs_routed WHERE state = 'queued' AND out_id != ''");
+        while (s.step()) qs.push_back({s.text(0), s.text(1), s.text(2), s.text(3), s.i64(4), static_cast<int>(s.i64(5)), s.i64(6) != 0});
     }
     for (auto& q : qs) {
         auto m = core_.get(q.out_id);
@@ -1483,6 +1606,8 @@ void Engine::next_ale() {
             if (r.id == q.rule) rule = r;
         Routed rt;
         rt.msg_id = q.msg_id;
+        rt.leg = q.leg;
+        rt.destinations = q.destinations;
         rt.rule = q.rule;
         rt.processed = q.processed;
         rt.out_id = q.out_id;
@@ -1494,8 +1619,8 @@ void Engine::next_ale() {
             rt.why = !rule ? "its rule was removed; last tried " + what
                            : "no ALE address of rule " + std::to_string(rule->id) + " answered; last tried " + what;
             if (m->state == "unacked") rt.why += "; that copy still goes if " + m->dst + " is heard";
-            Stmt u(db_, "UPDATE bbs_routed SET state = ?, why = ? WHERE msg_id = ?");
-            u.bind(1, rt.state).bind(2, rt.why).bind(3, rt.msg_id);
+            Stmt u(db_, "UPDATE bbs_routed SET state = ?, why = ? WHERE msg_id = ? AND leg = ?");
+            u.bind(1, rt.state).bind(2, rt.why).bind(3, rt.msg_id).bind(4, rt.leg);
             u.step();
             core_.note("BBS: routing " + rt.msg_id + " failed: " + rt.why);
             continue;
@@ -1510,8 +1635,8 @@ void Engine::next_ale() {
         rt.due = clock_();
         rt.why = "calling " + rule->ale[next] + " next";
         {
-            Stmt u(db_, "UPDATE bbs_routed SET state = 'due', due = ?, ale_pos = ?, why = ? WHERE msg_id = ?");
-            u.bind(1, rt.due).bind(2, static_cast<int64_t>(rt.ale_pos)).bind(3, rt.why).bind(4, rt.msg_id);
+            Stmt u(db_, "UPDATE bbs_routed SET state = 'due', due = ?, ale_pos = ?, why = ? WHERE msg_id = ? AND leg = ?");
+            u.bind(1, rt.due).bind(2, static_cast<int64_t>(rt.ale_pos)).bind(3, rt.why).bind(4, rt.msg_id).bind(5, rt.leg);
             u.step();
         }
         send_routed(rt);

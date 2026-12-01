@@ -2632,8 +2632,11 @@ position wins.
 
 - `route_list` returns `routing`, `broadcast_ri`, `auto_send`,
   `auto_send_why_not`, `rules`, and `routed` (the last 20: `msg_id`, `rule`,
-  `state` `due`/`queued`/`refused`/`failed`, `out_id`, `due`, `ale_pos`,
-  `processed`, `why`). `ale_pos` is which of the rule's ALE addresses it is
+  `state` `due`/`queued`/`refused`/`failed`/`unroutable`, `out_id`, `due`, `ale_pos`,
+  `processed`, `why`, `leg`, `destinations`, `next_hop`, `confirmed`). A split leg's
+  `destinations` lists the routing indicators covered by that leg. `next_hop` is the
+  outgoing copy's peer, and `confirmed` is that copy's service-specific delivery-close
+  evidence. `ale_pos` is which of the rule's ALE addresses it is
   on (0: the first). Each rule also has `service`, which is stored. A rule
 routes only traffic of its own service (see Services).
 - `route_set {id?, service, match, route, ale, key, sched, compress,

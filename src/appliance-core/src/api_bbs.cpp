@@ -84,6 +84,10 @@ void write_rule(JsonWriter& w, const bbs::Rule& r) {
 void write_routed(JsonWriter& w, const bbs::Routed& r) {
     w.begin_object()
         .field("msg_id", r.msg_id)
+        .field("leg", r.leg)
+        .field("destinations", r.destinations)
+        .field("next_hop", r.next_hop)
+        .field("confirmed", r.confirmed)
         .field("rule", static_cast<long long>(r.rule))
         .field("state", r.state)
         .field("out_id", r.out_id)

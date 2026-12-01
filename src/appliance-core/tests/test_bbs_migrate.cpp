@@ -149,6 +149,7 @@ static void migrate_under_a_writer(const fs::path& dir) {
     CHECK(err.find("locked") == std::string::npos);
     CHECK(has_column(db, "bbs_rule", "world"));
     CHECK(has_column(db, "bbs_routed", "ale_pos"));
+    CHECK(has_column(db, "bbs_routed", "leg") && has_column(db, "bbs_routed", "destinations"));
 
     // The rows survive; a rule written before services has none (never a
     // default), and the BBS opens again unchanged.

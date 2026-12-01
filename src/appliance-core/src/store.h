@@ -79,7 +79,7 @@ public:
 
     void insert(const Message& m);
     struct RelayIntent {
-        std::string input;
+        std::string input, leg;
         int position;
         bool processed;
         int64_t at;

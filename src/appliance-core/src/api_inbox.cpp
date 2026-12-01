@@ -225,7 +225,12 @@ BbsView bbs_view(Db& db, const Core& core) {
                 const bool qsl = rows.i64(5) != 0 && setup->delivery_close != DeliveryClose::FrameAck;
                 if (frame || qsl) state = "relayed";
             }
-            v.routed[rows.text(0)] = {state, rows.i64(2) != 0};
+            auto [route, inserted] = v.routed.try_emplace(rows.text(0), state, rows.i64(2) != 0);
+            if (!inserted) {
+                // The aggregate is confirmed only when all legs are confirmed.
+                if (route->second.first != state) route->second.first = "queued";
+                route->second.second = route->second.second && rows.i64(2) != 0;
+            }
         }
     }
     if (db.has("frame_acks")) {
@@ -1695,7 +1700,7 @@ std::string purge(Core& core, Db& db, std::map<std::string, std::string>& req) {
     auto flags = load_flags(db);
     std::set<std::string> routing_due, on_qru, part_sent;
     if (db.has("bbs_routed")) {
-        Stmt s(db.get(), "SELECT msg_id FROM bbs_routed WHERE state = 'due'");
+        Stmt s(db.get(), "SELECT msg_id FROM bbs_routed WHERE state IN ('due', 'unroutable')");
         while (s.step()) routing_due.insert(s.text(0));
     }
     if (db.has("bbs_qru")) {

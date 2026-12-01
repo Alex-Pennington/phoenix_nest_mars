@@ -211,10 +211,10 @@ bool Store::queue_relay(const Message& m, const RelayIntent& intent) {
     exec("BEGIN IMMEDIATE");
     try {
         Stmt claim(db_, "UPDATE bbs_routed SET state = 'queued', out_id = ?, ale_pos = ?, processed = ?, why = ''"
-                        " WHERE msg_id = ? AND state = 'due' AND EXISTS"
+                        " WHERE msg_id = ? AND leg = ? AND state = 'due' AND EXISTS"
                         " (SELECT 1 FROM messages WHERE id = bbs_routed.msg_id AND world = ?)");
         claim.bind(1, m.id).bind(2, static_cast<int64_t>(intent.position))
-             .bind(3, static_cast<int64_t>(intent.processed)).bind(4, intent.input).bind(5, m.world).step();
+             .bind(3, static_cast<int64_t>(intent.processed)).bind(4, intent.input).bind(5, intent.leg).bind(6, m.world).step();
         const bool claimed = sqlite3_changes(db_) == 1;
         if (claimed) {
             insert(m);

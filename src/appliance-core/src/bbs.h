@@ -108,7 +108,7 @@ struct Rule {
 
 // A routed message (route_rerun and the engine).
 struct Routed {
-    std::string msg_id;
+    std::string msg_id, leg, destinations, next_hop;
     int64_t rule = 0;
     // "due" (waits for its time or the gate), "queued", "refused", or
     // "failed" (no ALE address of its rule answered).
@@ -119,6 +119,7 @@ struct Routed {
     int ale_pos = 0;
     int64_t due = 0;     // unix seconds
     bool processed = false;
+    bool confirmed = false;
     std::string why;
 };
 
@@ -209,7 +210,8 @@ private:
     std::string answer_service_;  // the service of the message being answered now
     void count_auto(const std::string& kind, const std::string& id);
     std::optional<Rule> rule_for(const Held& m, const std::vector<Rule>& rs, const Settings& s);
-    Routed route_one(const Held& m, const Rule& r, const Settings& s, bool dry_run);
+    std::vector<Routed> plan_routes(const Held& m, const std::vector<Rule>& rs, const Settings& s);
+    void save_plan(std::vector<Routed>& plan);
     bool send_routed(Routed& rt);
     // Why the BBS must not answer, list, pull or route a message (its service's
     // table, or its station's, allows no such automatic mode), or "".

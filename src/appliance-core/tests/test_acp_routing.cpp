@@ -6,6 +6,7 @@
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
 #include "../src/ops.h"
+#include "../src/received.h"
 #include "services_fixture.h"
 
 #include <algorithm>
@@ -325,6 +326,10 @@ struct NetworkWire {
     std::map<char, ModemDriver::Callbacks> endpoints;
     std::string loss_id;
     int lost_frames = 0, lost_acks = 0, invalid = 0, mars_acks = 0, amateur_acks = 0;
+    char split_fault = 0;
+    bool split_dropped = false;
+    std::string split_id;
+    std::map<std::string, int> transmissions;
 
     void flush() {
         std::deque<Packet> work;
@@ -342,10 +347,30 @@ struct NetworkWire {
             const auto& f = frames.front();
             const char to = f.dst.back();
             const auto edge = std::string{std::min(packet.station, to), std::max(packet.station, to)};
-            const bool hop = edge == "AB" || edge == "BC" || edge == "CD" || edge == "BE" || edge == "CF";
+            const bool hop = edge == "AB" || edge == "BC" || edge == "CD" || edge == "BE" || edge == "CF" ||
+                             edge == "CG" || edge == "CH" || edge == "DG" || edge == "FH";
             const bool mars = f.src.rfind("TEST-M", 0) == 0 && f.dst.rfind("TEST-M", 0) == 0;
             const bool ham = f.src.rfind("TEST-H", 0) == 0 && f.dst.rfind("TEST-H", 0) == 0;
+            if (packet.station == 'C' && to == 'H' && f.type == FrameType::Msg && split_fault) {
+                if (split_dropped) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    pending.push_back(packet);
+                    continue;
+                }
+                split_id = f.id;
+                if (split_fault == 'M') {
+                    ++transmissions[f.id];
+                    split_dropped = true;
+                    endpoints.at(packet.station).on_tx_done(false, "fixture link dropped transfer");
+                    continue;
+                }
+            }
+            if (f.type == FrameType::Msg) ++transmissions[f.id];
             endpoints.at(packet.station).on_tx_done(true, "");
+            if (split_fault == 'H' && !split_dropped && f.id == split_id && f.type == FrameType::Ack) {
+                split_dropped = true;
+                continue;
+            }
             if ((!mars && !ham) || !hop || !endpoints.count(to)) { ++invalid; continue; }
             if (f.type == FrameType::Ack) {
                 if (mars) ++mars_acks;
@@ -435,6 +460,8 @@ void network(const fs::path& root) {
         wire.flush();
         bbs::engine(at('B')).pump();
         bbs::engine(at('C')).pump();
+        for (char relay : {'G', 'H'})
+            if (nodes.count(relay)) bbs::engine(at(relay)).pump();
     };
     const auto queue = [&](char node, const char* service, const std::string& to,
                            const std::string& body, char priority = 'R') {
@@ -572,11 +599,183 @@ void network(const fs::path& root) {
     expect(relayed('B', at_b) && relayed('B', ham_ids) && drafts('M', 'A') == 1 &&
                outbound(at('B'), address('M', 'C')).size() == 4 && outbound(at('B'), address('H', 'C')).size() == 2,
            "A04/A05", "restart retains completion evidence and does not duplicate the relay or notice draft");
+    for (char relay : {'G', 'H'}) {
+        start(relay);
+        expect(flag(call(at(relay), {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"},
+                                     {"ack", "off"}, {"auto_per_hour", "120"}}), "ok"),
+               "A06", "enable an onward relay");
+    }
+    const auto route = [&](char station, const char* service, char prefix, char end, char hop, std::string rule = "") {
+        return call(at(station), {{"cmd", "route_set"}, {"id", rule}, {"service", service},
+                                   {"match", address(prefix, end)}, {"route", "split fixture"},
+                                   {"ale", address(prefix, hop)}, {"mark_processed", "false"}});
+    };
+    const auto legs = [&](char relay, const std::string& input) {
+        std::map<std::string, JsonValue> by_destination;
+        const auto list = call(at(relay), {{"cmd", "route_list"}});
+        if (const auto* rows = list.get("routed"))
+            for (const auto& row : rows->arr)
+                if (str(row, "msg_id") == input) by_destination[str(row, "destinations")] = row;
+        return by_destination;
+    };
+    const auto id_of = [](const JsonValue& row) { return str(row, "out_id"); };
+    const auto track = [&](char node, char prefix, const std::string& input, char dest) {
+        auto by_dest = legs(node, input);
+        return by_dest[address(prefix, dest)];
+    };
+    const auto existing_rule = [&](char prefix, char dest) {
+        const auto all = call(at('C'), {{"cmd", "route_list"}});
+        if (const auto* rules = all.get("rules"))
+            for (const auto& rule : rules->arr)
+                if (str(rule, "match") == address(prefix, dest)) return std::to_string(static_cast<int64_t>(rule.get("id")->n));
+        return std::string();
+    };
+    const auto notice = [&](const std::string& number) {
+        size_t count = 0;
+        for (const auto& row : outbound(at('C'), address('M', 'B'))) {
+            const auto body = str(row, "body");
+            count += str(row, "state") == "held" && body.find("ZEQ4") != std::string::npos &&
+                     body.find("#" + number) != std::string::npos && body.find(address('M', 'F')) != std::string::npos;
+        }
+        return count;
+    };
+    for (auto [svc, prefix, existing] : {std::tuple{"mars", 'M', 'D'}, std::tuple{"amateur", 'H', 'F'}}) {
+        expect(flag(route('C', svc, prefix, 'D', 'G', existing == 'D' ? existing_rule(prefix, 'D') : ""), "ok") &&
+                   flag(route('C', svc, prefix, 'F', 'H', existing == 'F' ? existing_rule(prefix, 'F') : ""), "ok") &&
+                   flag(route('G', svc, prefix, 'D', 'D'), "ok") &&
+                   flag(route('H', svc, prefix, 'F', 'F'), "ok"),
+               "A06/R03", "install both onward paths for the service");
+        const auto to_d = address(prefix, 'D'), to_f = address(prefix, 'F');
+        const auto put = [&](const std::string& number, bool info) {
+            auto body = formal(prefix, 'B', 'D', 'R', number, false);
+            body.insert(body.find(" DE "), " " + to_f);
+            body.insert(body.find("BT\r\n"), to_f + "\r\n" +
+                (info ? "INFO " + address(prefix, 'C') + "\r\n" : ""));
+            return str(queue('B', svc, address(prefix, 'C'), body), "id");
+        };
+        const auto qsl = [&](char from, char to, const std::string& number) {
+            if (prefix != 'M') return true;
+            const auto peer = address(prefix, to), me = address(prefix, from);
+            return flag(queue(from, svc, peer, peer + "-CM DE " + me + "-CM//QSL _R_" +
+                              address(prefix, 'B') + " #" + number + " 3331200/" + me + "  //1200K"), "ok");
+        };
+        const auto arrived = [&](char relay, char final, const std::string& input) {
+            const auto relay_row = track(relay, prefix, input, final);
+            return !id_of(relay_row).empty() && str(relay_row, "next_hop") == address(prefix, final) &&
+                   flag(detail(at(final), id_of(relay_row), "inbox"), "mine");
+        };
+        const auto number = "00" + std::to_string(40 + seed() % 10);
+        wire.split_fault = prefix;
+        wire.split_dropped = false;
+        wire.split_id.clear();
+        const auto split = put(number, true);
+        const bool first_arrived = eventually([&] {
+            tick();
+            const auto rows = legs('C', split);
+            return rows.size() == 2 && wire.split_dropped &&
+                   arrived('G', 'D', id_of(track('C', prefix, split, 'D')));
+        });
+        expect(first_arrived, "A06/R03", "both legs have distinct records and D arrives despite the other leg's loss");
+        const auto leg_d = track('C', prefix, split, 'D'), leg_f = track('C', prefix, split, 'F');
+        const auto gd = id_of(leg_d), hf = id_of(leg_f);
+        const auto routing_only = [&](const std::string& id, const std::string& destination) {
+            received::Message parsed;
+            return received::parse(str(detail(at('C'), id, "messages"), "body"), parsed, nullptr) &&
+                   parsed.routing == std::vector<std::string>{destination} &&
+                   parsed.to.size() == 2 && parsed.info.size() == 1;
+        };
+        if (first_arrived) {
+            expect(routing_only(gd, to_d) && routing_only(hf, to_f), "A06/R03",
+                   "each outgoing routing line contains only its leg and preserves formal addressing");
+            expect(gd != hf && str(leg_d, "next_hop") == address(prefix, 'G') &&
+                       str(leg_f, "next_hop") == address(prefix, 'H') &&
+                       processed_locally(at('C'), split) &&
+                       processed_locally(at('D'), id_of(track('G', prefix, gd, 'D'))),
+                   "A06/R02", "hub records one INFO delivery while both onward copies stay distinct");
+            expect(qsl('G', 'C', number) && qsl('D', 'G', number) && eventually([&] {
+                tick();
+                return flag(track('C', prefix, split, 'D'), "confirmed") &&
+                       flag(track('G', prefix, gd, 'D'), "confirmed");
+            }) && !flag(track('C', prefix, split, 'F'), "confirmed"),
+                   "A06/A04", "D's own evidence closes only D's path");
+        }
+
+        bbs::stop(at('C'));
+        at('C').stop();
+        {
+            std::lock_guard<std::mutex> lock(wire.mutex);
+            wire.pending.erase(std::remove_if(wire.pending.begin(), wire.pending.end(),
+                                              [](const auto& packet) { return packet.station == 'C'; }),
+                               wire.pending.end());
+        }
+        start('C');
+        const auto resumed_d = track('C', prefix, split, 'D'), resumed_f = track('C', prefix, split, 'F');
+        expect(flag(resumed_d, "confirmed") && !flag(resumed_f, "confirmed") &&
+                   id_of(resumed_d) == gd && id_of(resumed_f) == hf &&
+                   flag(detail(at('C'), split, "inbox"), "delivered"),
+               "A06/A04", "hub restart preserves closed leg, open leg, and its own local disposition");
+        wire.split_fault = 0;
+        if (expect(eventually([&] {
+                tick();
+                return arrived('H', 'F', hf) && wire.transmissions[hf] >= 2;
+            }), "A06/A04", "lost leg retries its original outgoing record after restart")) {
+            expect(processed_locally(at('F'), id_of(track('H', prefix, hf, 'F'))) &&
+                       qsl('H', 'C', number) && qsl('F', 'H', number) && eventually([&] {
+                tick();
+                return flag(track('C', prefix, split, 'F'), "confirmed") &&
+                       flag(track('H', prefix, hf, 'F'), "confirmed");
+            }), "A06/A04", "F closes only after its own next-hop evidence");
+        }
+        const auto copies = [&](char station, const std::string& destination) {
+            size_t n = 0;
+            for (const auto& row : outbound(at(station), destination))
+                n += str(row, "body").find("#" + number + " ") != std::string::npos;
+            return n;
+        };
+        expect(legs('C', split).size() == 2 && legs('G', gd).size() == 1 && legs('H', hf).size() == 1 &&
+                   copies('C', address(prefix, 'G')) == 1 && copies('C', address(prefix, 'H')) == 1 &&
+                   copies('G', to_d) == 1 && copies('H', to_f) == 1,
+               "A06/R03", "split recovery leaves exactly one outgoing record per next hop");
+        const auto deposits = [&](char station) {
+            size_t n = 0;
+            const auto list = call(at(station), {{"cmd", "list"}});
+            if (const auto* rows = list.get("messages"))
+                for (const auto& row : rows->arr)
+                    n += str(row, "direction") == "in" && str(row, "state") == "received" &&
+                         str(row, "body").find("#" + number + " ") != std::string::npos;
+            return n;
+        };
+        expect(deposits('D') == 1 && deposits('F') == 1, "A06/R03", "both addressees receive one local copy");
+
+        expect(flag(call(at('C'), {{"cmd", "route_del"}, {"id", existing_rule(prefix, 'F')}}), "ok") &&
+                   flag(call(at('C'), {{"cmd", "book_put"}, {"service", svc}, {"name", address(prefix, 'B')},
+                                      {"call", address(prefix, 'B')}}), "ok"),
+               "A06/A05", "remove only F's route and identify the same-service originator");
+        const std::string partial_no = "0050";
+        const auto partial = put(partial_no, false);
+        expect(eventually([&] {
+            tick();
+            const auto missing = track('C', prefix, partial, 'F');
+            return str(missing, "state") == "unroutable" && !flag(missing, "confirmed") &&
+                   id_of(missing).empty() && arrived('G', 'D', id_of(track('C', prefix, partial, 'D')));
+        }), "A06/A05", "unroutable F retains its own obligation while D arrives");
+        const auto partial_g = id_of(track('C', prefix, partial, 'D'));
+        expect(processed_locally(at('D'), id_of(track('G', prefix, partial_g, 'D'))) &&
+                   qsl('G', 'C', partial_no) && qsl('D', 'G', partial_no) && eventually([&] {
+            tick();
+            return flag(track('C', prefix, partial, 'D'), "confirmed");
+        }) && !flag(track('C', prefix, partial, 'F'), "confirmed") &&
+                   (prefix != 'M' || notice(partial_no) == 1),
+               "A06/A05", "only the routed destination closes; configured service drafts one notice");
+        if (prefix == 'H')
+            expect(outbound(at('C'), address('H', 'B')).empty(), "A06/A05", "operator-only service drafts no notice");
+    }
+    expect(wire.invalid == 0, "A06/T02", "split traffic stays within its service and fixture topology");
     for (auto& [name, core] : nodes) {
         bbs::stop(*core);
         core->stop();
     }
-    std::cout << "NETWORK seed 127126, stations A-F, MARS delivered 4 with 1 unroutable and 1 held notice, amateur delivered 2 with 1 unroutable and 1 FLASH refusal\n";
+    std::cout << "NETWORK seed 127126, stations A-H, baseline MARS delivered 4 with 1 unroutable and 1 held notice, amateur delivered 2 with 1 unroutable and 1 FLASH refusal\n";
 }
 
 }  // namespace
