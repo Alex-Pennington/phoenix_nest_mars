@@ -3645,14 +3645,14 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
     {"ok":true,
      "ale":{"radio":"ft897d","running":true,"service":"S","why":""},
      "calls":[{"claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","placed":"...Z",
-               "state":"linked","why":"","since":"...Z",
+               "state":"linked","why":"","since":"...Z","at":"",
                "reply_ms":1043.5,"twr_ms":1306.7,"reply_early_ms":4.0,
                "reply_unmeasured":["rx_path","tx_start"],"reply_tx_start_ms":45.2,"reply_rx_path_ms":12.3}],
      "linked":[{"to":"<ADDRESS>","role":"caller","service":"S","channel":"<LABEL>","since":"...Z"}],
-     "answers":[{"from":"<ADDRESS>","service":"S","result":"linked","why":"","at":"...Z",
+     "answers":[{"from":"<ADDRESS>","service":"S","channel":"<LABEL>","result":"linked","why":"","at":"...Z",
                  "answer_tx_ms":802.0,"answer_order_ms":3.1,"answer_gate_ms":63.0,"answer_send_ms":7.0,
                  "answer_ptt_ms":175.0,"answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9},
-                {"from":"<ADDRESS>","service":"S","result":"refused","why":"...","at":"...Z",
+                {"from":"<ADDRESS>","service":"S","channel":"","result":"refused","why":"...","at":"...Z",
                  "answer_tx_ms":null,"answer_order_ms":null,"answer_gate_ms":null,"answer_send_ms":null,
                  "answer_ptt_ms":null,"answer_play_ms":null,"answer_sum_ms":null,"answer_rx_ms":null}]}
 
@@ -3661,6 +3661,10 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
   `status.ale.last` gives for it, `linked`, `failed` (with the controller's why, for example "no
   response") or `ended` (released); otherwise `calling` while a radio holds the claim, `waiting`
   while it is in line (with why), and `ended` with "no outcome" once the controller no longer has it.
+  `at` is when the controller gave the outcome `state` is read from (`status.ale.last`'s `at`): for
+  `ended` and `failed`, when the link ended or the call failed. It is empty when `state` comes from
+  anything else, and with no outcome. gale-web's MAIN shows a link's end with it (greybeard-ale
+  `docs/ale-link.md`, "MAIN's link line"; MIL-STD-188-141B A.5.5.3.5).
   `reply_ms` is where the called station's reply started, in ms after this station's call left the
   air, as the controller measured it at the caller; `twr_ms` is Twr beside it (MIL-STD-188-141B
   Appendix A, 10 Tw, 1306.7 ms); `reply_early_ms` is the most `reply_ms` can read early, and null
@@ -3678,7 +3682,9 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
 - `answers`: the controller's outcomes for calls to this station (`role` `called` in
   `status.ale.last`), newest first: `linked` when it answered, and `refused` when it would not
   answer, with the controller's why ("no standing grant for ale in service S: ..."), so the kiosk
-  shows a call it did not answer without the grant. With each, the answer phase by phase as the
+  shows a call it did not answer without the grant, and `released` or `failed` when an answered link
+  ends (the controller's why). `channel` is the label the call was answered on, and empty for a call
+  not answered; `at` is when the controller gave the outcome. With each, the answer phase by phase as the
   controller timed it, in ms, each from the stamp before it that was taken (greybeard-ale
   `docs/ale-link.md`, "The answer's timing"): `answer_tx_ms` the call's decoded end to ale-link's
   answer frame, `answer_order_ms` to the controller's order, `answer_gate_ms` to the DUMMY LOAD
