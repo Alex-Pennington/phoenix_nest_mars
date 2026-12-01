@@ -283,13 +283,16 @@ int main() {
             CHECK(c0.get("reply_early_ms") && c0.get("reply_early_ms")->type == pna::JsonValue::Type::Null);
             CHECK(c0.get("reply_unmeasured") && c0.get("reply_unmeasured")->is_array() &&
                   c0.get("reply_unmeasured")->arr.empty());
+            CHECK(c0.get("reply_tx_start_ms") && c0.get("reply_tx_start_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(c0.get("reply_rx_path_ms") && c0.get("reply_rx_path_ms")->type == pna::JsonValue::Type::Null);
         }
         // The reply's start, Twr and the terms not in it, from the outcome that carries them: still there
         // when a newer outcome (released) does not; a term that is not a plain name is left out.
         ctl->replies["status"] = status("[]",
             R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released"},)"
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"linked","why":"","reply_ms":1043.46,)"
-            R"("twr_ms":1306.6666666666667,"reply_early_ms":4,"reply_unmeasured":["rx_path","tx_tail","7.1 MHz"]}])");
+            R"("twr_ms":1306.6666666666667,"reply_early_ms":4,"reply_unmeasured":["rx_path","tx_tail","7.1 MHz"],)"
+            R"("reply_tx_start_ms":45.24,"reply_rx_path_ms":"12"}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         {
             const pna::JsonValue& c0 = v.get("calls")->arr[0];
@@ -300,6 +303,9 @@ int main() {
             CHECK(c0.get("reply_early_ms") && std::fabs(c0.get("reply_early_ms")->n - 4.0) < 1e-9);
             const pna::JsonValue* t = c0.get("reply_unmeasured");
             CHECK(t && t->is_array() && t->arr.size() == 2 && t->arr[0].s == "rx_path" && t->arr[1].s == "tx_tail");
+            // The measured late terms: a number to 0.1 ms; anything else is null.
+            CHECK(c0.get("reply_tx_start_ms") && std::fabs(c0.get("reply_tx_start_ms")->n - 45.2) < 1e-9);
+            CHECK(c0.get("reply_rx_path_ms") && c0.get("reply_rx_path_ms")->type == pna::JsonValue::Type::Null);
             // The row's keys are the contract's AleCallState, no more and no fewer (api/core-api.json).
             std::ifstream f(std::string(PNA_SOURCE_DIR) + "/api/core-api.json");
             std::stringstream text;
@@ -342,12 +348,47 @@ int main() {
         ctl->replies["status"] = status("[]",
             R"([{"claim":null,"to":"STAC1","service":"amateur","role":"called","result":"refused",)"
             R"("why":"no standing grant for ale in service amateur","at":"2099-12-31T15:01:00Z"},)"
-            R"({"claim":"C-9","to":"STAC1","service":"amateur","role":"called","result":"linked","why":""},)"
+            R"({"claim":"C-9","to":"STAC1","service":"amateur","role":"called","result":"linked","why":"",)"
+            R"("answer_tx_ms":802.04,"answer_order_ms":3.1,"answer_gate_ms":63,"answer_send_ms":7,"answer_ptt_ms":175,)"
+            R"("answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9,"unit_times":{"order":"x"}},)"
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","role":"caller","result":"failed","why":"no response"}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         const pna::JsonValue* ans = v.get("answers");
         CHECK(ans && ans->arr.size() == 2 && str(ans->arr[0], "result") == "refused" && str(ans->arr[0], "from") == "STAC1");
         CHECK(contains(str(ans->arr[0], "why"), "no standing grant for ale"));
+        // The answer phase by phase, as the controller timed it (greybeard-ale docs/ale-link.md, "The answer's
+        // timing"): numbers to 0.1 ms, null where it gave none; a refused call has none.
+        if (ans && ans->arr.size() == 2) {
+            const pna::JsonValue& a1 = ans->arr[1];
+            auto ms = [&](const pna::JsonValue& a, const char* k) {
+                const pna::JsonValue* x = a.get(k);
+                return x && x->type == pna::JsonValue::Type::Number ? x->n : -1.0;
+            };
+            CHECK(std::fabs(ms(a1, "answer_tx_ms") - 802.0) < 1e-9 && std::fabs(ms(a1, "answer_order_ms") - 3.1) < 1e-9);
+            CHECK(ms(a1, "answer_gate_ms") == 63 && ms(a1, "answer_send_ms") == 7 && ms(a1, "answer_ptt_ms") == 175);
+            CHECK(std::fabs(ms(a1, "answer_sum_ms") - 1050.1) < 1e-9 && std::fabs(ms(a1, "answer_rx_ms") - 104.9) < 1e-9);
+            CHECK(a1.get("answer_play_ms") && a1.get("answer_play_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(!a1.get("unit_times"));
+            CHECK(ans->arr[0].get("answer_sum_ms") && ans->arr[0].get("answer_sum_ms")->type == pna::JsonValue::Type::Null);
+            // Each row's keys are the contract's AleAnswer, no more and no fewer (api/core-api.json).
+            std::ifstream f(std::string(PNA_SOURCE_DIR) + "/api/core-api.json");
+            std::stringstream text;
+            text << f.rdbuf();
+            pna::JsonValue contract;
+            CHECK(pna::parse_json(text.str(), contract));
+            const pna::JsonValue* types = contract.get("types");
+            const pna::JsonValue* ty = types ? types->get("AleAnswer") : nullptr;
+            const pna::JsonValue* fields = ty ? ty->get("fields") : nullptr;
+            CHECK(fields && fields->is_object());
+            if (fields)
+                for (auto& a : ans->arr) {
+                    for (auto& [k, x] : a.obj)
+                        if (!fields->get(k)) std::printf("ale_calls' answers write %s, which AleAnswer does not list\n", k.c_str());
+                    for (auto& [k, x] : fields->obj)
+                        if (!a.get(k)) std::printf("AleAnswer lists %s, which ale_calls' answers do not write\n", k.c_str());
+                    CHECK(fields->obj.size() == a.obj.size());
+                }
+        }
         CHECK(ctl->acts() == 1);  // reads send nothing that acts
     }
 
