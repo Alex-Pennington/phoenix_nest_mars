@@ -214,6 +214,7 @@ int main() {
     CHECK(row(after, s22) == nullptr);  // processed is hidden by default
     JsonValue withp = call(a, {{"cmd", "list"}, {"dir", "in"}, {"include_processed", "Y"}});
     CHECK(row(withp, s22) && str(*row(withp, s22), "state") == "PROC");
+    CHECK(row(withp, s22) && flag(*row(withp, s22), "delivered"));
     p = call(a, {{"cmd", "pending"}});
     CHECK(num(p, "pending_count") == 2);
     CHECK(str(p, "last_processed") == s22);
@@ -521,6 +522,44 @@ int main() {
         // The draft opens in compose and checks there.
         CHECK(ok(call(a, {{"cmd", "compose_form"}, {"template", str(r2, "template")}, {"procedure", str(r2, "procedure")}})));
         CHECK(c.list(1000).size() + a.list(1000).size() == out_before + 2);  // only the one C sent, at each end
+    }
+
+    // Relay state is separate from an operator's local delivery.
+    {
+        const auto file = (dir / "relay.db").string();
+        Core relay(CoreConfig{"TEST-RXA", file, 3, 1, false}, std::make_unique<LoopbackModem>(0));
+        Store store(file);
+        Message m;
+        m.id = "TEST-RXB-1";
+        m.direction = "in";
+        m.src = "TEST-RXB";
+        m.dst = "TEST-RXA";
+        m.body = "TEST";
+        m.state = "received";
+        m.world = "mars";
+        store.insert(m);
+        m.id = "TEST-RXA-1";
+        m.direction = "out";
+        m.src = "TEST-RXA";
+        m.dst = "TEST-RXC";
+        m.state = "queued";
+        store.insert(m);
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(file.c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db, "CREATE TABLE bbs_routed(msg_id, state, processed, out_id);"
+                              "INSERT INTO bbs_routed VALUES('TEST-RXB-1','queued',0,'TEST-RXA-1');",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+        auto check_relay = [&](const std::string& state, const std::string& label) {
+            const auto list = call(relay, {{"cmd", "list"}, {"dir", "in"}, {"hide_delivered", "Y"}});
+            const auto* item = row(list, "TEST-RXB-1");
+            CHECK(item && str(*item, "state") == label && str(*item, "relay_state") == state && !flag(*item, "delivered"));
+        };
+        check_relay("queued", "QUEUED FOR RELAY");
+        store.set_state(m.id, "sent");
+        check_relay("queued", "QUEUED FOR RELAY");
+        store.set_state(m.id, "acked");
+        check_relay("relayed", "RELAYED");
     }
 
     // ---- reports: a message written to the outbox and not keyed yet is not SENT,

@@ -187,7 +187,7 @@ std::optional<std::pair<std::string, std::string>> live_receipt(Db& db, const st
 }
 
 // What the BBS knows of a message: who sent QSL for it, and whether a
-// routing rule sent it on (delivered) and marked it processed. With it, from
+// routing rule queued it or got next-hop confirmation, and marked it processed. With it, from
 // the core's tables: the frame ACK's fate, and the live receipt.
 struct BbsView {
     std::map<std::string, std::vector<std::string>> qsl;
@@ -211,7 +211,15 @@ BbsView bbs_view(Db& db) {
         while (s.step()) v.qsl[s.text(0)].push_back(s.text(1));
     }
     if (db.has("bbs_routed")) {
-        Stmt s(db.get(), "SELECT msg_id, state, processed FROM bbs_routed");
+        const std::string receipt = db.has("out_receipts")
+            ? " OR EXISTS (SELECT 1 FROM out_receipts q JOIN messages receipt ON receipt.id = q.receipt_msg_id"
+              " WHERE q.out_id = outgoing.id AND receipt.world = incoming.world)"
+            : "";
+        Stmt s(db.get(), ("SELECT r.msg_id, CASE WHEN r.state = 'queued' AND"
+                          " (outgoing.state = 'acked'" + receipt + ") THEN 'relayed' ELSE r.state END, r.processed"
+                          " FROM bbs_routed r JOIN messages incoming ON incoming.id = r.msg_id"
+                          " LEFT JOIN messages outgoing ON outgoing.id = r.out_id AND outgoing.world = incoming.world"
+                          " AND outgoing.direction = 'out'").c_str());
         while (s.step()) v.routed[s.text(0)] = {s.text(1), s.i64(2) != 0};
     }
     if (db.has("frame_acks")) {
@@ -343,6 +351,7 @@ struct Item {
     Flags f;
     std::string frame_ack, frame_ack_reason, receipt_id, receipt_for;
     bool takes_receipt = false;
+    std::string relay_state;
     std::optional<BbsView::Back> back;  // a message of ours: its receipt back
 };
 
@@ -394,13 +403,18 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
     if (qi != bv.qsl.end()) it.qsl = qi->second;
     if (it.f.qsl_at && std::find(it.qsl.begin(), it.qsl.end(), me) == it.qsl.end()) it.qsl.push_back(me);
     auto ri = bv.routed.find(r.m.id);
-    it.delivered = ri != bv.routed.end() && ri->second.first == "queued";
+    const bool queued = ri != bv.routed.end() && ri->second.first == "queued";
+    const bool relayed = ri != bv.routed.end() && ri->second.first == "relayed";
+    if (relayed) it.relay_state = "relayed";
+    else if (queued) it.relay_state = "queued";
+    it.delivered = it.mine && it.f.done == "processed";
     it.discarded = it.f.done == "discarded";
-    it.processed = it.f.done == "processed" || (it.delivered && ri->second.second);
+    it.processed = it.f.done == "processed" || ((queued || relayed) && ri->second.second);
     it.read = it.f.read_at != 0;
     it.label = it.discarded   ? "DISC"
+               : relayed      ? "RELAYED"
+               : queued       ? "QUEUED FOR RELAY"
                : it.processed ? "PROC"
-               : it.delivered ? "DELIV"
                : !it.qsl.empty() ? "QSL"
                : it.read      ? "READ"
                               : "NEW";
@@ -442,6 +456,7 @@ void write_item(JsonWriter& w, const Item& it, bool with_body = false) {
         .field("processed", it.processed)
         .field("discarded", it.discarded)
         .field("delivered", it.delivered)
+        .field("relay_state", it.relay_state)
         .field("format_error", it.format_error)
         .field("enciphered", it.enciphered)
         .field("tag", it.f.tag)
