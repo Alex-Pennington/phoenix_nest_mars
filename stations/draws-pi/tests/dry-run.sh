@@ -67,7 +67,7 @@ pass "over-long WAV refused, never keyed"
 # 4. Normal send: key, play, unkey, in that order, then a JSON line.
 out="$("$HERE/bin/draws-txwav" "$T/burst.wav")"
 while IFS= read -r l; do echo "     $l"; done <<<"$out"
-seq="$(echo "$out" | grep -n -E 'op dh|aplay|op dl' | cut -d: -f2- | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
+seq="$(echo "$out" | grep -v '"event":"tx"' | grep -n -E 'op dh|aplay|op dl' | cut -d: -f2- | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
 [[ "$seq" == "op dh aplay op dl " ]] || fail "sequence was: $seq"
 echo "$out" | tail -1 | grep -q '"event":"tx"' || fail "no tx record"
 echo "$out" | grep -q '(48000 Hz, 1 ch)' || fail "not converted to 48 kHz mono"
@@ -76,6 +76,100 @@ pass "key, play, unkey in order; tx record written"
 # 4b. A second send straight after the first is not blocked by the watchdog.
 "$HERE/bin/draws-txwav" "$T/burst.wav" >/dev/null || fail "back-to-back send refused"
 pass "back-to-back sends allowed"
+echo "$out" | tail -1 | grep -q '"player":"aplay"' || fail "dry run without a held player: not aplay: $(tail -1 <<<"$out")"
+pass "a dry run without DRAWS_TXPLAY_SOCK plays with aplay, and the tx line says so"
+
+# 4c. The held player (draws-txplay, on a simulated device): the file is handed over
+# before PTT on, starts PTT_LEAD_MS after it by the device's queue, and the tx line
+# carries when its first frame reached the DAC.
+sed -i -e 's/^PTT_LEAD_MS=.*/PTT_LEAD_MS=100/' "$T/station.env"
+DRAWS_TXPLAY_NULL=1 DRAWS_TXPLAY_SOCK="$T/txplay.sock" "$HERE/bin/draws-txplay" > "$T/txplay.log" 2>&1 &
+TXPLAY_SRV=$!
+trap 'kill "$TXPLAY_SRV" 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do [[ -S "$T/txplay.sock" ]] && break; sleep 0.1; done
+[[ -S "$T/txplay.sock" ]] || fail "draws-txplay made no socket: $(cat "$T/txplay.log")"
+held() { DRAWS_TXPLAY_SOCK="$T/txplay.sock" "$HERE/bin/draws-txwav" "$@"; }
+utc_ms() { python3 -I -c 'import datetime, sys; print(round(datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc).timestamp() * 1000))' "$1"; }
+out="$(held "$T/burst.wav" 2>"$T/held.err")"
+while IFS= read -r l; do echo "     $l"; done <<<"$out"
+seq="$(echo "$out" | grep -v '"event":"tx"' | grep -E 'op dh|held player|aplay|op dl' | sed -E 's/.*(op dh|held player|aplay|op dl).*/\1/' | tr '\n' ' ')"
+[[ "$seq" == "op dh held player op dl " ]] || fail "held sequence was: $seq"
+! grep -q "playing with aplay" "$T/held.err" || fail "held send fell back: $(cat "$T/held.err")"
+rec="$(echo "$out" | tail -1)"
+grep -q '"player":"held"' <<<"$rec" || fail "held: tx line: $rec"
+on="$(sed -E 's/.*"ptt_on":"([^"]+)".*/\1/' <<<"$rec")"; ps="$(sed -E 's/.*"play_start":"([^"]+)".*/\1/' <<<"$rec")"
+d=$(( $(utc_ms "$ps") - $(utc_ms "$on") ))
+(( d >= 100 && d < 400 )) || fail "held: play start $d ms after PTT on (lead 100)"
+grep -q '"event":"txplay-play","frames":96000,"lead_ms":100' "$T/txplay.log" || fail "held: the player did not play the 2 s whole: $(cat "$T/txplay.log")"
+pass "held player: file handed over before PTT on, played whole, audio $d ms after PTT on (lead 100), play_start on the tx line"
+
+# 4d. No player: aplay, logged.
+out="$(DRAWS_TXPLAY_SOCK="$T/no-such.sock" "$HERE/bin/draws-txwav" "$T/burst.wav" 2>"$T/held.err")"
+grep -q '"player":"aplay"' <<<"$(tail -1 <<<"$out")" || fail "no player: tx line: $(tail -1 <<<"$out")"
+grep -q "playing with aplay: no held player" "$T/held.err" || fail "no player: fallback not logged: $(cat "$T/held.err")"
+pass "no held player: draws-txwav falls back to aplay and logs why"
+
+# 4e. A busy player refuses; draws-txwav falls back before anything is keyed.
+python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(4)' "$T/txplay.sock" &
+busy=$!
+sleep 0.3
+out="$(held "$T/burst.wav" 2>"$T/held.err" || true)"
+wait "$busy" || true
+grep -q "playing with aplay: the held player did not take the file: busy" "$T/held.err" || fail "busy player: $(cat "$T/held.err")"
+grep -q '"player":"aplay"' <<<"$(tail -1 <<<"$out")" || fail "busy player: tx line: $(tail -1 <<<"$out")"
+pass "a busy held player refuses the file; draws-txwav plays with aplay and logs why"
+
+# 4f. --ale-answer: PTT on skips draws-ptt's second check, only while the tx lock is held.
+cat > "$T/fake-ptt-args" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "$PTT_ARGS_LOG"
+FAKE
+chmod +x "$T/fake-ptt-args"
+export PTT_ARGS_LOG="$T/ptt-args.log"
+: > "$PTT_ARGS_LOG"
+DRAWS_PTT="$T/fake-ptt-args" "$HERE/bin/draws-txwav" "$T/burst.wav" >/dev/null 2>&1
+DRAWS_PTT="$T/fake-ptt-args" "$HERE/bin/draws-txwav" --ale-answer "$T/burst.wav" >/dev/null 2>&1
+[[ "$(grep -c '^on$' "$PTT_ARGS_LOG")" == 1 && "$(grep -c '^on --checked$' "$PTT_ARGS_LOG")" == 1 ]] || fail "ptt args: $(cat "$PTT_ARGS_LOG")"
+for bad in "--ale-answer" "--ale-answer --ale-answer $T/burst.wav" "--other $T/burst.wav"; do
+    rc=0
+    # shellcheck disable=SC2086  # word splitting is the point
+    "$HERE/bin/draws-txwav" $bad >/dev/null 2>&1 || rc=$?
+    [[ $rc == 2 ]] || fail "txwav took '$bad' (rc=$rc)"
+done
+rm -f "$T/tx-enabled"
+if "$HERE/bin/draws-txwav" --ale-answer "$T/burst.wav" >/dev/null 2>&1; then fail "--ale-answer keyed without the enable file"; fi
+if "$HERE/bin/draws-ptt" on --checked >/dev/null 2>&1; then fail "draws-ptt on --checked keyed with no transmission holding the lock"; fi
+( exec 9>"$DRAWS_LOCK"; flock 9; sleep 2 ) &
+sleep 0.3
+out="$("$HERE/bin/draws-ptt" on --checked 2>&1 || true)"
+wait $!
+[[ "$out" == "DRY: pinctrl set 12 op dh" ]] || fail "draws-ptt on --checked under the lock: $out"
+if "$HERE/bin/draws-ptt" on --checked extra >/dev/null 2>&1; then fail "draws-ptt on took an extra word"; fi
+enable
+pass "--ale-answer: draws-txwav still checks; draws-ptt on --checked skips its second check only while the tx lock is held; plain sends run both"
+
+# 4g. draws-txwav killed (-9) while the held player plays: the client goes, the player
+# drops the file; the watchdog still unkeys.
+sox -q -n -r 8000 -c 1 -b 16 "$T/mid.wav" synth 3 sine 1800 vol 0.5
+# shellcheck disable=SC2016  # the fake's own $1 and $PTT_LOG
+printf '#!/bin/bash\necho "$1" >> "$PTT_LOG"\n' > "$T/fake-ptt"
+chmod +x "$T/fake-ptt"
+export PTT_LOG="$T/ptt.log"
+: > "$PTT_LOG"
+DRAWS_PTT="$T/fake-ptt" DRAWS_TXPLAY_SOCK="$T/txplay.sock" "$HERE/bin/draws-txwav" "$T/mid.wav" >/dev/null 2>&1 &
+pid=$!
+sleep 1.2
+[[ "$(tail -1 "$PTT_LOG")" == on ]] || fail "held: not keyed before kill"
+kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+for _ in $(seq 30); do grep -q '"event":"txplay-drop","why":"the client went away"' "$T/txplay.log" && break; sleep 0.1; done
+grep -q '"event":"txplay-drop","why":"the client went away","frames":144000' "$T/txplay.log" || fail "held: the player did not drop the file: $(tail -3 "$T/txplay.log")"
+sleep 4.5
+[[ "$(tail -1 "$PTT_LOG")" == off ]] || fail "watchdog did not unkey after kill -9 of a held send"
+pass "draws-txwav killed mid-burst: the held player drops the file, the watchdog unkeys"
+kill "$TXPLAY_SRV"; wait "$TXPLAY_SRV" 2>/dev/null || true
+grep -q '"event":"txplay-stop"' "$T/txplay.log" || fail "draws-txplay did not stop cleanly"
+[[ ! -e "$T/txplay.sock" ]] || fail "draws-txplay left its socket"
+pass "draws-txplay stops on TERM and removes its socket"
 
 # 5. Recorder: one 2 s file, 8 kHz mono.
 f="$("$HERE/bin/draws-rxrec" --once)"
@@ -202,11 +296,25 @@ pass "draws-send: ssh failing during the send order is exit 11 (may have keyed),
 
 out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav")"
 while IFS= read -r l; do echo "     $l"; done <<<"$out"
-seq="$(echo "$out" | grep -n -E 'op dh|aplay|op dl' | cut -d: -f2- | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
+seq="$(echo "$out" | grep -v '"event":"tx"' | grep -n -E 'op dh|aplay|op dl' | cut -d: -f2- | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
 [[ "$seq" == "op dh aplay op dl " ]] || fail "send sequence was: $seq"
 echo "$out" | grep -q '"file":"send-[0-9TZ]*-[0-9]*-burst.wav"' || fail "send: no tx record for the sent file"
 [[ -z "$(ls -A "$T/tx")" ]] || fail "sent file left in the spool"
 pass "draws-send with the enable file: copied, verified, keyed, played, unkeyed by draws-txwav; spool empty"
+: > "$SSH_LOG"
+out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" --ale-answer "$T/burst.wav" 2>/dev/null)"
+grep -q "draws-txwav --ale-answer send-[0-9TZ]*-[0-9]*-burst.wav" "$SSH_LOG" || fail "send --ale-answer: the order: $(cat "$SSH_LOG")"
+[[ "$(grep -c -- --ale-answer "$SSH_LOG")" == 1 ]] || fail "send --ale-answer reached more than the send order"
+echo "$out" | grep -q '"file":"send-[0-9TZ]*-[0-9]*-burst.wav"' || fail "send --ale-answer: no tx record"
+out="$("$HERE/bin/draws-send" --ale-answer "$T/burst.wav")"
+grep -q "draws-txwav --ale-answer send-" <<<"$out" || fail "send --ale-answer dry run: $out"
+for bad in "--ale-answer" "--other $T/burst.wav" "--ale-answer --ale-answer $T/burst.wav"; do
+    rc=0
+    # shellcheck disable=SC2086  # word splitting is the point
+    "$HERE/bin/draws-send" $bad >/dev/null 2>&1 || rc=$?
+    [[ $rc == 2 ]] || fail "draws-send took '$bad' (rc=$rc)"
+done
+pass "draws-send --ale-answer: only the send order carries it, to draws-txwav; a bad option is exit 2"
 rm -f "$T/tx-enabled"
 
 # 10. draws-pull.
@@ -371,6 +479,11 @@ if grep -n -E 'draws-ptt|pinctrl|rigctl|4532|draws_left_tx|draws_right_tx|tx-ena
     fail "draws-rtp touches PTT, CAT or the transmit path"
 fi
 pass "draws-rtp names no PTT, CAT or transmit device"
+# The held player plays and nothing more: no PTT, no CAT, no DUMMY LOAD check of its own.
+if grep -n -E 'draws-ptt|pinctrl|rigctl|4532|tx-enabled|TX_ENABLE' "$HERE/bin/draws-txplay"; then
+    fail "draws-txplay touches PTT, CAT or the DUMMY LOAD attestation"
+fi
+pass "draws-txplay names no PTT, CAT or DUMMY LOAD attestation"
 
 # 13. CAT finder (pseudo-terminals as fake ports).
 if ! python3 -I "$HERE/tests/findcat-test.py" | sed 's/^/     /'; then fail "findcat tests"; fi

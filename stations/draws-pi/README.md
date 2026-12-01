@@ -63,7 +63,12 @@ as gale-key's writer always writes them. No check reads the clock. A
 touched (empty) file is refused, and so is any file while `TX_ENABLE_RADIO` or
 `TX_ENABLE_HOST` is blank, as shipped. `draws-ptt on` runs the same check
 (it calls `draws-txwav --check`); `draws-ptt off` never
-checks. `draws-txwav --check` runs the check alone and keys nothing. Each file is keyed by one
+checks. An ALE answer frame is the one exception (Alex, 2026-12-01): Har's
+gale-rx sends it with `draws-send --ale-answer`, `draws-txwav --ale-answer`
+runs the check itself as for any send, and its `draws-ptt on --checked` skips
+the second run. `--checked` is taken only while a transmission holds the tx
+lock; otherwise `draws-ptt on` runs the check as before. The check is the
+operator's DUMMY LOAD attestation: there is no sensor. `draws-txwav --check` runs the check alone and keys nothing. Each file is keyed by one
 explicit order from the upstream host: there is no spool watcher, no
 automatic keying and no daemon that keys. Nothing here changes the core: the
 core stays pinned to gale-tx/WAV.
@@ -97,7 +102,7 @@ Transmit, in order:
 | 2 | upstream host to Pi | `draws-send` copies the file whole over ssh into `/var/spool/draws-station/tx`, checks its SHA-256 on the Pi, then runs `draws-txwav` on exactly that file |
 | 3 | Pi | sox converts to 48 kHz stereo, audio on the left channel only |
 | 4 | Pi | PTT on: BCM12 high (left port) or BCM23 (right port), which grounds pin 3 of that DRAWS port |
-| 5 | Pi | aplay through the DRAWS DAC to pin 1 of that port, the radio's DATA IN, DIG mode |
+| 5 | Pi | the held player (`draws-txplay`, the device kept open playing silence) starts the file `PTT_LEAD_MS` after PTT on, through the DRAWS DAC to pin 1 of that port, the radio's DATA IN, DIG mode; aplay when it is down ("The held transmit device") |
 | 6 | Pi | PTT off: the same pin low |
 
 Receive, in order:
@@ -245,6 +250,35 @@ available.
 the Pi, in `draws-txwav`: the tx-enabled interlock and its age, the hard time limit and its
 watchdog, PTT low on every exit, one transmission at a time. Nothing on the Pi
 watches the spool: a file there is sent only when an order names it.
+
+### The held transmit device
+
+Alex ruled on 2026-12-01 that the Pi's sound device stays open and ready
+between transmissions, so an ALE answer does not wait on opening the device or
+starting a player. `draws-txplay` (`draws-txplay.service`, as the `draws` user)
+holds the port's transmit PCM open through the dmix and plays silence, keeping
+about 48 ms queued. The file is still moved whole and converted by
+`draws-txwav`. Before PTT is keyed, `draws-txwav` passes the converted file to
+the player over `/run/draws-txplay/txplay.sock` (as an open file, group
+`audio`). After PTT on it says `GO PTT_LEAD_MS`, and the player starts the
+file that long after, counted on the device's own queue. The player says when
+the first frame reached the DAC, and `draws-txwav` puts that time on its tx
+line as `play_start`, with `"player":"held"`.
+
+The player never keys. The flock, the watchdog, `TX_MAX_SECONDS`, the
+authorised channel list and PTT low on every exit stay where they were. The
+player refuses a file longer than `TX_MAX_SECONDS`, and it drops the file the
+moment `draws-txwav` goes away, even by `kill -9`. When the player is down,
+busy or refuses the file, `draws-txwav` plays with aplay as before, before
+anything is keyed. It logs why on stderr and to syslog, and the tx line says
+`"player":"aplay"`; `play_start` is then the moment aplay was started. A held
+player that fails after PTT on is not replaced by aplay: PTT drops, and the
+exit is 1.
+
+`draws-rtpsend.service` wants `draws-txplay.service`, so the player comes up
+whenever the always-on audio service starts or restarts. `draws-rtp` itself
+still never opens the DAC. The Pi's login user, which runs `draws-txwav`, must
+be in the `audio` group.
 
 How the upstream host reaches the Pi comes from `upstream.env` on the upstream
 host, not from the code: `DRAWS_PI_HOST` (`user@host`) and
@@ -572,9 +606,10 @@ list.
 | `config/gpsd` and `config/chrony-draws.conf` | GPS and PPS time |
 | `alsa/asound.conf` | named devices for both ports, with dmix and dsnoop |
 | `alsa/yaesu-data.amixer` | starting codec levels for the 817/857/897 DATA jack, fed to `amixer -s` |
-| `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the tx-enabled interlock holds (through `draws-txwav --check`), `off` always |
-| `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the tx-enabled interlock holds (`--check` tests it alone) |
-| `bin/draws-send` | on the upstream host: copy one WAV to the Pi, verify it, and have the Pi send exactly that file |
+| `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the operator's DUMMY LOAD attestation in tx-enabled holds (through `draws-txwav --check`; `on --checked` skips this second check only under the tx lock, for an ALE answer), `off` always |
+| `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the operator's DUMMY LOAD attestation in tx-enabled holds (`--check` tests it alone); plays through the held player, else aplay |
+| `bin/draws-txplay` | the transmit device held open, playing silence; plays each file `draws-txwav` hands it, and says when it started |
+| `bin/draws-send` | on the upstream host: copy one WAV to the Pi, verify it, and have the Pi send exactly that file (`--ale-answer` for an ALE answer frame) |
 | `bin/draws-setfreq` | set the frequency through rigctld and read frequency and mode back; only a frequency on the authorised list; never sets the mode |
 | `bin/draws-rxrec` | record the port to 8 kHz mono files |
 | `bin/draws-pull` | on the upstream host: copy the finished recordings off the Pi, verify each, delete from the Pi only what verified |
@@ -585,7 +620,8 @@ list.
 | `config/rtp.env` | the stream's settings, on the Pi and on the upstream host, as `/etc/draws-station/rtp.env` |
 | `config/snd-aloop.conf`, `config/snd-aloop.modules-load` | on the upstream host: the Draws857 loopback, loaded at boot |
 | `config/draws-rtp-sysctl.conf` | on the upstream host: `net.core.rmem_max` for the receiver's socket buffer |
-| `systemd/draws-rtpsend.service` | the sender on the Pi, enabled |
+| `systemd/draws-rtpsend.service` | the sender on the Pi, enabled; it wants `draws-txplay.service` |
+| `systemd/draws-txplay.service` | the held transmit device on the Pi |
 | `systemd/draws-rtprecv.service` | the receiver on the upstream host, enabled |
 | `tests/chanlist-test.py` | the authorised channel list in `draws-setfreq` |
 | `tests/rtp-test.py` | the RTP sender and receiver over 127.0.0.1: packet format, continuity, reorder, loss, wrap, bit-for-bit round trip, clock skew |
