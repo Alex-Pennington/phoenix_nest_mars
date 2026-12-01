@@ -77,3 +77,19 @@ services, kiosk setup, site configuration and timing still require separate
 validation. This profile compiles the replay-only scanner and targets a DRAWS
 setup. A live SDRplay scanner requires a separate arm64 vendor library and
 service.
+
+## Verification results
+
+The build and local tests used Phoenix `08fa6ea` (appliance source
+`97661d04`) and Greybeard `0534f32b`.
+
+| Check | Result |
+| --- | --- |
+| Arm64 build | Built 15 AArch64 executables for the core/CLI, ALE, modem and S5066, plus gale-web's static assets. QEMU resolved each executable's shared libraries against the Debian 13 arm64 sysroot. The core's `--help` and the modem helper's `--ending` completed successfully. The web build passed its offline asset check. |
+| T0 on the native build host | Passed in 187 seconds, including the appliance API schema comparison, 1,380 gale-web tests, 41 runner tests and 85 simulated tier tests. One simulated tier test was skipped. |
+| T1 on the native build host | Passed in 266 seconds. Messages made the round trip in both directions on the loopback and simulated controller stand. The simulated ALE case passed grant enforcement, answer timing, message delivery and link release. All stand services stopped after the run. |
+
+The simulated T0 and T1 runs used the host environment. T1 ran native host
+binaries. The arm64 checks covered build, shared-library resolution and the
+two command-line smoke checks. Arm64 integration, Pi service deployment,
+physical DRAWS audio and GPIO, and on-device timing remain unverified.
