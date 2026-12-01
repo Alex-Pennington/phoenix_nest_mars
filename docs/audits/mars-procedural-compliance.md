@@ -4,7 +4,7 @@
 
 The inbox can report a queued BBS forward as delivered. Outbound receipt matching establishes receipt by the addressed hop, while the outbox help describes it as end-to-end delivery. Ordinary compose fan-out does create independently receiptable copies. BBS routing uses ordered alternatives for one forwarded copy.
 
-The bundled MIL-STD-188-141B establishes an applicable display requirement for the 2G ALE channel-quality presentation reviewed below. The six message-procedure areas remain blocked for normative disposition pending confirmation of handling authorization for the newly staged publication text. See the [findings register](mars-procedural-findings-register.md) for every checkpoint ID and the publication blockers.
+The bundled MIL-STD-188-141B establishes an applicable display requirement for the 2G ALE channel-quality presentation reviewed below. After the user confirmed handling, the ACP paragraph review established missing dual-precedence support for the applicable ACP 127 tape-relay and ACP 126 plaindress cases. Other procedural dispositions depend on the circuit profile, operator workflow or downstream evidence. See the [findings register](mars-procedural-findings-register.md) for every checkpoint ID and the publication blockers.
 
 ## Baselines and citation key
 
@@ -56,4 +56,4 @@ The local public-release edition dated 1 March 1999 was read at A.1.1–A.1.2 an
 
 ## Review limits
 
-The report cites inspected excerpts and selected static assertions. It does not establish exhaustive alternate entry-point coverage, cross-hop custody, all reception deduplication modes, serial recovery across deployment or restore, physical transmission completion, radio-controller arbitration, waveform or timing conformance, complete verification conversations, or Appendix A/C protocol conformance. The downstream radio system was outside repository scope. The roadmap historical record, wider source and test suites, sample traffic and configuration datasets were outside the reviewed evidence. Restricted publications, MARS manuals, member handouts, frequency plans, cryptographic libraries and key material were excluded. No tests or operational actions were performed.
+The report cites inspected excerpts and selected static assertions. It does not establish exhaustive alternate entry-point coverage, cross-hop custody, all reception deduplication modes, serial recovery across deployment or restore, physical transmission completion, radio-controller arbitration, waveform or timing conformance, complete verification conversations, or Appendix A/C protocol conformance. The downstream radio system was outside repository scope. The roadmap historical record, wider source and test suites, sample traffic and configuration datasets were outside the reviewed evidence. Unregistered publications, MARS manuals, member handouts, frequency plans, cryptographic libraries and key material were excluded. No tests or operational actions were performed.
