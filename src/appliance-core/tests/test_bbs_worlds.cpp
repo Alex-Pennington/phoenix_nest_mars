@@ -264,15 +264,14 @@ int main() {
     // ---- MARS traffic still routes ------------------------------------------
     CHECK(ok(call(a, {{"cmd", "book_put"}, {"name", "SEVEN ZZ"}, {"call", "AAR7ZZ"}, {"world", "mars"}})));
 
-    // ---- a rule of another service is stored, and never carries a message --
-    // of this one: a crossing, refused.
+    // A rule from another service is outside this message's routing plan.
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "amateur"}, {"match", "UHA"}, {"route", "HAM GATEWAY"},
                       {"ale", "TEST-HAMGW"}})));
     CHECK(!c.submit("AAM499", 'R', traffic("UHAQQQ", "AAR7ZZ", 5, "NOT TO THE HAM RULE"), &e, SendOpts::in("mars")).empty());
     CHECK(wait_for([&] { return got(a, "NOT TO THE HAM RULE"); }));
     const std::string ham_rule_id = in_id(a, "NOT TO THE HAM RULE");
-    CHECK(pump_until([&] { return str(routed_row(a, ham_rule_id), "state") == "refused"; }));
-    CHECK(str(routed_row(a, ham_rule_id), "why").find("crossing") != std::string::npos);
+    bbs_a.pump();
+    CHECK(str(routed_row(a, ham_rule_id), "state").empty());
     CHECK(out_to(a, "TEST-HAMGW").empty());
 
     CHECK(!c.submit("AAM499", 'R', traffic("UHWCCC", "AAR7ZZ", 4, "STILL GOES WEST"), &e, SendOpts::in("mars")).empty());

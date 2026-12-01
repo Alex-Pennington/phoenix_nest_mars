@@ -135,6 +135,10 @@ bool processed_locally(Core& core, const std::string& id) {
 void exercise(Circuit& net) {
     Core& c = *net.c->core;
     Core& initial_b = *net.b->core;
+    // Put the overlapping rule first to expose any service leakage at lookup.
+    if (!expect(flag(call(initial_b, {{"cmd", "route_set"}, {"service", "amateur"}, {"match", "TEST-RXC"},
+                                      {"route", "separate fixture plan"}, {"ale", "TEST-RXH"}}), "ok"),
+                "T02/R12", "install an overlapping destination in the other service")) return;
     if (!expect(flag(call(initial_b, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"},
                                       {"ack", "off"}, {"auto_per_hour", "120"}}), "ok") &&
                 flag(call(initial_b, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "TEST-RXC"},
@@ -159,7 +163,8 @@ void exercise(Circuit& net) {
     call(b, {{"cmd", "emcon"}, {"on", "N"}});
     bbs::engine(b).pump();
     const auto relays = outbound(b, "TEST-RXC");
-    if (!expect(relays.size() == 1 && str(detail(b, first, "inbox"), "relay_state") == "queued",
+    if (!expect(relays.size() == 1 && outbound(b, "TEST-RXH").empty() &&
+                str(detail(b, first, "inbox"), "relay_state") == "queued",
                 "R01/T01", "opening the gate queues exactly one C relay")) return;
     const auto relay_id = str(relays.front(), "id");
     if (!expect(eventually([&] { return flag(detail(c, relay_id, "inbox"), "mine"); }),

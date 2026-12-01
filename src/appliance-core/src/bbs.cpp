@@ -1035,9 +1035,12 @@ std::optional<Rule> Engine::rule_for(const Held& m, const std::vector<Rule>& rs,
     auto rec = recipients(m.body);
     // The broadcast RI is struck off before a routed message goes, so it
     // doesn't pick the route either (UHW would otherwise take UHWHHCF).
-    for (auto& r : rs)
-        for (auto& x : rec)
-            if (x != s.broadcast_ri && matches(r.match, x)) return r;
+    const std::string service = msg_service(m.id);
+    for (const auto& rule : rs) {
+        if (service.empty() || rule.world != service) continue;
+        for (const auto& recipient : rec)
+            if (recipient != s.broadcast_ri && matches(rule.match, recipient)) return rule;
+    }
     return std::nullopt;
 }
 
