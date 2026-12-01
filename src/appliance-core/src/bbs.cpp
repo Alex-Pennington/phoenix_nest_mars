@@ -130,6 +130,11 @@ std::string strip_cm(const std::string& call) {
 
 int64_t system_now() { return static_cast<int64_t>(std::time(nullptr)); }
 
+int64_t system_now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
 const char* kDuplicates =
     "an exact copy, or the same message id with the same sender and recipients (a re-file with a new FL2 is not "
     "a duplicate)";
@@ -763,24 +768,21 @@ void Engine::count_auto(const std::string& kind, const std::string& id) {
     d.bind(1, clock_() - 7 * 86400);
     d.step();
     // Its standing mode (gale_key.h): its burst is keyed under that grant,
-    // only while the mode is on. Routed traffic is routing, a receipt is
-    // auto_qsl, every other answer is machine mode's.
-    core_.set_key_mode(id, kind == "route" ? "routing" : kind.compare(0, 4, "QSL ") == 0 ? "auto_qsl" : "machine");
+    // only while the mode is on. Automatic QSL sets its mode in the queue transaction.
+    core_.set_key_mode(id, kind == "route" ? "routing" : "machine");
 }
 
 // Queues one automatic answer if the gate allows. Returns its id, or "".
-std::string Engine::answer(const std::string& to, const std::string& body, const std::string& what,
-                           const std::string& service) {
+std::string Engine::answer(const std::string& to, const std::string& body, const std::string& what) {
     std::string dst = strip_cm(to);
     // The answer's service: the message it answers, else the station's own.
-    std::string svc = service.empty() ? answer_service_ : service;
+    std::string svc = answer_service_;
     if (svc.empty()) svc = core_.call_service(dst);
-    const std::string mode = what.compare(0, 4, "QSL ") == 0 ? "auto_qsl" : "machine";
     if (!valid_station(dst) || is_broadcast(dst) || dst.compare(0, 4, "ALL-") == 0) {
         core_.note("BBS: no answer to " + to + " (" + what + "): answers never go to ALL");
         return "";
     }
-    if (std::string w = core_.auto_refusal(dst, svc, mode); !w.empty()) {
+    if (std::string w = core_.auto_refusal(dst, svc, "machine"); !w.empty()) {
         core_.note("BBS: not answering " + dst + " (" + what + "): " + w);
         return "";
     }
@@ -1339,7 +1341,9 @@ void Engine::process(const std::string& id) {
         if (line.empty()) {
             core_.note("BBS: no QSL for " + id + ": " + err);
         } else {
-            qsls_.push_back({id, to, line, std::chrono::steady_clock::now() + std::chrono::milliseconds(s.ack_delay_ms)});
+            Stmt q(db_, "INSERT OR IGNORE INTO bbs_auto_qsl (msg_id, service, dst, body, due) VALUES (?, ?, ?, ?, ?)");
+            q.bind(1, id).bind(2, answer_service_).bind(3, strip_cm(to)).bind(4, line)
+                .bind(5, system_now_ms() + s.ack_delay_ms).step();
         }
     }
     if (s.routing && h.src != me) {
@@ -1375,15 +1379,27 @@ void Engine::pump() {
     }
     if (!ev.empty()) set_meta("scan_after", std::to_string(after));
 
-    // QSLs whose delay is up.
-    auto now = std::chrono::steady_clock::now();
-    for (auto it = qsls_.begin(); it != qsls_.end();) {
-        if (it->due > now) {
-            ++it;
+    // Copy due intents first so the core can write on its own connection.
+    struct PendingQsl {
+        std::string input, service, dst, body;
+    };
+    std::vector<PendingQsl> pending;
+    if (load().ack == "auto" && gate(false).empty()) {
+        Stmt read(db_, "SELECT msg_id, service, dst, body FROM bbs_auto_qsl"
+                       " WHERE out_id = '' AND due <= ? ORDER BY due, rowid");
+        read.bind(1, system_now_ms());
+        while (read.step()) pending.push_back({read.text(0), read.text(1), read.text(2), read.text(3)});
+    }
+    for (const auto& qsl : pending) {
+        if (!gate(false).empty()) break;
+        if (!valid_station(qsl.dst) || is_broadcast(qsl.dst) || qsl.dst.compare(0, 4, "ALL-") == 0 ||
+            !core_.auto_refusal(qsl.dst, qsl.service, "auto_qsl").empty())
             continue;
-        }
-        answer(it->to, it->text, "QSL " + it->msg_id, msg_service(it->msg_id));
-        it = qsls_.erase(it);
+        SendOpts opts = SendOpts::in(qsl.service);
+        opts.auto_qsl_for = qsl.input;
+        opts.auto_qsl_at = clock_();
+        const std::string out = core_.submit(qsl.dst, 'R', qsl.body, nullptr, opts);
+        if (!out.empty()) core_.note("BBS: automatic QSL " + qsl.input + " queued as " + out);
     }
     // Routed traffic whose time has come and whose gate is open.
     std::vector<Routed> due;

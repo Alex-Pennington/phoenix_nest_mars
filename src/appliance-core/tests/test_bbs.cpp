@@ -138,6 +138,73 @@ static CoreConfig mars_link(CoreConfig c) {
     return c;
 }
 
+static void durable_auto_qsl(const fs::path& dir) {
+    for (bool restart : {false, true}) {
+        const auto db = (dir / (restart ? "qsl-restart.db" : "qsl-gate.db")).string();
+        const auto cfg = mars_link(CoreConfig{"TEST-RXA", db, 3, 1, false});
+        LoopbackModem peer(0);
+        const auto make_modem = [&] {
+            auto modem = std::make_unique<LoopbackModem>(0);
+            LoopbackModem::connect(*modem, peer);
+            return modem;
+        };
+        const auto check_send = [&](Core& core, bbs::Engine& engine) {
+            core.set_emcon(false);
+            std::string error;
+            CHECK(engine.set({{"auto_per_hour", "120"}}, &error));
+            core.start();
+            engine.pump();
+            CHECK(wait_for([&] {
+                const auto out = out_to(core, "TEST-RXB");
+                return out.size() == 1 && out.front().state == "sent" && out.front().sends == 1;
+            }));
+            engine.pump();
+            CHECK(out_to(core, "TEST-RXB").size() == 1);
+            core.stop();
+        };
+        {
+            Core first(cfg, make_modem());
+            first.set_services(test_services());
+            bbs::Engine engine(first);
+            std::string error;
+            CHECK(engine.set({{"machine_mode", "true"}, {"ack", "auto"}, {"ack_delay_ms", "0"},
+                              {"auto_per_hour", restart ? "0" : "120"}}, &error));
+            if (!restart) first.set_emcon(true);
+            Store store(db);
+            Message m;
+            m.id = "PLAIN-TEST-RXB";
+            m.direction = "in";
+            m.src = "TEST-RXB";
+            m.dst = "TEST-RXA";
+            m.prec = 'R';
+            m.body = traffic("TEST-RXA", "TEST-RXB", 11, "TEST");
+            m.state = "received";
+            m.world = "mars";
+            store.insert(m);
+            first.note_on(m.id, "received");
+            engine.pump();
+            CHECK(out_to(first, "TEST-RXB").empty());
+            if (!restart) check_send(first, engine);
+        }
+        if (restart) {
+            Core second(cfg, make_modem());
+            second.set_services(test_services());
+            bbs::Engine engine(second);
+            check_send(second, engine);
+        }
+        {
+            Core last(cfg, make_modem());
+            last.set_services(test_services());
+            bbs::Engine engine(last);
+            last.start();
+            engine.pump();
+            last.stop();
+            const auto out = out_to(last, "TEST-RXB");
+            CHECK(out.size() == 1 && out.front().state == "sent" && out.front().sends == 1);
+        }
+    }
+}
+
 int main() {
     // ---- pure helpers ----
     CHECK(bbs::matches("UHE", "UHEA"));
@@ -165,6 +232,7 @@ int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_bbs_" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);
+    durable_auto_qsl(dir);
     auto ma = std::make_unique<LoopbackModem>(0);
     auto mb = std::make_unique<LoopbackModem>(0);
     auto mc = std::make_unique<LoopbackModem>(0);

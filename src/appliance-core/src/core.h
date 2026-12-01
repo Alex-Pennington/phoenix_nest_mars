@@ -104,6 +104,8 @@ struct SendOpts {
     std::string route_service;  // the service of the routing rule it goes on ("" none)
     std::string format;         // its compose format (procedure id), checked against the service's cipher lock ("" not named)
     bool enciphered = false;    // codress: only in a service whose table allows encryption
+    std::string auto_qsl_for;  // Internal BBS intent to claim atomically with the send.
+    int64_t auto_qsl_at = 0;
     static SendOpts in(std::string service, std::string channel = "", std::string format = "") {
         SendOpts o;
         o.service = std::move(service);
@@ -523,6 +525,7 @@ private:
     // Automatic sends whose burst is written: asked of gale-key under their
     // standing mode, once each (caller holds mu_).
     void key_automatic();
+    bool retry_auto_qsl_gate(const std::string& id, const std::string& why);
     // The checks key_item and claim_key share (caller holds mu_).
     // channel: the one it goes on when not the row's (the controller's
     // send_channel, link = controller; "" none known yet).

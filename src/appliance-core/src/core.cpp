@@ -214,7 +214,11 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.body = body;
     m.state = held ? "held" : "queued";
     m.created_at = m.updated_at = now_utc();
-    store_.insert(m);
+    if (o.auto_qsl_for.empty()) {
+        store_.insert(m);
+    } else if (!store_.queue_auto_qsl(m, o.auto_qsl_for, o.auto_qsl_at)) {
+        return fail("automatic QSL is already queued or its intent is missing");
+    }
     log(m.id, std::string(held ? "held " : "queued ") + prec_name(prec) + " for " + to + " (" + m.world +
                   (m.channel.empty() ? std::string() : ", channel " + m.channel) + ")");
     return m.id;
@@ -1274,6 +1278,20 @@ void Core::key_answers(bool machine_on) {
     }
 }
 
+// Only an explicit refusal can be retried here. An unknown transmit result
+// remains with the operator because the receipt might already have gone out.
+bool Core::retry_auto_qsl_gate(const std::string& id, const std::string& why) {
+    auto row = store_.key_row(id);
+    if (!row || row->mode != "auto_qsl" || !store_.has_auto_qsl_intent(id, row->world)) return false;
+    if (why.rfind("no standing grant for ", 0) != 0 &&
+        why.find("EMCON") == std::string::npos && why.find("hourly cap") == std::string::npos)
+        return false;
+    const std::string reason = no_frequency(why);
+    store_.schedule_retry(id, now_utc() + 30, reason);
+    log(id, "automatic QSL waits to retry: " + reason);
+    return true;
+}
+
 void Core::key_automatic() {
     if (!gk_) return;
     gk_->held();  // y dialogs past gale-key's 120 s are dropped here, even if never touched again
@@ -1314,8 +1332,10 @@ void Core::key_automatic() {
                     if (!row || row->state != "written" || row->burst != it.burst) return;
                     const std::string why = "not accepted by the controller: " +
                                             no_frequency(rep.reason.empty() ? "no reason given" : rep.reason);
-                    store_.set_state(it.msg_id, "failed", why);
-                    log(it.msg_id, it.burst + " " + why + "; failed (requeue to try again)");
+                    if (!retry_auto_qsl_gate(it.msg_id, rep.reason)) {
+                        store_.set_state(it.msg_id, "failed", why);
+                        log(it.msg_id, it.burst + " " + why + "; failed (requeue to try again)");
+                    }
                     modem_->drop_burst(it.burst);  // final: a requeue writes a new one
                     return;
                 }
@@ -1394,6 +1414,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
                         " OFF: gale-key holds no grant for it any more; the operator's y turns it on again");
         }
         no_grant_for(m->world, why);
+        if (retry_auto_qsl_gate(m->id, why)) return;
         store_.set_state(m->id, "failed", "not keyed: " + (why.empty() ? by + " gave no reason" : why));
         log(m->id, burst + " " + said + "; failed (requeue to try again)");
         return;
