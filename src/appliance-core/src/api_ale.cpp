@@ -216,8 +216,9 @@ std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
 // holds its claim; else the newest outcome status.ale.last gives for it;
 // else calling while a radio holds the claim, waiting while it is in line,
 // and ended with no outcome when the controller no longer has it. With it,
-// where the called station's reply started after the call ended, Twr, and
-// the terms not in it: from the newest outcome of the claim that carries
+// where the called station's reply started after the call ended, Twr, the
+// most it can read early (null: not bounded), and the terms not in it: from
+// the newest outcome of the claim that carries
 // reply_ms (greybeard-ale docs/ale-link.md, "The reply's start"), else null.
 void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
     std::string state, why, since;
@@ -274,6 +275,7 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .field("since", since)
         .raw("reply_ms", ms_text(reply ? member(*reply, "reply_ms") : nullptr))
         .raw("twr_ms", ms_text(reply ? member(*reply, "twr_ms") : nullptr))
+        .raw("reply_early_ms", ms_text(reply ? member(*reply, "reply_early_ms") : nullptr))
         .raw("reply_unmeasured", terms_text(reply ? member(*reply, "reply_unmeasured") : nullptr))
         .end_object();
 }

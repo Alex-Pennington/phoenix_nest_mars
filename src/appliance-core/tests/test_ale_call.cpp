@@ -280,6 +280,7 @@ int main() {
             const pna::JsonValue& c0 = v.get("calls")->arr[0];
             CHECK(c0.get("reply_ms") && c0.get("reply_ms")->type == pna::JsonValue::Type::Null);
             CHECK(c0.get("twr_ms") && c0.get("twr_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(c0.get("reply_early_ms") && c0.get("reply_early_ms")->type == pna::JsonValue::Type::Null);
             CHECK(c0.get("reply_unmeasured") && c0.get("reply_unmeasured")->is_array() &&
                   c0.get("reply_unmeasured")->arr.empty());
         }
@@ -288,7 +289,7 @@ int main() {
         ctl->replies["status"] = status("[]",
             R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released"},)"
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"linked","why":"","reply_ms":1043.46,)"
-            R"("twr_ms":1306.6666666666667,"reply_unmeasured":["rx_path","tx_tail","7.1 MHz"]}])");
+            R"("twr_ms":1306.6666666666667,"reply_early_ms":4,"reply_unmeasured":["rx_path","tx_tail","7.1 MHz"]}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         {
             const pna::JsonValue& c0 = v.get("calls")->arr[0];
@@ -296,6 +297,7 @@ int main() {
             CHECK(c0.get("reply_ms") && c0.get("reply_ms")->type == pna::JsonValue::Type::Number &&
                   std::fabs(c0.get("reply_ms")->n - 1043.5) < 1e-9);
             CHECK(c0.get("twr_ms") && std::fabs(c0.get("twr_ms")->n - 1306.7) < 1e-9);
+            CHECK(c0.get("reply_early_ms") && std::fabs(c0.get("reply_early_ms")->n - 4.0) < 1e-9);
             const pna::JsonValue* t = c0.get("reply_unmeasured");
             CHECK(t && t->is_array() && t->arr.size() == 2 && t->arr[0].s == "rx_path" && t->arr[1].s == "tx_tail");
             // The row's keys are the contract's AleCallState, no more and no fewer (api/core-api.json).

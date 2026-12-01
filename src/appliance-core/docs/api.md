@@ -3646,7 +3646,8 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
      "ale":{"radio":"ft897d","running":true,"service":"S","why":""},
      "calls":[{"claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","placed":"...Z",
                "state":"linked","why":"","since":"...Z",
-               "reply_ms":1043.5,"twr_ms":1306.7,"reply_unmeasured":["rx_path","tx_tail"]}],
+               "reply_ms":1043.5,"twr_ms":1306.7,"reply_early_ms":4.0,
+               "reply_unmeasured":["rx_path","tx_start"]}],
      "linked":[{"to":"<ADDRESS>","role":"caller","service":"S","channel":"<LABEL>","since":"...Z"}],
      "answers":[{"from":"<ADDRESS>","service":"S","result":"refused","why":"...","at":"...Z"}]}
 
@@ -3657,11 +3658,14 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
   while it is in line (with why), and `ended` with "no outcome" once the controller no longer has it.
   `reply_ms` is where the called station's reply started, in ms after this station's call left the
   air, as the controller measured it at the caller; `twr_ms` is Twr beside it (MIL-STD-188-141B
-  Appendix A, 10 Tw, 1306.7 ms); `reply_unmeasured` names the terms not in it (greybeard-ale
-  `docs/ale-link.md`, "The reply's start": `rx_path`, `tx_tail`, and `decoder_refine` or
-  `first_word_lost` when they apply). All three come from the newest outcome of the call in
+  Appendix A, 10 Tw, 1306.7 ms); `reply_early_ms` is the most `reply_ms` can read early, and null
+  when that is not bounded (the call's end was the key's, not its player's); `reply_unmeasured` names
+  the terms not in it (greybeard-ale `docs/ale-link.md`, "The reply's start": `rx_path`, `tx_start`
+  or `tx_tail`, and `decoder_refine` or `first_word_lost` when they apply). All four come from the
+  newest outcome of the call in
   `status.ale.last` that carries `reply_ms`, so they stay after the link ends. Before the
-  controller gives them, `reply_ms` and `twr_ms` are null and `reply_unmeasured` is empty. A row
+  controller gives them, `reply_ms`, `twr_ms` and `reply_early_ms` are null and `reply_unmeasured`
+  is empty. A row
   is the contract's `AleCallState`.
 - `linked`: every link now, those this station called (`caller`) and those it answered (`called`).
 - `answers`: the controller's outcomes for calls to this station (`role` `called` in
