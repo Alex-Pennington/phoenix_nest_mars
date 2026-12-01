@@ -1644,7 +1644,7 @@ void Core::handle_rx(const std::string& bytes) {
     for (const Frame& f : frames) {
         // Any frame from a station puts it on frequency: open nets check it in,
         // and its unacked traffic goes again.
-        heard(f.src);
+        if (f.type != FrameType::Ack) heard(f.src);
         const bool to_all = is_broadcast(f.dst);
         if (!to_all && !is_own_address(f.dst)) {
             if (f.type == FrameType::Msg && !store_.exists(f.id)) {
@@ -1662,9 +1662,16 @@ void Core::handle_rx(const std::string& bytes) {
         if (f.type == FrameType::Ack) {
             auto m = store_.get(f.id);
             if (m && m->direction == "out" && m->dst == f.src) {
-                if (m->state != "acked") {
-                    store_.set_state(f.id, "acked");
-                    log(f.id, "acked by " + f.src);
+                if (rx_service_.empty() || rx_service_ != m->world) {
+                    log(f.id, "refused ACK match from " + f.src + ": inbound service " +
+                                  (rx_service_.empty() ? "(unknown)" : rx_service_) + " differs from outbound service " +
+                                  (m->world.empty() ? "(unknown)" : m->world));
+                } else {
+                    heard(f.src);
+                    if (m->state != "acked") {
+                        store_.set_state(f.id, "acked");
+                        log(f.id, "acked by " + f.src);
+                    }
                 }
             } else {
                 log(f.id, "ack from " + f.src + " for a message we did not send");
@@ -2131,8 +2138,11 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     if (!acp201::parse(text, c, nullptr) || c.kind != acp201::Kind::Receipt) return;
     const std::string from = up_call(first_word(c.from));
     if (auto done = store_.receipt_for(rid)) {
-        log(rid, "the receipt from " + from + " heard again: it is " + done->out_id + "'s already");
-        return;
+        auto m = store_.get(done->out_id);
+        if (m && !rx_service_.empty() && rx_service_ == m->world) {
+            log(rid, "the receipt from " + from + " heard again: it is " + done->out_id + "'s already");
+            return;
+        }
     }
     std::set<std::string> by;
     for (auto& b : c.receipt_by) by.insert(up_call(b));
@@ -2175,6 +2185,12 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
         const std::string de = up_call(first_word(rm.originator));
         if (of != de && of != up_call(m.src) && of != up_call(cfg_.station)) {
             miss(m, "went out under " + de + " (from " + m.src + "), not " + of);
+            continue;
+        }
+        if (rx_service_.empty() || rx_service_ != m.world) {
+            log(rid, "refused receipt match for " + m.id + ": inbound service " +
+                         (rx_service_.empty() ? "(unknown)" : rx_service_) + " differs from outbound service " +
+                         (m.world.empty() ? "(unknown)" : m.world));
             continue;
         }
         // Newest first (list's order): the newest not yet receipted takes it.

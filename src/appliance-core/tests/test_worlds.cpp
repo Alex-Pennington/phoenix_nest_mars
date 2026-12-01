@@ -386,6 +386,68 @@ static void tables() {
     fs::remove_all(d);
 }
 
+static void receipt_service_scope(const fs::path& dir) {
+    for (const std::string service : {"amateur", "mars"}) {
+        const std::string wrong = service == "amateur" ? "mars" : "amateur";
+        const auto db = (dir / ("receipt-" + service + ".db")).string();
+        const std::string body =
+            "VZCZC\r\nRR TEST-RXB DE TEST-RXA #0011 3331200\r\nR 291200Z NOV 2099\r\n"
+            "FM TEST-RXA\r\nTO TEST-RXB\r\nBT\r\nUNCLAS\r\nTEST\r\nBT\r\nNNNN\r\n";
+        {
+            Store store(db);
+            for (const std::string id : {"TEST-RXA-1", "TEST-RXA-2"}) {
+                Message m;
+                m.id = id;
+                m.direction = "out";
+                m.src = "TEST-RXA";
+                m.dst = "TEST-RXB";
+                m.prec = 'R';
+                m.body = body;
+                m.state = "sent";
+                m.world = service;
+                store.insert(m);
+            }
+        }
+
+        auto modem = std::make_unique<FakeDecoder>();
+        auto* air = modem.get();
+        CoreConfig cfg{"TEST-RXA", db, 3, 1, false};
+        Core core(cfg, std::move(modem));
+        core.set_services(test_services());
+        core.start();
+
+        Frame ack;
+        ack.type = FrameType::Ack;
+        ack.id = "TEST-RXA-1";
+        ack.src = "TEST-RXB";
+        ack.dst = "TEST-RXA";
+        air->hear("test", encode(ack), "", wrong);
+        CHECK(core.get(ack.id)->state == "sent");
+        air->hear("test", encode(ack), "", service);
+        CHECK(core.get(ack.id)->state == "acked");
+
+        Frame receipt;
+        receipt.type = FrameType::Msg;
+        receipt.id = "TEST-RXB-1";
+        receipt.src = ack.src;
+        receipt.dst = ack.dst;
+        receipt.prec = 'R';
+        receipt.body = "TEST-RXA-CM DE TEST-RXB-CM//QSL _R_TEST-RXA #0011 3331200/TEST-RXB  //1200K";
+        air->hear("test", encode(receipt), "", wrong);
+        CHECK(!core.out_receipt("TEST-RXA-1") && !core.out_receipt("TEST-RXA-2"));
+        bool refused_ack = false, refused_receipt = false;
+        for (const auto& event : core.events(0, 100)) {
+            refused_ack |= event.text.find("refused ACK match") != std::string::npos;
+            refused_receipt |= event.text.find("refused receipt match") != std::string::npos;
+        }
+        CHECK(refused_ack && refused_receipt);
+        receipt.id = "TEST-RXB-2";
+        air->hear("test", encode(receipt), "", service);
+        CHECK(core.out_receipt("TEST-RXA-1") || core.out_receipt("TEST-RXA-2"));
+        core.stop();
+    }
+}
+
 int main() {
     tables();
 
@@ -397,6 +459,7 @@ int main() {
     p.gale_dir = gale.string();
     p.store_root = dir.string();
     sv::set_paths(p);
+    receipt_service_scope(dir);
 
     auto ma = std::make_unique<LoopbackModem>(0);
     auto mb = std::make_unique<LoopbackModem>(0);
