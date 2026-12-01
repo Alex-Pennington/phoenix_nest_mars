@@ -33,6 +33,10 @@ The paragraph numbers in the last column are cross-references carried from the c
 | CC-01, CC-02, CC-04 | Local cancellation persists cancel state for allowed statuses, rejects active on-air cancellation and generates no notice. U offers the same unsent prompt for several states, including already sent. C `core.cpp:1772–1791`, `api_server.cpp:3396–3404`. U `core/outbox-states.ts:7`, `screens/msg/acts.ts:170–181`. | ACP 127(G) §211, ACP 126(C) §§312–317, ACP 121(I) ch. 3 §VI, candidate family |
 | CC-03 | Format line 15 can carry a correction. The received parser recognizes it. The inbox edit and retransmission tools operate on stored copies. C `acp127.cpp:292–298`, `received.cpp:429–444`, `api_inbox.cpp:1127–1138,1202–1218`. | Same correction and cancellation candidate family |
 
+## Additional engineering observation
+
+**MI-E01 · Framed duplicates omitted from the Activity counter.** The core detects repeat IDs for addressed, non-broadcast frames, but emits a log string outside the Activity counter’s SQL pattern. The UI displays that API value under the general “duplicates” label. This is a presentation and accounting gap. Collection of duplicate events across all paths and applicable publication requirements remain open. C `core.cpp:1674–1688,2300–2313`, `api_inbox.cpp:1471–1484,1495–1506,1912`, `test_inbox.cpp:365–371,395–400`. U `screens/msg/Activity.tsx:60,112`.
+
 ## Evidence blockers
 
 | Blocker | Evidence needed and effect |
