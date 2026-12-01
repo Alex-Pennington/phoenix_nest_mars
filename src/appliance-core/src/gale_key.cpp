@@ -1454,11 +1454,12 @@ void GaleKey::settle_pass() {
                         break;
                     }
             const std::string result = e ? text_of(*e, "result") : std::string();
-            if (result == "keyed") {
+            if (result == "keyed" || result == "delivered") {
+                // delivered: with ARQ, the far station's client has it (the 5066 node's confirm)
                 decided = true;
                 v.outcome = SisOutcome::keyed;
                 v.why = no_frequency(text_of(*e, "channel"));
-                v.how = "its status says keyed";
+                v.how = "its status says " + result;
             } else if (result == "refused") {
                 decided = true;
                 v.outcome = SisOutcome::refused;
@@ -1586,6 +1587,26 @@ GaleKey::Prepared GaleKey::prepare_sis(const KeyItem& it) {
     return p;
 }
 
+bool GaleKey::linked_arq(const std::string& service, const std::string& to) {
+    // greybeard-ale docs/station-controller.md, status: "linked":[{"service","to","arq",...}]:
+    // arq true while the controller's 5066 node would take a message to that
+    // station now. Not answered, or no such entry: non-ARQ, as before.
+    if (to.empty()) return false;
+    GaleKeyReply st = status();
+    const JsonValue* l = st.answered ? member(st.body, "linked") : nullptr;
+    if (!l || !l->is_array()) return false;
+    auto upper = [](std::string x) {
+        for (auto& ch : x) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return x;
+    };
+    for (auto& e : l->arr) {
+        const JsonValue* a = member(e, "arq");
+        const bool arq = a && a->type == JsonValue::Type::Bool && a->b;
+        if (arq && text_of(e, "service") == service && upper(text_of(e, "to")) == upper(to)) return true;
+    }
+    return false;
+}
+
 GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::string& sha256) {
     GaleKeyReply r;
     // Read once. These bytes are checked against the y's sha256, and these
@@ -1614,11 +1635,13 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
         auto frames = fp.feed(bytes);
         s.priority = frames.size() == 1 ? s5066::priority_for(frames.front().prec) : 0;
     }
+    s.arq = linked_arq(it.service, it.to);
     std::string why;
     if (!sis_->submit(s, &why)) {
         r.reason = why;
         return r;
     }
+    if (s.arq) note(it.msg_id, it.burst + " goes with ARQ: the controller's 5066 node, on the ALE link to " + it.to);
     // Handed down: only its SIS answer decides what became of it.
     r.reached = r.answered = r.ok = r.accepted = true;
     return r;
@@ -1646,6 +1669,8 @@ void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const 
             if (text_of(e, "sha256") == sha256) {
                 channel = no_frequency(text_of(e, "channel"));
                 if (!confirmed && !text_of(e, "why").empty()) said = no_frequency(text_of(e, "why"));
+                if (confirmed && text_of(e, "result") == "delivered")
+                    note(msg_id, burst + ": delivered by the link (5066 ARQ): the far station's client has it");
                 break;
             }
     SisResult f;

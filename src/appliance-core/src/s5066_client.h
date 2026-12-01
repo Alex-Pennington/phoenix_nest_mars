@@ -194,6 +194,11 @@ struct SisSend {
     std::string service, burst, msg_id, frame, sha256;
     bool automatic = false;  // SAP 14, else SAP 13
     uint8_t priority = 0;    // 0-15 (A.2.1.6 (2))
+    // ARQ (transmission mode 1, client delivery confirm): the controller's 5066
+    // node delivers it to the station its ALE link reaches, and the confirm
+    // means the far client has it (A.2.1.7). Set only while the controller's
+    // status.linked says ARQ for the message's station; else non-ARQ.
+    bool arq = false;
 };
 
 class SisControllerLink {

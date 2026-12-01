@@ -364,11 +364,14 @@ namespace pna {
 namespace {
 
 // Figure A-3 and Figure A-29: Transmission Mode 0010 (non-ARQ), Delivery
-// Confirmation 00 (none), Delivery Order 0 (in order), no retransmission.
-s5066::ServiceType controller_service_type() {
+// Confirmation 00 (none), Delivery Order 0 (in order), no retransmission. With
+// arq: Transmission Mode 0001 (ARQ), Delivery Confirmation 10 (client), in
+// order: the controller's 5066 node, on the ALE link (greybeard-ale
+// docs/station-controller.md, "The 5066 node").
+s5066::ServiceType controller_service_type(bool arq = false) {
     s5066::ServiceType st;
-    st.tx_mode = s5066::kNonArqBroadcast;
-    st.confirm = s5066::kNoConfirm;
+    st.tx_mode = arq ? s5066::kArq : s5066::kNonArqBroadcast;
+    st.confirm = arq ? s5066::kClientConfirm : s5066::kNoConfirm;
     st.as_they_arrive = false;
     st.retries = 0;
     return st;
@@ -489,8 +492,10 @@ bool SisControllerLink::submit(const SisSend& s, std::string* why) {
                     " bytes, the station controller takes " + std::to_string(c->mtu));
     // A.2.1.6: priority, destination SAP (the same client application at the
     // far station), the all-stations address, delivery mode, TTL, the U_PDU.
+    // With ARQ the controller names the far node itself, from the station its
+    // ALE link reaches: the core holds no 5066 node address.
     const std::string req = s5066::unidata_request(s.priority & 0x0F, c->sap, s5066::kBroadcastAddress,
-                                                   controller_service_type(), cfg_.ttl_seconds, s.frame);
+                                                   controller_service_type(s.arq), cfg_.ttl_seconds, s.frame);
     if (!write_fd(c->fd, req)) return fail("the request didn't reach the station controller");
     Pending p;
     p.send = s;
