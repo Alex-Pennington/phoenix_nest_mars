@@ -67,6 +67,9 @@ Store::Store(const std::string& path, bool durable) {
         "CREATE TABLE IF NOT EXISTS events ("
         " ts INTEGER NOT NULL, msg_id TEXT, text TEXT NOT NULL)");
     exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS bbs_auto_qsl (msg_id TEXT NOT NULL, service TEXT NOT NULL,"
+         " dst TEXT NOT NULL, body TEXT NOT NULL, due INTEGER NOT NULL, out_id TEXT NOT NULL DEFAULT '',"
+         " PRIMARY KEY (msg_id, service))");
     exec("CREATE TABLE IF NOT EXISTS clear (id TEXT PRIMARY KEY, text BLOB NOT NULL, key TEXT NOT NULL)");
     exec(
         "CREATE TABLE IF NOT EXISTS cards (station TEXT PRIMARY KEY, card TEXT NOT NULL, fingerprint TEXT NOT NULL,"
@@ -200,6 +203,32 @@ void Store::insert(const Message& m) {
     s.bind(9, m.created_at).bind(10, m.updated_at).bind(11, m.next_try_at).bind(12, m.last_error);
     s.bind(13, m.world).bind(14, m.channel).bind(15, m.link);
     s.step();
+}
+
+bool Store::queue_auto_qsl(const Message& m, const std::string& input, int64_t at) {
+    exec("BEGIN IMMEDIATE");
+    try {
+        Stmt claim(db_, "UPDATE bbs_auto_qsl SET out_id = ? WHERE msg_id = ? AND service = ? AND out_id = ''");
+        claim.bind(1, m.id).bind(2, input).bind(3, m.world).step();
+        const bool claimed = sqlite3_changes(db_) == 1;
+        if (claimed) {
+            insert(m);
+            set_key_mode(m.id, "auto_qsl");
+            Stmt(db_, "INSERT INTO bbs_auto (at, kind, msg_id) VALUES (?, ?, ?)")
+                .bind(1, at).bind(2, "QSL " + input).bind(3, m.id).step();
+            Stmt(db_, "DELETE FROM bbs_auto WHERE at < ?").bind(1, at - 7 * 86400).step();
+        }
+        exec("COMMIT");
+        return claimed;
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+}
+
+bool Store::has_auto_qsl_intent(const std::string& out_id, const std::string& service) {
+    Stmt s(db_, "SELECT 1 FROM bbs_auto_qsl WHERE out_id = ? AND service = ?");
+    return s.bind(1, out_id).bind(2, service).step();
 }
 
 bool Store::exists(const std::string& id) {

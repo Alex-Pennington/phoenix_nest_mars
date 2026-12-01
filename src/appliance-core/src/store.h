@@ -78,6 +78,8 @@ public:
     int64_t next_counter(const std::string& key, int64_t wrap);
 
     void insert(const Message& m);
+    bool queue_auto_qsl(const Message& m, const std::string& input, int64_t at);
+    bool has_auto_qsl_intent(const std::string& out_id, const std::string& service);
     bool exists(const std::string& id);
     // Deletes a message and its plain copy (purge). Its event lines stay.
     void remove(const std::string& id);

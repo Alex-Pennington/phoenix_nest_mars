@@ -183,7 +183,7 @@ public:
     // queues QSLs that are due and routed traffic whose time has come. The
     // engine's thread calls it each second; tests call it directly.
     void pump();
-    // For tests: what pump() takes as now (unix seconds) and the delay clock.
+    // For tests: the Unix-second clock for route scheduling and automatic send counts.
     void set_clock(std::function<int64_t()> c) { clock_ = std::move(c); }
 
     void start();  // the pump thread
@@ -204,8 +204,7 @@ private:
     void command(const Held& m, const std::string& text, bool enciphered);
     std::vector<Held> pool();
     bool held_for(const Held& m, const Settings& s, const std::vector<std::string>& guard);
-    std::string answer(const std::string& to, const std::string& body, const std::string& what,
-                       const std::string& service = "");
+    std::string answer(const std::string& to, const std::string& body, const std::string& what);
     std::string msg_service(const std::string& msg_id);
     std::string answer_service_;  // the service of the message being answered now
     void count_auto(const std::string& kind, const std::string& id);
@@ -225,11 +224,6 @@ private:
     sqlite3* db_ = nullptr;
     std::recursive_mutex mu_;
     std::function<int64_t()> clock_;
-    struct Qsl {
-        std::string msg_id, to, text;
-        std::chrono::steady_clock::time_point due;
-    };
-    std::vector<Qsl> qsls_;
     std::thread thread_;
     std::atomic<bool> running_{false};
 };
