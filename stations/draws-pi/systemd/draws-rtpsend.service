@@ -4,6 +4,9 @@ Description=857Draws unit: live receive audio to the LAN as RTP (L16, 48 kHz, mo
 # Without it the Pi's clock is on the network pool only (README, "Time").
 Wants=gpsd.service network-online.target draws-ptt-safe.service
 After=gpsd.service network-online.target sound.target draws-ptt-safe.service
+# The transmit device held open (draws-txplay) comes up with the unit's always-on audio service:
+# Wants= starts it whenever this unit starts or restarts, and draws-rtp itself never opens the DAC.
+Wants=draws-txplay.service
 
 [Service]
 User=draws

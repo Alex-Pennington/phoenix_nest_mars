@@ -1,7 +1,12 @@
 #!/bin/bash
 # draws-send: run on the upstream host. Send one burst WAV out the DRAWS Pi.
 #
-#   draws-send BURST.wav
+#   draws-send [--ale-answer] BURST.wav
+#
+# --ale-answer: the burst is an ALE answer frame (Har's gale-rx); the Pi runs
+# draws-txwav --ale-answer, whose PTT on skips the second run of the DUMMY
+# LOAD attestation check (Alex, 2026-12-01). draws-txwav's own run of it
+# stays. Every other send keeps both.
 #
 # One order, one file:
 #   1. copies the file whole over ssh into the Pi's TX spool, under a hidden
@@ -42,7 +47,12 @@ for v in DRAWS_PI_HOST PI_TX_SPOOL PI_TXWAV; do
     [[ -n "${!v:-}" ]] || die "$v is not set in $CONF" 2
 done
 
-[[ $# -eq 1 ]] || die "usage: draws-send BURST.wav" 2
+TXWAV_ARGS=""
+if [[ $# -eq 2 && "$1" == --ale-answer ]]; then
+    TXWAV_ARGS="--ale-answer "
+    shift
+fi
+[[ $# -eq 1 && "$1" != -* ]] || die "usage: draws-send [--ale-answer] BURST.wav" 2
 IN="$1"
 [[ -f "$IN" && -r "$IN" ]] || die "no such file: $IN" 2
 
@@ -64,7 +74,7 @@ SPOOL="$(q "$PI_TX_SPOOL")"
 REMOTE_COPY="cd $SPOOL && umask 002 && cat > $(q "$PART") && sha256sum < $(q "$PART")"
 REMOTE_DROP="cd $SPOOL && rm -f -- $(q "$PART")"
 # shellcheck disable=SC2016  # $? and $rc are for the Pi's shell
-REMOTE_SEND="cd $SPOOL && mv -- $(q "$PART") $(q "$NAME") && { $(q "$PI_TXWAV") $(q "$NAME"); rc=\$?; rm -f -- $(q "$NAME"); exit \$rc; }"
+REMOTE_SEND="cd $SPOOL && mv -- $(q "$PART") $(q "$NAME") && { $(q "$PI_TXWAV") $TXWAV_ARGS$(q "$NAME"); rc=\$?; rm -f -- $(q "$NAME"); exit \$rc; }"
 
 if [[ "${DRAWS_DRY_RUN:-0}" == 1 ]]; then
     echo "DRY: $SSH ${SSH_OPTS[*]} $DRAWS_PI_HOST '$REMOTE_COPY' < $(q "$IN")"
