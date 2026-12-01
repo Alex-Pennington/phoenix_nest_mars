@@ -5,6 +5,10 @@
 // that prepared it, as one operator claim with `to`. Only individual
 // addresses; never under EMCON; never in training; never by itself. Against a
 // fake controller only. Every label, address and value here is made up.
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 #include "../src/api_ale.h"
 #include "../src/api_key.h"
 #include "../src/api_steps.h"
@@ -271,6 +275,50 @@ int main() {
         CHECK(str(v.get("calls")->arr[0], "state") == "linked" &&
               str(v.get("calls")->arr[0], "since") == "2099-12-31T15:00:00Z");
         CHECK(v.get("linked")->arr.size() == 1 && str(v.get("linked")->arr[0], "role") == "caller");
+        // No reply start from the controller: null, and no terms.
+        {
+            const pna::JsonValue& c0 = v.get("calls")->arr[0];
+            CHECK(c0.get("reply_ms") && c0.get("reply_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(c0.get("twr_ms") && c0.get("twr_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(c0.get("reply_early_ms") && c0.get("reply_early_ms")->type == pna::JsonValue::Type::Null);
+            CHECK(c0.get("reply_unmeasured") && c0.get("reply_unmeasured")->is_array() &&
+                  c0.get("reply_unmeasured")->arr.empty());
+        }
+        // The reply's start, Twr and the terms not in it, from the outcome that carries them: still there
+        // when a newer outcome (released) does not; a term that is not a plain name is left out.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"released","why":"released"},)"
+            R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"linked","why":"","reply_ms":1043.46,)"
+            R"("twr_ms":1306.6666666666667,"reply_early_ms":4,"reply_unmeasured":["rx_path","tx_tail","7.1 MHz"]}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        {
+            const pna::JsonValue& c0 = v.get("calls")->arr[0];
+            CHECK(str(c0, "state") == "ended");
+            CHECK(c0.get("reply_ms") && c0.get("reply_ms")->type == pna::JsonValue::Type::Number &&
+                  std::fabs(c0.get("reply_ms")->n - 1043.5) < 1e-9);
+            CHECK(c0.get("twr_ms") && std::fabs(c0.get("twr_ms")->n - 1306.7) < 1e-9);
+            CHECK(c0.get("reply_early_ms") && std::fabs(c0.get("reply_early_ms")->n - 4.0) < 1e-9);
+            const pna::JsonValue* t = c0.get("reply_unmeasured");
+            CHECK(t && t->is_array() && t->arr.size() == 2 && t->arr[0].s == "rx_path" && t->arr[1].s == "tx_tail");
+            // The row's keys are the contract's AleCallState, no more and no fewer (api/core-api.json).
+            std::ifstream f(std::string(PNA_SOURCE_DIR) + "/api/core-api.json");
+            std::stringstream text;
+            text << f.rdbuf();
+            pna::JsonValue contract;
+            CHECK(pna::parse_json(text.str(), contract));
+            const pna::JsonValue* types = contract.get("types");
+            const pna::JsonValue* ty = types ? types->get("AleCallState") : nullptr;
+            const pna::JsonValue* fields = ty ? ty->get("fields") : nullptr;
+            CHECK(fields && fields->is_object());
+            if (fields) {
+                for (auto& [k, x] : c0.obj)
+                    if (!fields->get(k)) std::printf("ale_calls writes %s, which AleCallState does not list\n", k.c_str());
+                for (auto& [k, x] : fields->obj)
+                    if (!c0.get(k)) std::printf("AleCallState lists %s, which ale_calls does not write\n", k.c_str());
+                CHECK(fields->obj.size() == c0.obj.size());
+                for (auto& [k, x] : c0.obj) CHECK(fields->get(k) != nullptr);
+            }
+        }
         // Failed, with the controller's why: the newest outcome wins.
         ctl->replies["status"] = status("[]",
             R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"failed","why":"no response"},)"
