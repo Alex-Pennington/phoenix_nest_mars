@@ -4,6 +4,8 @@
 #include "gale_key.h"
 #include "json.h"
 
+#include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <deque>
 #include <mutex>
@@ -45,6 +47,28 @@ const JsonValue* member(const JsonValue& v, const char* k) { return v.is_object(
 std::string str_of(const JsonValue& v, const char* k) {
     const JsonValue* x = member(v, k);
     return x && x->type == JsonValue::Type::String ? no_frequency(x->s) : std::string();
+}
+
+// A finite number to 0.1 (the controller's reply start and Twr, ms), as JSON text; "null" otherwise.
+std::string ms_text(const JsonValue* x) {
+    if (!x || x->type != JsonValue::Type::Number || !std::isfinite(x->n)) return "null";
+    char b[40];
+    std::snprintf(b, sizeof b, "%.1f", x->n);
+    return b;
+}
+
+// The terms the controller names as not in the reply start: each a lower-case name ([a-z_], 1 to 32), as
+// JSON text; anything else is left out.
+std::string terms_text(const JsonValue* x) {
+    std::string out = "[";
+    if (x && x->is_array())
+        for (auto& t : x->arr) {
+            if (t.type != JsonValue::Type::String || t.s.empty() || t.s.size() > 32) continue;
+            bool ok = true;
+            for (char c : t.s) ok = ok && ((c >= 'a' && c <= 'z') || c == '_');
+            if (ok) out += (out.size() > 1 ? ",\"" : "\"") + t.s + "\"";
+        }
+    return out + "]";
 }
 
 std::string silence(const GaleKeyReply& r) {
@@ -191,9 +215,21 @@ std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
 // One call's state, from the controller's status: linked while status.linked
 // holds its claim; else the newest outcome status.ale.last gives for it;
 // else calling while a radio holds the claim, waiting while it is in line,
-// and ended with no outcome when the controller no longer has it.
+// and ended with no outcome when the controller no longer has it. With it,
+// where the called station's reply started after the call ended, Twr, and
+// the terms not in it: from the newest outcome of the claim that carries
+// reply_ms (greybeard-ale docs/ale-link.md, "The reply's start"), else null.
 void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
     std::string state, why, since;
+    const JsonValue* reply = nullptr;
+    if (const JsonValue* ale = member(st, "ale"); ale && ale->is_object() && !p.claim.empty())
+        if (const JsonValue* last = member(*ale, "last"); last && last->is_array())
+            for (auto& e : last->arr)
+                if (str_of(e, "claim") == p.claim)
+                    if (const JsonValue* r = member(e, "reply_ms"); r && r->type == JsonValue::Type::Number) {
+                        reply = &e;
+                        break;
+                    }
     if (const JsonValue* l = member(st, "linked"); l && l->is_array())
         for (auto& e : l->arr)
             if (str_of(e, "claim") == p.claim && !p.claim.empty()) {
@@ -236,6 +272,9 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .field("state", state)
         .field("why", why)
         .field("since", since)
+        .raw("reply_ms", ms_text(reply ? member(*reply, "reply_ms") : nullptr))
+        .raw("twr_ms", ms_text(reply ? member(*reply, "twr_ms") : nullptr))
+        .raw("reply_unmeasured", terms_text(reply ? member(*reply, "reply_unmeasured") : nullptr))
         .end_object();
 }
 
