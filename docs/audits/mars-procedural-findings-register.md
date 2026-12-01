@@ -37,6 +37,8 @@ The paragraph numbers in the last column are cross-references carried from the c
 
 **MI-E01 · Framed duplicates omitted from the Activity counter.** The core detects repeat IDs for addressed, non-broadcast frames, but emits a log string outside the Activity counter’s SQL pattern. The UI displays that API value under the general “duplicates” label. This is a presentation and accounting gap. Collection of duplicate events across all paths and applicable publication requirements remain open. C `core.cpp:1674–1688,2300–2313`, `api_inbox.cpp:1471–1484,1495–1506,1912`, `test_inbox.cpp:365–371,395–400`. U `screens/msg/Activity.tsx:60,112`.
 
+**RC-E01 · Receipt association across repeated outbound copies.** Plain retransmit can preserve the message text while creating a new outbound ID. Receipt candidate lookup considers outbound rows for the destination in reverse insertion order, without filtering for a completed send. When multiple rows have the same receipt identity, the matcher chooses the newest unreceipted match. A receipt for an earlier send can therefore appear on a newer queued copy. This is a source-level ambiguity in copy association. Its procedural significance remains open. C `api_inbox.cpp:1127–1138,1164–1175`, `core.cpp:209–220,2149–2186,2203–2208`, `store.cpp:510–525`. The cited second-receipt test at C `test_receipt_back.cpp:237–238` exercises one previously associated copy.
+
 ## Evidence blockers
 
 | Blocker | Evidence needed and effect |
