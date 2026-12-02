@@ -30,8 +30,11 @@
 # raised. The tx line then carries go_at, when the go was read.
 #
 # The tx line on stdout, last: {"event":"tx","port","file","audio_s",
-# "ptt_on","play_start","ptt_off","player"}, and "go_at" with DRAWS_TXWAV_GO. ptt_on is taken just before PTT
-# is asked on; play_start is, with the held player, when its first frame
+# "ptt_order","ptt_on","play_start","ptt_off","lead_ms","player"}, and "go_at" with DRAWS_TXWAV_GO.
+# ptt_order is taken just before PTT is asked on; ptt_on once draws-ptt on has
+# returned, PTT up (greybeard-ale docs/test-procedure.md, "The PTT lead": the
+# lead counts from it); lead_ms is the PTT_LEAD_MS this send used;
+# play_start is, with the held player, when its first frame
 # reached the DAC by the device's delay, and with aplay, when aplay was
 # started (its device open and buffer fill come after); player is "held" or
 # "aplay".
@@ -312,8 +315,9 @@ if [[ "${DRAWS_TXWAV_GO:-0}" == 1 ]]; then
     GO_AT="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 fi
 
-START="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+ORDER="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 "$PTT" on "${PTT_ON_ARGS[@]}"
+START="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 if (( HELD )); then
     printf 'GO %d\n' "$PTT_LEAD_MS" >&"$TXPLAY_IN"
     line=""
@@ -342,7 +346,7 @@ sleep "$(awk -v m="$PTT_TAIL_MS" 'BEGIN { printf "%.3f", m / 1000 }')"
 "$PTT" off
 END="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 
-printf '{"event":"tx","port":"%s","file":"%s","audio_s":%s,"ptt_on":"%s","play_start":%s,"ptt_off":"%s","player":"%s"%s}\n' \
-    "${DRAWS_PORT:-left}" "$(basename "$IN")" "$DUR" "$START" \
-    "$( [[ -n "$PLAY_START" ]] && printf '"%s"' "$PLAY_START" || printf null )" "$END" "$PLAYER" \
+printf '{"event":"tx","port":"%s","file":"%s","audio_s":%s,"ptt_order":"%s","ptt_on":"%s","play_start":%s,"ptt_off":"%s","lead_ms":%d,"player":"%s"%s}\n' \
+    "${DRAWS_PORT:-left}" "$(basename "$IN")" "$DUR" "$ORDER" "$START" \
+    "$( [[ -n "$PLAY_START" ]] && printf '"%s"' "$PLAY_START" || printf null )" "$END" "$PTT_LEAD_MS" "$PLAYER" \
     "$( [[ -n "$GO_AT" ]] && printf ',"go_at":"%s"' "$GO_AT" )"

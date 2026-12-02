@@ -100,6 +100,11 @@ grep -q '"player":"held"' <<<"$rec" || fail "held: tx line: $rec"
 on="$(sed -E 's/.*"ptt_on":"([^"]+)".*/\1/' <<<"$rec")"; ps="$(sed -E 's/.*"play_start":"([^"]+)".*/\1/' <<<"$rec")"
 d=$(( $(utc_ms "$ps") - $(utc_ms "$on") ))
 (( d >= 100 && d < 400 )) || fail "held: play start $d ms after PTT on (lead 100)"
+po="$(sed -E 's/.*"ptt_order":"([^"]+)".*/\1/' <<<"$rec")"
+[[ "$po" =~ ^[0-9-]+T ]] || fail "held: no ptt_order on the tx line: $rec"
+(( $(utc_ms "$po") <= $(utc_ms "$on") )) || fail "held: ptt_order $po after ptt_on $on"
+grep -q '"lead_ms":100,' <<<"$rec" || fail "held: the tx line does not carry lead_ms 100: $rec"
+pass "held: ptt_order $po taken before PTT is asked on, ptt_on $on once draws-ptt on returned, lead_ms 100 on the tx line"
 grep -q '"event":"txplay-play","frames":96000,"lead_ms":100' "$T/txplay.log" || fail "held: the player did not play the 2 s whole: $(cat "$T/txplay.log")"
 pass "held player: file handed over before PTT on, played whole, audio $d ms after PTT on (lead 100), play_start on the tx line"
 
