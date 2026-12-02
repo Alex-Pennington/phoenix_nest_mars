@@ -183,6 +183,12 @@ static std::string word(double unix, double khz, const char* type, const char* c
     return b;
 }
 
+static std::string with_signal_score(std::string row, int score, bool valid = true) {
+    row.pop_back();
+    return row + ",\"signal_sinad_score\":" + std::to_string(score) +
+           ",\"signal_sinad_valid\":" + (valid ? "true}" : "false}");
+}
+
 static void units() {
     // Defaults under gale-dir.
     sv::Paths p;
@@ -370,6 +376,39 @@ int main() {
     }
 
     // ---- word feed ----------------------------------------------------------
+    {
+        const std::string scored =
+            with_signal_score(word(now - 50, 13579.246, "TIS", "AB1", 2), 30) + "\n" +
+            with_signal_score(word(now - 49.6, 13579.246, "TIS", "AB1", 3), 8) + "\n" +
+            with_signal_score(word(now - 40, 13579.246, "TIS", "AB1", 29), 12) + "\n" +
+            with_signal_score(word(now - 30, 13579.246, "TIS", "AB1", 25), 31, false) + "\n" +
+            word(now - 20, 13579.246, "TIS", "QQ9", 30) + "\n";
+        const auto log = gale / "words-20991231.jsonl";
+        write(log, scored);
+        JsonValue v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+        const JsonValue txs = sub(v, "transmissions");
+        CHECK(txs.arr.size() == 4);
+        if (txs.arr.size() == 4) {
+            CHECK(nm(txs.arr[0], "signal_sinad_score") == 31);  // old row
+            CHECK(nm(txs.arr[1], "signal_sinad_score") == 31);  // explicit unknown
+            CHECK(nm(txs.arr[2], "signal_sinad_score") == 12 && nm(txs.arr[2], "sinad") == 29);
+            CHECK(nm(txs.arr[3], "signal_sinad_score") == 8);  // latest valid in the group
+        }
+        CHECK(nm(sub(v, "last_word"), "signal_sinad_score") == 31);
+        CHECK(sub(sub(v, "last_word"), "signal_sinad_valid").type == JsonValue::Type::Bool &&
+              !bl(sub(v, "last_word"), "signal_sinad_valid"));
+        write(log, scored + with_signal_score(word(now - 10, 13579.246, "TIS", "QQ9"), 0) + "\n");
+        v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+        CHECK(nm(sub(v, "last_word"), "signal_sinad_score") == 0 && bl(sub(v, "last_word"), "signal_sinad_valid"));
+        v = parsed(api(*core, R"({"cmd":"heard_stations"})"));
+        CHECK(sub(v, "stations").arr.size() == 3);  // two heard addresses and one unheard favourite
+        for (const JsonValue& row : sub(v, "stations").arr) {
+            if (str(row, "address") == "AB1") CHECK(nm(row, "best_signal_sinad_score") == 30);
+            if (str(row, "address") == "QQ9") CHECK(nm(row, "best_signal_sinad_score") == 0);
+            if (str(row, "address") == "AB1XY") CHECK(nm(row, "best_signal_sinad_score") == 31);
+        }
+        write(log, words);
+    }
     {
         std::string r = api(*core, R"({"cmd":"word_feed"})");
         JsonValue v = parsed(r);
@@ -598,6 +637,12 @@ int main() {
             CHECK(str(s2.arr[0], "last_channel") == "NETB" && nm(s2.arr[0], "best_sinad") == 11.0);
         }
         CHECK(!contains(r, "OLDTEST"));
+        write(gale / "words-20991231.jsonl", words +
+              with_signal_score(word(now - 1, 13579.246, "TIS", "JK5", 2), 17) + "\n");
+        JsonValue from_db = sub(parsed(api(*core, R"({"cmd":"heard_stations"})")), "stations");
+        CHECK(!from_db.arr.empty() && str(from_db.arr[0], "address") == "JK5" &&
+              nm(from_db.arr[0], "best_sinad") == 11 && nm(from_db.arr[0], "best_signal_sinad_score") == 17);
+        write(gale / "words-20991231.jsonl", words);
         // Untagged rows: by service, the service's own word log is read instead.
         v = parsed(api(*core, R"({"cmd":"heard_stations","service":"amateur"})"));
         CHECK(okv(v) && str(v, "service") == "amateur" && str(v, "source") != "lqa");

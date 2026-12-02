@@ -14,6 +14,9 @@
   "AleAnswer": {"doc": "One call to this station, answered or not, a row of ale_calls' answers (api_ale.cpp calls_reply; docs/api.md, ale_calls). channel: the label it was answered on, empty for a call not answered; result: linked, released (the link ended), failed or refused; at: when the controller gave it. The answer phase by phase as the station controller timed it, in ms, each from the stamp before it that was taken, null where it gave none (greybeard-ale docs/ale-link.md, The answer's timing): answer_tx_ms the call's decoded end to ale-link's answer frame; answer_order_ms to the controller's order; answer_gate_ms to the DUMMY LOAD attestation read back, answer_send_ms to draws-send's start and answer_ptt_ms to the Pi's PTT on (a radio head); answer_play_ms to gale-key's player start; answer_sum_ms the call's decoded end to the last of them; answer_rx_ms the receive path's least lag to ale-link, on the sender's clock.", "fields": {"from": "string", "service": "string", "channel": "string", "result": "string", "why": "string", "at": "string", "answer_tx_ms": "number|null", "answer_order_ms": "number|null", "answer_gate_ms": "number|null", "answer_send_ms": "number|null", "answer_ptt_ms": "number|null", "answer_play_ms": "number|null", "answer_sum_ms": "number|null", "answer_rx_ms": "number|null"}},
   "NetSummary": {"doc": "Net row in net_open and net_list. channel is the radio label. service and world are null when the channel has no service.", "fields": {"id": "string", "name": "string", "ncs": "string", "exercise": "bool", "open": "bool", "opened_at": "number", "closed_at": "number", "checked_in": "number", "channel": "string", "sitting_end": "number", "service": "string|null", "world": "string|null", "roster": "string[]", "missing": "string[]"}},
   "NetDetail": {"doc": "Net row in net_status and net_close, including the note and check-ins.", "fields": {"id": "string", "name": "string", "ncs": "string", "exercise": "bool", "open": "bool", "opened_at": "number", "closed_at": "number", "checked_in": "number", "channel": "string", "sitting_end": "number", "service": "string|null", "world": "string|null", "roster": "string[]", "missing": "string[]", "note": "string", "checkins": "NetCheckIn[]"}},
+  "AleTransmission": {"open": true, "doc": "The latest valid decoder score in the displayed group, or 31.", "fields": {"signal_sinad_score": "number"}},
+  "AleLastWord": {"open": true, "doc": "The word's own whole-signal score and validity.", "fields": {"signal_sinad_score": "number", "signal_sinad_valid": "bool"}},
+  "AleHeardStation": {"open": true, "doc": "The station's highest valid score in the recent word logs, or 31.", "fields": {"best_signal_sinad_score": "number"}},
   "NetCheckIn": {"fields": {"station": "string", "at": "number", "out_at": "number", "via": "string", "traffic": "number", "remark": "string", "in_roster": "bool"}}
  },
  "commands": {
@@ -85,7 +88,7 @@
   "guide_page_reset": {"class": "change"},
   "guide_start": {"class": "read"},
   "handout_import": {"class": "change"},
-  "heard_stations": {"class": "read"},
+  "heard_stations": {"class": "read", "reply": {"open": true, "fields": {"stations": "AleHeardStation[]"}}},
   "hold": {"class": "change"},
   "identity_get": {"class": "read"},
   "identity_set": {"class": "change"},
@@ -197,6 +200,6 @@
   "tuner_status": {"class": "read"},
   "tuner_store": {"class": "change"},
   "tuner_tune": {"class": "change"},
-  "word_feed": {"class": "read"}
+  "word_feed": {"class": "read", "reply": {"open": true, "fields": {"transmissions": "AleTransmission[]", "last_word": "AleLastWord|null"}}}
  }
 }

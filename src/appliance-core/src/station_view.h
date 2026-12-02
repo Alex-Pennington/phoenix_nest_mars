@@ -132,6 +132,8 @@ Fitted scanner_fitted(Core& core);  // the controller reports no receiver that s
 Fitted clock_fitted(Core& core);    // no scanner, and neither WWV's nor GPS's file
 Fitted gale_key_fitted(Core& core); // no radio-table row is keyed by gale-key
 
+inline constexpr int kUnknownSignalSinad = 31;
+
 // One ALE word from the word log.
 struct Word {
     double unix = 0, khz = 0, sinad = 0;
@@ -139,6 +141,8 @@ struct Word {
     std::string service;  // the word's own service ("world" for one release); "" when the log doesn't say
     std::string label;    // the channel-table label of the channel the radio was on; "" when the row has none
     bool gap = false;
+    int signal_sinad_score = kUnknownSignalSinad;
+    bool signal_sinad_valid() const { return signal_sinad_score != kUnknownSignalSinad; }
     int window = 0;  // 0: not given
 };
 // A word log line, valid as gale_term.py's valid_word: unix, khz, sinad
@@ -150,6 +154,8 @@ bool parse_word(const std::string& line, Word* w);
 struct Transmission {
     double khz = 0, start = 0, end = 0, sinad_sum = 0;
     int words = 0, gaps = 0;
+    int signal_sinad_score = kUnknownSignalSinad;
+    int best_signal_sinad_score = kUnknownSignalSinad;
     std::vector<std::pair<std::string, std::string>> groups;  // (type, address)
     std::string caller;
     std::vector<std::string> called;

@@ -1782,7 +1782,7 @@ layer: the networking controller's read-only view of what the scanner heard.
   row carries its own service. The reply says `service` (null for the merge) and `world`, the
   same value, for one release.
 - `transmissions[]`: `{start, end, channel, service, world, caller, called[], kind, words,
-  sinad, gaps, open, amd[]}`. `channel`, here and in `incoming` and `last_word`, is the
+  sinad, signal_sinad_score, gaps, open, amd[]}`. `channel`, here and in `incoming` and `last_word`, is the
   word row's own `label` (the station controller's channel-table label) when the row carries
   a non-empty one, else the scan plan's name for its dial. `service` is the words' own (the scanner's `service`, or its
   `world` for one release), else the service of the channel plan's channel on that dial, else
@@ -1790,12 +1790,21 @@ layer: the networking controller's read-only view of what the scanner heard.
   `kind` is `sounding`, `call`, `call-partial`, `call-end` or `unknown`; `gaps` counts words
   decoded across lost samples; `open` is true while the channel may still be adding words
   (5 s); `amd` holds the short text messages sent in it.
+  `signal_sinad_score` is the latest valid whole-signal score in that word group
+  (0–30), or 31 when it has no measurement. The decoder measures over the
+  received signal under MIL-STD-188-141B Appendix A §A.5.4.1.2 and applies
+  the §A.4.1.5 display scale. The existing `sinad` is the mean of the word
+  estimates in the group.
 - `incoming`: the newest call to one of our own addresses in that service in the last
   `incoming_s` seconds, `{caller, called[], channel, service, world, end}`, or null. A call is
   checked against the calls of the transmission's service (its identity file, else the
   station's `own-address`). `own_address_file` says whether the station's own-address file was
   found, and `identity_file` whether the service's was (null for none).
-- `last_word {unix, channel, service, world, window, sinad, engine}`, `last_hour {words, gaps,
+- `last_word {unix, channel, service, world, window, sinad, signal_sinad_score,
+  signal_sinad_valid, engine}` carries that word's own score. Missing score
+  fields in an old log are read as 31 and false. The validity flag requires
+  a decoder boolean true and an integer score between 0 and 30.
+  `last_hour {words, gaps,
   local, station, remote, primary, partial}` (`partial`: the log read didn't
   reach an hour back). The counts go by each word's `engine`: `station` is the
   terminal's own engine and `remote` the overflow engine, both primary decodes
@@ -1816,7 +1825,7 @@ layer: the networking controller's read-only view of what the scanner heard.
 ### heard_stations
 
 `{"cmd":"heard_stations","limit":200,"service":"S"}` returns `stations[]`: `{address, name,
-favourite, last_heard, last_channel, heard_24h, heard, channels, best_sinad, service}`,
+favourite, last_heard, last_channel, heard_24h, heard, channels, best_sinad, best_signal_sinad_score, service}`,
 the most recently heard first, then favourites not heard yet (`last_heard`
 null). Data link layer: the networking controller's read-only view of the LQA
 records. `source` is `lqa` (the LQA databases, read only; stamps before the
@@ -1824,6 +1833,10 @@ replay cut-off left out) or `word log` (no database readable: from the recent
 calls, as `word_feed` reads them). From the word log, `last_channel` is the word row's own
 `label` (the station controller's channel-table label) of the station's latest transmission
 when the row carries a non-empty one, else the scan plan's name for its dial.
+
+`best_signal_sinad_score` is the highest valid score for the station in the
+recent word logs in scope, or 31 when those logs contain no measurement for
+it. This also supplies the score when the other station fields come from LQA.
 
 The databases are each service's own (`data.store`'s `lqa/lqa.sqlite`; see
 Services) and the station's own (`lqa-db`). A row's service is the database's
