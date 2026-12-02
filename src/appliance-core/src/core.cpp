@@ -213,6 +213,11 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.prec = prec;
     m.body = body;
     m.state = held ? "held" : "queued";
+    if (!o.resend_of.empty()) {
+        auto original = store_.get(o.resend_of);
+        if (original && original->direction == "out" && original->world == m.world && original->body == m.body)
+            m.resend_of = original->resend_of.empty() ? original->id : original->resend_of;
+    }
     m.created_at = m.updated_at = now_utc();
     store_.insert(m);
     log(m.id, std::string(held ? "held " : "queued ") + prec_name(prec) + " for " + to + " (" + m.world +
@@ -2165,13 +2170,15 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     const std::string what = "QSL _" + std::string(1, c.prec) + "_" + c.receipt_of + " #" + c.receipt_serial + " " +
                              c.receipt_time + " from " + from;
     // The station it went to sent it, and names itself as a receiving station.
-    std::optional<Message> hit, taken;
+    std::optional<Message> hit;
+    const auto original_id = [](const Message& m) { return m.resend_of.empty() ? m.id : m.resend_of; };
     // Each candidate that didn't match, with the condition it failed: said in
     // the log when nothing matches, so a miss names its cause.
     std::vector<std::string> misses;
     auto miss = [&](const Message& m, const std::string& why) { misses.push_back(m.id + ": " + why); };
     const auto candidates = store_.out_for(from);
     for (const Message& m : candidates) {
+        if (m.world != rx_service_) continue;
         const std::string to = up_call(first_word(m.dst));
         if (from != to) {
             miss(m, "sent to " + to + ", not to " + from);
@@ -2195,40 +2202,51 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
             miss(m, "serial " + (rm.serial.empty() ? std::string("(none)") : rm.serial) + ", not " + c.receipt_serial);
             continue;
         }
-        // Its originator is the address the message went out under.
+        // ACP 127(G) §§115–116, 129 and Annex B (p. B-1): format line 3
+        // identifies the message by the DE station's routing indicator,
+        // the station serial number and the filing time. Section 419.e
+        // distinguishes this reference from a rerun's new channel number.
         const std::string de = up_call(first_word(rm.originator));
-        if (of != de && of != up_call(m.src) && of != up_call(cfg_.station)) {
-            miss(m, "went out under " + de + " (from " + m.src + "), not " + of);
+        if (of != de) {
+            miss(m, "went out under " + de + ", not " + of);
             continue;
         }
-        // Newest first (list's order): the newest not yet receipted takes it.
-        if (store_.out_receipt(m.id)) {
-            if (!taken) taken = m;
+        if (m.sends == 0) {
+            miss(m, "no completed send");
             continue;
         }
+        if (hit && original_id(*hit) != original_id(m)) {
+            log(rid, "fault: ambiguous receipt (" + what + "): matches " + hit->id + " and " + m.id +
+                         "; nothing changes");
+            return;
+        }
+        // Candidates are newest first. Prefer the original sent copy.
         hit = m;
-        break;
     }
     if (!hit) {
-        if (taken) {
-            auto r = store_.out_receipt(taken->id);
-            log(rid, "a second receipt for " + taken->id + " (" + what + "): it was receipted by " + r->by + " at " +
-                         utc_text(r->at) + " (" + r->receipt_id + "); nothing changes");
-            log(taken->id, "another receipt from " + from + " (" + rid + "): receipted already, nothing changes");
-        } else {
-            std::string why;
-            if (candidates.empty()) why = "; no message of ours went to " + from;
-            for (size_t i = 0; i < misses.size() && i < 8; ++i) why += (i ? "; " : "; not ") + misses[i];
-            if (misses.size() > 8) why += "; and " + std::to_string(misses.size() - 8) + " more";
-            log(rid, "a receipt for no message of ours (" + what + "): nothing changes" + why);
-        }
+        std::string why;
+        if (candidates.empty()) why = "; no message of ours went to " + from;
+        for (size_t i = 0; i < misses.size() && i < 8; ++i) why += (i ? "; " : "; not ") + misses[i];
+        if (misses.size() > 8) why += "; and " + std::to_string(misses.size() - 8) + " more";
+        log(rid, "a receipt for no message of ours (" + what + "): nothing changes" + why);
+        return;
+    }
+
+    const auto copies = store_.out_copies(original_id(*hit), rx_service_);
+    std::optional<Store::OutReceipt> previous;
+    for (const Message& copy : copies)
+        if (auto r = store_.out_receipt(copy.id)) previous = r;
+    if (previous) {
+        store_.close_receipted_copies(*previous, copies);
+        log(rid, "a second receipt for " + hit->id + " (" + what + "): it was receipted by " + previous->by +
+                     " at " + utc_text(previous->at) + " (" + previous->receipt_id + "); already recorded");
+        log(hit->id, "another receipt from " + from + " (" + rid + "): receipted already");
         return;
     }
     const int64_t at = now_utc();
-    if (!store_.add_out_receipt({hit->id, rid, from, at})) return;
-    const bool dropped = store_.stop_resend(hit->id);
+    const bool dropped = store_.close_receipted_copies({hit->id, rid, from, at}, copies);
     log(hit->id, "receipted by " + from + " at " + utc_text(at) + ": resends stopped" +
-                     (dropped ? " (the resend the ack timer queued is dropped)" : "") + "; receipt " + rid);
+                         (dropped ? " (the resend the ack timer queued is dropped)" : "") + "; receipt " + rid);
     log(rid, "the receipt for " + hit->id + ", our message to " + hit->dst);
 }
 

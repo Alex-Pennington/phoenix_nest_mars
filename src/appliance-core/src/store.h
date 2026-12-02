@@ -41,6 +41,7 @@ struct Message {
     // the channel it was heard on. "" is no service, never read as MARS.
     std::string world;
     std::string channel;  // the channel the operator picked for a send ("" none)
+    std::string resend_of; // original outbound row of a whole-message retransmit
     std::string link;     // "plain": sent as the text alone (PLAIN); "" the station's link format
 };
 
@@ -158,13 +159,13 @@ public:
     };
     // Every outgoing message to dst (its first word), newest first.
     std::vector<Message> out_for(const std::string& dst);
+    std::vector<Message> out_copies(const std::string& original_id, const std::string& service);
     // False when that message was receipted already (the first stays).
-    bool add_out_receipt(const OutReceipt& r);
+    bool close_receipted_copies(const OutReceipt& r, const std::vector<Message>& copies);
     std::optional<OutReceipt> out_receipt(const std::string& out_id);
     std::optional<OutReceipt> receipt_for(const std::string& receipt_id);  // by the received receipt's row
     // A receipted message goes no more by itself: its ack timer is cleared,
     // and a resend the timer queued goes back to sent (true when one did).
-    bool stop_resend(const std::string& id);
     // The outgoing message whose body starts with prefix (a CP chat's ID).
     std::optional<Message> out_with_prefix(const std::string& prefix);
 

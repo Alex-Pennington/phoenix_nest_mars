@@ -1597,6 +1597,8 @@ int main() {
         const std::string out = s.written(
             "FARSTN", "VZCZC\r\nRR FARSTN DE AAA #0041 3331200\r\nR 291200Z NOV 2099\r\nFM AAA\r\nTO FARSTN\r\nBT\r\n"
                       "UNCLAS\r\nWANTS A RECEIPT\r\nBT\r\nNNNN\r\n");
+        CHECK(flag(s.y(out), "ok"));
+        CHECK(wait_for([&] { return s.state(out) == "sent"; }, 5000));
         CHECK(!s.core->out_receipt(out));
         const std::string t1 = truncated("AAA-CUT-ONE");
         listing("20991231T004000Z_net-1", t1);

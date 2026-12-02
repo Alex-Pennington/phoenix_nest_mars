@@ -113,6 +113,7 @@ struct SendOpts {
     std::string link;      // "plain": sent as the text alone whatever the station's link format (PLAIN)
     std::string route_service;  // the service of the routing rule it goes on ("" none)
     std::string format;         // its compose format (procedure id), checked against the service's cipher lock ("" not named)
+    std::string resend_of;      // original outbound ID for a whole-message retransmit
     bool enciphered = false;    // codress: only in a service whose table allows encryption
     static SendOpts in(std::string service, std::string channel = "", std::string format = "") {
         SendOpts o;
