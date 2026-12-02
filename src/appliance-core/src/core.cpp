@@ -1638,6 +1638,12 @@ void Core::handle_rx(const std::string& bytes) {
     }
     rx_service_ = loose_service_ = svc;
     rx_sha_ = loose_sha_ = sha;
+    // A whole decode begins a new burst. An earlier incremental transfer
+    // may have stopped mid-frame and must not consume any of this burst.
+    if (!sha.empty())
+        if (size_t n = parser_.cut_short())
+            log("DEC-" + sha.substr(0, 12), "new burst: discarded " + std::to_string(n) +
+                                                " incomplete bytes from the preceding transfer");
     auto frames = parser_.feed(bytes);
     // A decode's bytes (a sha256 came with them) are one whole burst: a frame
     // still short at its end never gets the rest, so it is dropped here and

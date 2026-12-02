@@ -350,6 +350,22 @@ static void late_decode(const fs::path& dir) {
     c->stop();
 }
 
+// A new decoded burst must start clean even after incremental input.
+static void decoded_burst_after_fragment(const fs::path& dir) {
+    ScriptModem* m = nullptr;
+    auto c = make_core(dir, "NCS-A", m, [](CoreConfig& cfg) { cfg.send_acks = false; });
+    ModemDecode burst;
+    burst.bytes = encode(msg_frame("STA-B-5", "STA-B", "NCS-A", "COMPLETE COPY"));
+    burst.source = "test decode";
+    burst.waveform = "110A";
+    m->rx(burst.bytes.substr(0, burst.bytes.find("COMPLETE COPY") + 2));
+    m->decode(burst);
+    const auto message = c->get("STA-B-5");
+    CHECK(message && message->state == "received" && message->body == "COMPLETE COPY");
+    CHECK(c->status().counts.garbled == 0);
+    c->stop();
+}
+
 // Garbled and overheard copies are kept; neither is acked.
 static void keeps_copies(const fs::path& dir) {
     ScriptModem* m = nullptr;
@@ -459,6 +475,7 @@ int main() {
     tx_gap(dir / "gap");
     late_decode(dir / "late");
     keeps_copies(dir / "copies");
+    decoded_burst_after_fragment(dir / "fragment");
     cp_station(dir / "cp");
     fs::remove_all(dir);
     return check::report("test_cp_link");
