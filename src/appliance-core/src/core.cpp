@@ -2190,7 +2190,11 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     auto miss = [&](const Message& m, const std::string& why) { misses.push_back(m.id + ": " + why); };
     const auto candidates = store_.out_for(from);
     for (const Message& m : candidates) {
-        if (m.world != rx_service_) continue;
+        if (m.world != rx_service_) {
+            miss(m, "sent in " + (m.world.empty() ? std::string("(no service)") : m.world) + ", heard in " +
+                        (rx_service_.empty() ? std::string("(no service)") : rx_service_));
+            continue;
+        }
         const std::string to = up_call(first_word(m.dst));
         if (from != to) {
             miss(m, "sent to " + to + ", not to " + from);
