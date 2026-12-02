@@ -8,6 +8,13 @@
 # LOAD attestation check (Alex, 2026-12-01). draws-txwav's own run of it
 # stays. Every other send keeps both.
 #
+# DRAWS_SEND_GO=FILE (greybeard-ale#95: Har's gale-rx sets it for a 5066
+# frame): the send order runs draws-txwav with DRAWS_TXWAV_GO=1, which asks
+# "draws-txwav: go?" just before PTT on. This answers "go" when FILE exists
+# then, else "stop", and passes every other line on. gale-rx removes FILE when
+# the ALE link the frame was ordered for ends, so a frame held here then is
+# not keyed (draws-txwav exit 4). Unset: no go? is asked, as before.
+#
 # One order, one file:
 #   1. copies the file whole over ssh into the Pi's TX spool, under a hidden
 #      .part name;
@@ -24,7 +31,8 @@
 # Settings come from DRAWS_UPSTREAM_ENV (default
 # ~/.config/draws-station/upstream.env): DRAWS_PI_HOST, DRAWS_PI_SSH_OPTS,
 # PI_TX_SPOOL, PI_TXWAV.
-# Exit codes: draws-txwav's own (0 sent, 1 error, 2 usage, 3 keying is off),
+# Exit codes: draws-txwav's own (0 sent, 1 error, 2 usage, 3 keying is off,
+# 4 no go before PTT on),
 # 2 usage or config here, 10 the copy failed or did not verify (nothing was
 # keyed), 11 ssh failed while the send order was running.
 #
@@ -98,8 +106,26 @@ fi
 # From here the Pi may key. Ctrl-C does not stop it; say so.
 trap 'echo "draws-send: interrupted; the Pi may still be sending. draws-txwav ends it at the end of the file or at TX_MAX_SECONDS." >&2; exit 130' INT
 set +e
-"$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_SEND" </dev/null
-rc=$?
+if [[ -n "${DRAWS_SEND_GO:-}" ]]; then
+    # The go? (above): the send order as a coprocess, its output read line by line here. The fds are copied at
+    # once: bash closes the coprocess's own when it reaps it, which could lose the tx line still to be read.
+    coproc SENDER { exec "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "export DRAWS_TXWAV_GO=1 && $REMOTE_SEND"; }
+    SENDER_CHILD="$SENDER_PID"
+    exec {GO_OUT}<&"${SENDER[0]}" {GO_IN}>&"${SENDER[1]}"
+    while IFS= read -r line <&"$GO_OUT"; do
+        if [[ "$line" == "draws-txwav: go?" ]]; then
+            if [[ -e "$DRAWS_SEND_GO" ]]; then echo go >&"$GO_IN"; else echo stop >&"$GO_IN"; fi
+        else
+            printf '%s\n' "$line"
+        fi
+    done
+    exec {GO_IN}>&- {GO_OUT}<&-
+    wait "$SENDER_CHILD"
+    rc=$?
+else
+    "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_SEND" </dev/null
+    rc=$?
+fi
 set -e
 if (( rc == 255 )); then
     die "ssh to $DRAWS_PI_HOST failed during the send order: the burst MAY HAVE GONE OUT. Do not retry automatically; check the radio and the Pi first" 11

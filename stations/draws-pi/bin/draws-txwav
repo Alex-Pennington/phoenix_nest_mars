@@ -24,8 +24,13 @@
 # (Alex, 2026-12-01: the operator's DUMMY LOAD attestation, checked once
 # here, under the lock). Every other send keeps both runs.
 #
+# DRAWS_TXWAV_GO=1 (greybeard-ale#95; draws-send sets it for a 5066 frame): the
+# last act before PTT on prints "draws-txwav: go?" and keys only when the
+# next line on stdin is "go" within GO_WAIT_S; otherwise exit 4, PTT never
+# raised. The tx line then carries go_at, when the go was read.
+#
 # The tx line on stdout, last: {"event":"tx","port","file","audio_s",
-# "ptt_on","play_start","ptt_off","player"}. ptt_on is taken just before PTT
+# "ptt_on","play_start","ptt_off","player"}, and "go_at" with DRAWS_TXWAV_GO. ptt_on is taken just before PTT
 # is asked on; play_start is, with the held player, when its first frame
 # reached the DAC by the device's delay, and with aplay, when aplay was
 # started (its device open and buffer fill come after); player is "held" or
@@ -61,6 +66,12 @@ PTT="${DRAWS_PTT:-$HERE/draws-ptt}"
 DRY="${DRAWS_DRY_RUN:-0}"
 
 die() { echo "draws-txwav: $1" >&2; exit "${2:-1}"; }
+# The most the go? waits for its answer (greybeard-ale#95). draws-send answers at once from a file test on the
+# upstream host, over the ssh it is already running on: one line each way. Har's order to PTT on, two whole ssh
+# orders with the copy and its SHA-256, is 240 to 397 ms (greybeard-ale docs/station-controller.md, "The radio
+# path's turnaround"), so 2 s is five times the longest of those, and far inside the 5066 node's 9 s ACK wait.
+# It bounds a lost answer only: a go read at once adds nothing between PTT on and the audio.
+GO_WAIT_S=2
 
 # The interlock check. Exit 0 holds, 3 refused (the reason on stderr).
 # shellcheck disable=SC2016
@@ -287,6 +298,20 @@ if (( ! HELD )); then
 fi
 STAMP_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
 
+# The go? (greybeard-ale#95): with DRAWS_TXWAV_GO=1 (draws-send sets it when the controller gave it a go file),
+# the last act before PTT on asks the controller, through draws-send, whether the frame still goes: "draws-txwav:
+# go?" on stdout, then one line on stdin. Only "go" keys; "stop", anything else, end of input or no answer within
+# GO_WAIT_S is exit 4 with PTT never raised. Everything before it (the checks, the conversion, the lock, the held
+# player taking the file) is done already, so the lead from PTT on to the audio is the same with it as without.
+GO_AT=""
+if [[ "${DRAWS_TXWAV_GO:-0}" == 1 ]]; then
+    echo "draws-txwav: go?"
+    ans=""
+    read -r -t "$GO_WAIT_S" ans || true
+    [[ "$ans" == go ]] || die "no go before PTT on (${ans:-no answer within ${GO_WAIT_S} s}): not keyed" 4
+    GO_AT="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+fi
+
 START="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 "$PTT" on "${PTT_ON_ARGS[@]}"
 if (( HELD )); then
@@ -317,6 +342,7 @@ sleep "$(awk -v m="$PTT_TAIL_MS" 'BEGIN { printf "%.3f", m / 1000 }')"
 "$PTT" off
 END="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 
-printf '{"event":"tx","port":"%s","file":"%s","audio_s":%s,"ptt_on":"%s","play_start":%s,"ptt_off":"%s","player":"%s"}\n' \
+printf '{"event":"tx","port":"%s","file":"%s","audio_s":%s,"ptt_on":"%s","play_start":%s,"ptt_off":"%s","player":"%s"%s}\n' \
     "${DRAWS_PORT:-left}" "$(basename "$IN")" "$DUR" "$START" \
-    "$( [[ -n "$PLAY_START" ]] && printf '"%s"' "$PLAY_START" || printf null )" "$END" "$PLAYER"
+    "$( [[ -n "$PLAY_START" ]] && printf '"%s"' "$PLAY_START" || printf null )" "$END" "$PLAYER" \
+    "$( [[ -n "$GO_AT" ]] && printf ',"go_at":"%s"' "$GO_AT" )"
