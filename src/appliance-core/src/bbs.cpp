@@ -1063,6 +1063,25 @@ std::optional<Rule> Engine::rule_for(const Held& m, const std::vector<Rule>& rs,
     return std::nullopt;
 }
 
+namespace {
+char split_precedence(const received::Message& message, const Routed& leg, char original) {
+    if (!message.info_prec || message.enciphered || leg.leg.empty() || leg.destinations.empty())
+        return original;
+    // ACP 127(G) §152.c–d and §311: lower only when the routing line
+    // identifies an entirely INFO branch. Keep the dual preamble intact.
+    bool info_only = true;
+    std::istringstream destinations(leg.destinations);
+    for (std::string ri; destinations >> ri;) {
+        const auto names = [&](const acp127::Address& address) {
+            return address.ri == ri || upper(trim(address.plain)) == ri;
+        };
+        if (std::any_of(message.to.begin(), message.to.end(), names)) return message.preamble_prec;
+        info_only &= std::any_of(message.info.begin(), message.info.end(), names);
+    }
+    return info_only ? message.info_prec : original;
+}
+}  // namespace
+
 std::vector<Routed> Engine::plan_routes(const Held& m, const std::vector<Rule>& rules, const Settings& s) {
     const auto service = msg_service(m.id);
     received::Message message;
@@ -1126,6 +1145,11 @@ std::vector<Routed> Engine::plan_routes(const Held& m, const std::vector<Rule>& 
     }
     std::vector<Routed> out;
     for (auto& [name, leg] : legs) out.push_back(std::move(leg));
+    if (message.info_prec) {
+        std::stable_sort(out.begin(), out.end(), [&](const Routed& a, const Routed& b) {
+            return prec_rank(split_precedence(message, a, m.prec)) < prec_rank(split_precedence(message, b, m.prec));
+        });
+    }
     return out;
 }
 
@@ -1204,6 +1228,8 @@ bool Engine::send_routed(Routed& rt) {
     char prec = p.empty() ? 'R' : p[0];
     std::string body = strip_ri(raw, load().broadcast_ri);
     if (!rt.leg.empty() && !rt.destinations.empty()) {
+        received::Message message;
+        if (received::parse(raw, message, nullptr)) prec = split_precedence(message, rt, prec);
         const auto start = body.find('\n');
         size_t de = start;
         while (de != std::string::npos) {
@@ -1218,7 +1244,7 @@ bool Engine::send_routed(Routed& rt) {
             return false;
         }
         const auto separator = body[de - 1] == '\n' ? (body[de - 2] == '\r' ? "\r\n" : "\n") : " ";
-        body.replace(start + 3, de - (start + 3), " " + rt.destinations + separator);
+        body.replace(start + 1, de - (start + 1), std::string(2, prec) + " " + rt.destinations + separator);
     }
     // The rule's ALE addresses in calling order, from the one it is on (audit
     // A): an address the core refuses is passed over for the next.

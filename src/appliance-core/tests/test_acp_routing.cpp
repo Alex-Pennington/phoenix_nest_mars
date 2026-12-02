@@ -10,6 +10,7 @@
 #include "services_fixture.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <map>
@@ -330,6 +331,16 @@ struct NetworkWire {
     bool split_dropped = false;
     std::string split_id;
     std::map<std::string, int> transmissions;
+    std::vector<std::string> delivered_ids;
+    std::string paused_id;
+    std::atomic<bool> waiting_for_interrupt{false};
+    std::atomic<int> interrupted{0};
+
+    void pause(std::string id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        paused_id = std::move(id);
+        waiting_for_interrupt = false;
+    }
 
     void flush() {
         std::deque<Packet> work;
@@ -345,6 +356,14 @@ struct NetworkWire {
                 continue;
             }
             const auto& f = frames.front();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (f.id == paused_id && f.type == FrameType::Msg) {
+                    waiting_for_interrupt = true;
+                    pending.push_back(packet);
+                    continue;
+                }
+            }
             const char to = f.dst.back();
             const auto edge = std::string{std::min(packet.station, to), std::max(packet.station, to)};
             const bool hop = edge == "AB" || edge == "BC" || edge == "CD" || edge == "BE" || edge == "CF" ||
@@ -392,6 +411,7 @@ struct NetworkWire {
             auto& receiver = endpoints.at(to);
             receiver.on_decode(decode);
             receiver.on_rx(decode.bytes);
+            if (f.type == FrameType::Msg) delivered_ids.push_back(f.id);
         }
     }
 };
@@ -406,6 +426,21 @@ public:
     bool send(const std::string& bytes) override {
         std::lock_guard<std::mutex> lock(wire_.mutex);
         wire_.pending.push_back({node_, bytes});
+        return true;
+    }
+    bool interrupt_tx() override {
+        if (node_ != 'C' || !wire_.waiting_for_interrupt) return false;
+        std::lock_guard<std::mutex> lock(wire_.mutex);
+        const auto packet = std::find_if(wire_.pending.begin(), wire_.pending.end(), [&](const auto& pending) {
+            if (pending.station != node_) return false;
+            const auto frames = FrameParser{}.feed(pending.bytes);
+            return frames.size() == 1 && frames.front().id == wire_.paused_id;
+        });
+        if (packet == wire_.pending.end()) return false;
+        wire_.pending.erase(packet);
+        wire_.paused_id.clear();
+        wire_.waiting_for_interrupt = false;
+        ++wire_.interrupted;
         return true;
     }
     std::string describe() const override { return "fixture wire"; }
@@ -856,6 +891,115 @@ void network(const fs::path& root) {
                        id_of(track('C', prefix, silent, 'F')) == silent_f &&
                        !flag(call(at('C'), {{"cmd", "requeue"}, {"id", silent_f}}), "ok"),
                    "A07/R03", "one final copy and a confirmed leg cannot be retried");
+        }
+    }
+    // ACP 127(G) §§204.b–c, 303.a(4): group a message's RIs by serving
+    // relay, with each relevant RI listed once. Distinct messages stay distinct.
+    expect(flag(call(at('C'), {{"cmd", "route_set"}, {"service", "mars"}, {"match", "TEST-X"},
+                               {"route", "shared fixture hop"}, {"ale", address('M', 'G')},
+                               {"mark_processed", "false"}}), "ok"),
+           "ACP127 204.b-c", "assign two RIs to one fixture hop");
+    for (const auto* number : {"0071", "0072"}) {
+        auto body = formal('M', 'B', 'D', 'P', number, false);
+        body.replace(body.find(address('M', 'D')), address('M', 'D').size(), "TEST-XD TEST-XF TEST-XD");
+        body.replace(body.find(address('M', 'D')), address('M', 'D').size(), "TEST-XD\r\nINFO TEST-XF");
+        body.replace(body.find("P 291200Z"), 9, "P R 291200Z");
+        const auto incoming = str(queue('B', "mars", address('M', 'C'), body, 'P'), "id");
+        expect(eventually([&] {
+            tick();
+            const auto grouped = legs('C', incoming);
+            if (grouped.size() != 1) return false;
+            const auto& row = grouped.begin()->second;
+            const auto copy = detail(at('C'), id_of(row), "messages");
+            received::Message parsed;
+            return str(row, "next_hop") == address('M', 'G') &&
+                   received::parse(str(copy, "body"), parsed, nullptr) &&
+                   parsed.routing == std::vector<std::string>{"TEST-XD", "TEST-XF"} &&
+                   str(copy, "prec") == "P" && str(copy, "body").find("P R 291200Z") != std::string::npos;
+        }), "ACP127 204.b-c, 152.b", "one higher-precedence copy retains both destinations and preamble per message");
+    }
+
+    // ACP 127(G) §§151.d–e, 152.b–d, 311.d–e: send the action branch
+    // at its higher precedence and the INFO-only branch at its lower
+    // precedence. Preserve the dual-precedence preamble and both copies.
+    const auto high_dest = address('M', 'F'), low_dest = address('M', 'D');
+    auto dual = formal('M', 'B', 'F', 'P', "0073", false);
+    dual.insert(dual.find(" DE "), " " + low_dest);
+    dual.insert(dual.find("BT\r\n"), "INFO " + low_dest + "\r\n");
+    dual.replace(dual.find("P 291200Z"), 9, "P R 291200Z");
+    // Both legs must be committed before the wire takes either copy.
+    call(at('C'), {{"cmd", "emcon"}, {"on", "Y"}});
+    const auto dual_id = str(queue('B', "mars", address('M', 'C'), dual, 'P'), "id");
+    expect(eventually([&] { tick(); return legs('C', dual_id).size() == 2; }),
+           "ACP127 303.a, 311.d-e", "persist both dual-precedence split legs");
+    call(at('C'), {{"cmd", "emcon"}, {"on", "N"}});
+    expect(eventually([&] {
+        tick();
+        const auto hi = id_of(track('C', 'M', dual_id, 'F'));
+        const auto lo = id_of(track('C', 'M', dual_id, 'D'));
+        const auto hi_at = std::find(wire.delivered_ids.begin(), wire.delivered_ids.end(), hi);
+        const auto lo_at = std::find(wire.delivered_ids.begin(), wire.delivered_ids.end(), lo);
+        if (hi_at == wire.delivered_ids.end() || lo_at == wire.delivered_ids.end()) return false;
+        const auto hi_row = detail(at('C'), hi, "messages"), lo_row = detail(at('C'), lo, "messages");
+        return hi_at < lo_at && str(hi_row, "prec") == "P" && str(lo_row, "prec") == "R" &&
+               str(hi_row, "body").find("PP " + high_dest) != std::string::npos &&
+               str(lo_row, "body").find("RR " + low_dest) != std::string::npos &&
+               str(hi_row, "body").find("P R 291200Z") != std::string::npos &&
+               str(lo_row, "body").find("P R 291200Z") != std::string::npos &&
+               flag(detail(at('F'), id_of(track('H', 'M', hi, 'F')), "inbox"), "mine") &&
+               flag(detail(at('D'), id_of(track('G', 'M', lo, 'D')), "inbox"), "mine");
+    }), "ACP127 151.d-e, 152.b-d, 311.d-e", "higher-precedence split goes first and both reach their destinations");
+
+    // ACP 127(G) §151.b and note 1; ACP 126(C) §§308.a, 309.a,c:
+    // when the equipment can interrupt, dispatch FLASH and retry the
+    // interrupted copy intact. Service FLASH permission is an appliance gate.
+    const auto interrupt_tables = Services::from_texts(
+        {{"mars", change(mars, "\"operator_hold\": \"flash\"", "\"operator_hold\": \"none\"")}, {"amateur", ham}}, nullptr);
+    for (auto& [name, core] : nodes) core->set_services(interrupt_tables);
+    for (auto [svc, prefix, allowed] : {std::tuple{"mars", 'M', true}, std::tuple{"amateur", 'H', false}}) {
+        const auto low = str(queue('C', svc, address(prefix, 'H'), "LOWER COPY"), "id");
+        wire.pause(low);
+        if (!expect(eventually([&] { tick(); return wire.waiting_for_interrupt.load(); }),
+                    "ACP127 151.b", "lower-precedence copy is in flight")) continue;
+        const int before = wire.interrupted;
+        Frame arriving;
+        arriving.src = address(prefix, 'B');
+        arriving.dst = address(prefix, 'C');
+        arriving.id = "TEST-FLASH-" + std::string(1, prefix);
+        arriving.body = formal(prefix, 'B', 'F', 'Z', "0074", false);
+        arriving.prec = 'Z';
+        ModemDecode burst;
+        burst.bytes = encode(arriving);
+        burst.source = "fixture link";
+        burst.service = svc;
+        burst.live = true;
+        wire.endpoints.at('C').on_decode(burst);
+        wire.endpoints.at('C').on_rx(burst.bytes);
+        if (allowed) {
+            const bool preempted = eventually([&] { tick(); return wire.interrupted == before + 1; });
+            expect(preempted, "ACP127 151.b; ACP126 308.a", "eligible FLASH interrupts an in-flight lower copy");
+            wire.pause({});  // release the fixture after a red baseline
+            expect(eventually([&] {
+                tick();
+                const auto found = legs('C', arriving.id);
+                if (found.empty()) return false;
+                const auto high = id_of(found.begin()->second);
+                const auto urgent = std::find(wire.delivered_ids.begin(), wire.delivered_ids.end(), high);
+                const auto normal = std::find(wire.delivered_ids.begin(), wire.delivered_ids.end(), low);
+                return urgent != wire.delivered_ids.end() && normal != wire.delivered_ids.end() &&
+                       urgent < normal && wire.transmissions[low] == 1;
+            }), "ACP126 309.c", "FLASH goes before the intact retransmission of the interrupted ID");
+        } else {
+            const auto refused = eventually([&] {
+                tick();
+                const auto found = legs('C', arriving.id);
+                return !found.empty() && str(found.begin()->second, "state") == "refused";
+            });
+            expect(refused && wire.interrupted == before && wire.transmissions[low] == 0,
+                   "ACP127 151.b / service flash_allowed", "disabled FLASH leaves the existing transfer in flight");
+            wire.pause({});
+            expect(eventually([&] { tick(); return wire.transmissions[low] == 1; }),
+                   "ACP126 308.a / service flash_allowed", "lower-precedence copy completes without interruption");
         }
     }
     expect(wire.invalid == 0, "A06/T02", "split traffic stays within its service and fixture topology");

@@ -70,22 +70,28 @@ const char* kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG
 
 // "R 192109Z FEB 2025": precedence letter, DDHHMM and zone, month, optional year.
 // A CODRESS DTG carries the key indicator after it (batch 2 samples 02, 03).
-bool read_dtg(const std::vector<std::string>& t, char& prec, acp127::Dtg& d, std::string& key) {
-    if (t.size() < 3 || t[0].size() != 1 || std::string("ZOPR").find(t[0][0]) == std::string::npos) return false;
-    const std::string& g = t[1];
+bool read_dtg(const std::vector<std::string>& t, char& prec, char& info, acp127::Dtg& d, std::string& key) {
+    const std::string precedences = "ZOPR";
+    if (t.size() < 3 || t[0].size() != 1 || precedences.find(t[0][0]) == std::string::npos) return false;
+    const bool dual = t.size() >= 4 && t[1].size() == 1 && precedences.find(t[1][0]) != std::string::npos;
+    const size_t dtg_index = dual ? 2 : 1;
+    if (dual && precedences.find(t[0][0]) >= precedences.find(t[1][0])) return false;
+    const std::string& g = t[dtg_index];
     if (g.size() != 7 || !all_digits(g.substr(0, 6)) || g[6] < 'A' || g[6] > 'Z') return false;
     int month = 0;
     for (int m = 0; m < 12; ++m)
-        if (t[2] == kMonths[m]) month = m + 1;
+        if (t[dtg_index + 1] == kMonths[m]) month = m + 1;
     if (!month) return false;
     prec = t[0][0];
+    info = dual ? t[1][0] : 0;
     d.day = std::stoi(g.substr(0, 2));
     d.hour = std::stoi(g.substr(2, 2));
     d.minute = std::stoi(g.substr(4, 2));
     d.zone = g[6];
     d.month = month;
-    d.year = t.size() > 3 && t[3].size() == 4 && all_digits(t[3]) ? std::stoi(t[3]) : 0;
-    size_t k = d.year ? 4 : 3;
+    size_t k = dtg_index + 2;
+    d.year = k < t.size() && t[k].size() == 4 && all_digits(t[k]) ? std::stoi(t[k]) : 0;
+    if (d.year) ++k;
     key = k < t.size() ? t[k] : std::string();
     return true;
 }
@@ -336,10 +342,11 @@ bool parse(const std::string& raw, Message& m, std::string* error) {
         } else if (w[0] == "ZEK") {
             m.zek = true;
             m.zek_line = l;
-        } else if (!m.has_dtg && !list && read_dtg(w, p, d, m.key_indicator)) {
+        } else if (!m.has_dtg && !list && read_dtg(w, p, m.info_prec, d, m.key_indicator)) {
             m.has_dtg = true;
             m.dtg = d;
-            if (m.prec && p != m.prec) warn.push_back("format line 5 precedence differs from format line 2");
+            m.preamble_prec = p;
+            if (m.prec && p != m.prec && m.info_prec != m.prec) warn.push_back("format line 5 precedence differs from format line 2");
             if (!m.prec) m.prec = p;
         } else if (w.size() == 2 && w[0] == "GR" && all_digits(w[1])) {
             m.group_count = std::stoi(w[1]);

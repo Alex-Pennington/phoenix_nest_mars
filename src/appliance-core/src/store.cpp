@@ -362,7 +362,7 @@ std::optional<Message> Store::next_to_send(int64_t now) {
     return row(s);
 }
 
-std::optional<Message> Store::next_to_send(int64_t now, const std::function<bool(const std::string&)>& may) {
+std::optional<Message> Store::next_to_send(int64_t now, const std::function<bool(const Message&)>& may) {
     Stmt s(db_, (std::string("SELECT ") + kCols +
                  " FROM messages WHERE direction = 'out' AND state = 'queued' AND next_try_at <= ?"
                  " ORDER BY CASE prec WHEN 'Z' THEN 0 WHEN 'O' THEN 1 WHEN 'P' THEN 2 ELSE 3 END,"
@@ -371,7 +371,7 @@ std::optional<Message> Store::next_to_send(int64_t now, const std::function<bool
     s.bind(1, now);
     while (s.step()) {
         Message m = row(s);
-        if (may(m.dst)) return m;
+        if (may(m)) return m;
     }
     return std::nullopt;
 }

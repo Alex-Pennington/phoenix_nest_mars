@@ -57,6 +57,10 @@ public:
     virtual bool ready() const = 0;
     // Sending, or busy receiving, so the core should hold its next send.
     virtual bool busy() const = 0;
+    // Optional break-in for the current send. On true the transfer was
+    // stopped, with no completion callback or pending write for that send.
+    // Must not invoke any callback while attempting the interruption.
+    virtual bool interrupt_tx() { return false; }
     // Starts transmitting bytes. Returns false if it could not start; on true,
     // on_tx_done follows later.
     virtual bool send(const std::string& bytes) = 0;

@@ -79,6 +79,8 @@ struct Message {
     bool zek = false;
     std::string zek_line;            // "ZEK" or "ZEK ZOB" as sent
     bool has_dtg = false;
+    char preamble_prec = 0;          // higher/action precedence in format line 5
+    char info_prec = 0;              // lower/information precedence when dual
     acp127::Dtg dtg;
     std::string key_indicator;       // CODRESS: the group after the DTG
     int group_count = -1;            // "GR nnn" when sent, else -1

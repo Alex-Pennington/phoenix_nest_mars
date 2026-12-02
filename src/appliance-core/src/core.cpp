@@ -878,6 +878,26 @@ void Core::tick() {
     }
 
     if (emcon_) return;
+    if (on_air_ && on_air_->type == FrameType::Msg && on_air_->prec != 'Z') {
+        const auto active = store_.get(on_air_->id);
+        const auto setup = active ? service_setup(active->world) : nullptr;
+        if (setup && setup->flash_allowed && active->state == "sending") {
+            const auto flash = store_.next_to_send(now_utc(), [&](const Message& queued) {
+                return queued.prec == 'Z' && queued.world == active->world &&
+                       (!cfg_.link_gate || !waits_for_link(queued.dst)) &&
+                       route_for(queued.world, queued.dst, queued.channel).ok;
+            });
+            // ACP 127(G) §151.b and ACP 126(C) §309.a,c. Interrupt only
+            // with an affirmative modem result, and retry the original ID.
+            if (flash && modem_->interrupt_tx()) {
+                store_.requeue(active->id, true);
+                log(active->id, "interrupted for FLASH; original copy returned to the queue");
+                on_air_.reset();
+                on_air_plain_ = false;
+                written_burst_.clear();
+            }
+        }
+    }
     if (on_air_ || !modem_->ready() || modem_->busy()) return;
     if (cfg_.tx_gap_s > 0 && std::chrono::steady_clock::now() - last_air_ < std::chrono::seconds(cfg_.tx_gap_s))
         return;
@@ -907,8 +927,8 @@ void Core::tick() {
 
     std::optional<Message> next;
     if (cfg_.link_gate) {
-        next = store_.next_to_send(now_utc(), [this](const std::string& dst) {
-            return !waits_for_link(dst);
+        next = store_.next_to_send(now_utc(), [this](const Message& message) {
+            return !waits_for_link(message.dst);
         });
         // Say once per message that it waits, and for whom. One that has
         // waited link_wait_s gives up.
