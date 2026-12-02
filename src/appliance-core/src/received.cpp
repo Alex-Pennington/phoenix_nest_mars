@@ -342,6 +342,11 @@ bool parse(const std::string& raw, Message& m, std::string* error) {
         } else if (w[0] == "ZEK") {
             m.zek = true;
             m.zek_line = l;
+        } else if (!m.has_dtg && !list && w[0] == "ZOT") {
+            for (size_t j = 1; j < w.size(); ++j) {
+                if (!acp127::valid_ri(w[j])) break;
+                m.zot.push_back(w[j]);
+            }
         } else if (!m.has_dtg && !list && read_dtg(w, p, m.info_prec, d, m.key_indicator)) {
             m.has_dtg = true;
             m.dtg = d;

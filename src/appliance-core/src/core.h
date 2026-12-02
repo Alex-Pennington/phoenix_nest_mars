@@ -414,6 +414,9 @@ private:
     // link's thread, never under mu_.
     void sis_in(const SisIndication& in);
     void handle_tx_done(bool ok, const std::string& err);
+    void requeue_interrupted_tx();
+    void close_tx_connection(bool lost);
+    void report_flash_wait(const Message& message, int64_t started);
     // The outbox write-back: gale-key keyed a burst (sent from now) or
     // refused it (failed, with why).
     // by names who keyed it, for the log ("gale-key", "the station controller").
@@ -485,6 +488,14 @@ private:
     std::deque<Answer> acks_;
     std::optional<Frame> on_air_;      // what the modem is sending now
     bool on_air_plain_ = false;        // ... as bare text, no PNA1 frame
+    struct TxConnection {
+        std::string service;
+        std::string peer;
+        std::vector<std::string> sent;
+    };
+    std::optional<TxConnection> tx_connection_;
+    std::string manual_break_for_;
+    int64_t flash_started_at_ = 0;
     std::string written_burst_;        // the send ended as this outbox file, not on the air yet
     bool emcon_ = false;
     std::chrono::steady_clock::time_point last_air_{};    // last send done or byte heard

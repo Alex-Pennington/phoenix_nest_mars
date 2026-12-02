@@ -78,6 +78,7 @@ struct Message {
     std::string security;            // "ZNR UUUUU", "ZNY EEEEE" or empty
     bool zek = false;
     std::string zek_line;            // "ZEK" or "ZEK ZOB" as sent
+    std::vector<std::string> zot;  // FL4 designators authorized at the lower precedence
     bool has_dtg = false;
     char preamble_prec = 0;          // higher/action precedence in format line 5
     char info_prec = 0;              // lower/information precedence when dual

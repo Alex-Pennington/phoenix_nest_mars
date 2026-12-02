@@ -29,6 +29,8 @@
     "acks": "none",
     "circuit_profile": {"qsl": true, "frame_ack": true, "formal_ack": true},
     "flash_allowed": true,
+    "flash_fallback": "next_message",
+    "batching": "per_message",
     "operator_hold": "none",
     "misroute_policy": "operator",
     "delivery_close": "either",

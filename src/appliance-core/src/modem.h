@@ -48,6 +48,10 @@ public:
         // refused (why says why). Called once per result, from the modem's
         // own thread, at any later time.
         std::function<void(const std::string& burst, bool keyed, const std::string& why)> on_key_result;
+        // The operator physically broke an active send. Replaces its normal
+        // completion callback and means there is no remaining write for it.
+        std::function<void()> on_manual_break;
+
     };
 
     virtual ~ModemDriver() = default;
@@ -57,10 +61,25 @@ public:
     virtual bool ready() const = 0;
     // Sending, or busy receiving, so the core should hold its next send.
     virtual bool busy() const = 0;
+    // Drivers without an explicit break-in capability inherit false.
+    virtual bool can_interrupt_tx() const { return false; }
     // Optional break-in for the current send. On true the transfer was
     // stopped, with no completion callback or pending write for that send.
     // Must not invoke any callback while attempting the interruption.
     virtual bool interrupt_tx() { return false; }
+    virtual bool can_stop_between_frames() const { return false; }
+    // Same completion contract as interrupt_tx(), at a physical frame
+    // boundary. False leaves the active send running through its callback.
+    virtual bool stop_between_frames() { return false; }
+
+    // Session-oriented drivers own the connection lifecycle. Open returns
+    // true only when this service and peer are bound and ready for sends.
+    // A lost connection completes any outstanding send before the next send.
+    virtual bool manages_tx_connections() const { return false; }
+    virtual bool open_tx_connection(const std::string&, const std::string&) { return false; }
+    virtual bool tx_connection_up() const { return false; }
+    virtual void close_tx_connection() {}
+
     // Starts transmitting bytes. Returns false if it could not start; on true,
     // on_tx_done follows later.
     virtual bool send(const std::string& bytes) = 0;

@@ -18,6 +18,8 @@ The workspace publication register authorizes use of the local copies for this w
 
 - **R15 — Recovery after break-in.** Use break-in when the equipment permits. Resume at the beginning of the interrupted line, or retransmit the entire message if necessary. ACP 126(C) §309.a,c, pp. 3-8–3-9.
 
+- **R16 — CODRESS relay precedence.** For dual-precedence CODRESS, start with the higher precedence in the basic routing line and both in the preamble. Format line 4 ZOT identifies the designators that can be forwarded at the lower precedence. Segregate the routing line for each transmission without reading the encrypted address. ACP 127(G) §§152.f, 207.a–d, pp. 1-18, 2-5–2-6; ACP 121(I) §369.b, pp. 3-19–3-20; ACP 131(F), ZOT, p. 2-61. ACP 126(C) §408.b, pp. 4-8–4-9, likewise distinguishes crypto guard traffic from externally segregated copies.
+
 ## AM6 findings
 
 - **R12 — Routing plan and station roles.** In the HF wide-area network, relay nodes forward according to the routing plan. The identified classes of traffic nodes have ALE addresses assigned by role. AM 6 Net Plan, 4 January 2021, §§2.1.2, 2.1.4, pp. 1–2.
@@ -47,8 +49,14 @@ The appliance continues to distinguish a next-hop confirmation from final addres
 
 - **A07 — Silent loss on a QSL-only hop (appliance choice).** Transmit completion leaves the relay copy awaiting QSL. A frame ACK or a sibling's receipt cannot close it. Missing QSL alone does not establish misrouting under A05, so the appliance keeps the leg open for operator review and generates no service notice. The operator may requeue the existing outgoing ID before its QSL arrives. That same ID lets the far end suppress duplicate deposits. A matching QSL closes the leg and disables this retry. R04–R05 and R09–R11 distinguish receipt from transfer and misrouting.
 
-## Behavior the cited sections leave open
+## Publication limits for relay scheduling
 
-- ACP 127(G) §§204.b–c and 303.a group routing indicators within one message. They do not specify batching independent appliance messages into a single transfer.
-- ACP 127(G) §§151.b and 152.c–f and §311 give the documented rule for explicit action and information legs. This test exercises readable ACP 127 with explicit routing indicators. The appliance still needs evidence for resolving ambiguous delivery assignments or a CODRESS split under its specific instructions.
-- ACP 127(G) §151.b note 1 requires prescribed handling when an automatic system lacks interruption. It does not specify the buffered station-controller cancellation mechanism or the fallback timing for this appliance.
+- **Independent messages.** ACP 126(C) §307.c(2), p. 3-8, uses ZBO to announce counts by precedence in a preliminary call. ACP 131(F), ZBO, defines the signal. ACP 127(G) §§151.b–e and 202.a–b and ACP 126(C) §308 keep precedence order and individual message handling. These sections do not define a shared appliance transport batch, its size or its retry boundary.
+- **Missing precedence designators.** ACP 121(I) §369 requires the heading to provide enough information to segregate dual-precedence traffic. ACP 127(G) §152.f identifies the positive instruction for lowering a CODRESS leg. A leg without that instruction keeps the received precedence. A missing route and a missing precedence designator are separate conditions. In the case of an established misroute, ACP 127(G) §426.i identifies when insufficient addressing requires asking the originator to protect delivery.
+- **FLASH with no break-in.** ACP 126(C) §309.a, p. 3-8, makes break-in conditional on equipment. ACP 127(G) §151.b note 1, p. 1-17, and the FLASH entry in ACP 121(I), p. 3-21, direct the service to prescribe adequate procedures without defining an appliance fallback. ACP 127(G) §§307–308, p. 3-4, cover authorized alternative routing for an outage or backlog, without defining the timing or route for this case. A driver reporting no interruption capability, or inheriting the default, receives no interruption request.
+
+
+## Service-selected scheduling
+
+- **A08 — Session batching.** Set `messages.batching` to `per_message` or `same_hop`. The latter requires a positive integer `messages.batch_limit` and a session-managing modem. Each message keeps its own frame, acknowledgment and delivery-close evidence. A shared connection is scoped to one service and next hop. Queued candidates for that peer are ordered by precedence and queue order. A higher-precedence eligible message for another peer ends the session after the active message. A dropped connection requeues its messages lacking their own close evidence under their original IDs. ACP 127(G) §§151, 202 and ACP 126(C) §§307.c(2), 308 provide the message-order and framing basis. Session lifecycle is a service setting.
+- **A09 — FLASH without immediate break-in.** Set `messages.flash_fallback` to `operator_break`, `next_message` or `frame_boundary`. Operator break alerts with the ACP 126(C) §309.b simplex procedure. A confirmed manual stop returns the interrupted copy to the queue. With no manual stop, FLASH leads the next dispatch. The next-message option sends at the next opportunity without an alert. Frame-boundary operation requires an explicit driver capability at startup. The core queues one complete PNA1 message per send and can replay that unit under ACP 126(C) §309.c. Queue-to-air wait is reported in the message event log. ACP 121(I) §367's FLASH objective applies to overall handling time and adds no appliance timeout.

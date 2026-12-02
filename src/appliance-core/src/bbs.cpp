@@ -1065,8 +1065,18 @@ std::optional<Rule> Engine::rule_for(const Held& m, const std::vector<Rule>& rs,
 
 namespace {
 char split_precedence(const received::Message& message, const Routed& leg, char original) {
-    if (!message.info_prec || message.enciphered || leg.leg.empty() || leg.destinations.empty())
+    if (!message.info_prec || leg.destinations.empty())
         return original;
+    if (message.enciphered) {
+        // ACP 127(G) §152.f and ACP 131(F) ZOT. The encrypted
+        // addressee list plays no role in relay precedence.
+        std::istringstream destinations(leg.destinations);
+        for (std::string ri; destinations >> ri;)
+            if (std::find(message.zot.begin(), message.zot.end(), ri) == message.zot.end())
+                return original;
+        return message.info_prec;
+    }
+    if (leg.leg.empty()) return original;
     // ACP 127(G) §152.c–d and §311: lower only when the routing line
     // identifies an entirely INFO branch. Keep the dual preamble intact.
     bool info_only = true;
@@ -1079,6 +1089,32 @@ char split_precedence(const received::Message& message, const Routed& leg, char 
         info_only &= std::any_of(message.info.begin(), message.info.end(), names);
     }
     return info_only ? message.info_prec : original;
+}
+
+void restrict_zot(std::string& body, size_t de, const std::string& destinations) {
+    std::istringstream list(destinations);
+    std::set<std::string> allowed;
+    for (std::string ri; list >> ri;) allowed.insert(ri);
+    auto start = body.find('\n', de);
+    while (start != std::string::npos) {
+        ++start;
+        const auto end = body.find('\n', start);
+        if (end == std::string::npos) return;
+        const auto line = trim(body.substr(start, end - start));
+        if (line == "BT") return;
+        if (line.rfind("ZOT ", 0) != 0) {
+            start = end;
+            continue;
+        }
+        std::istringstream words(line.substr(4));
+        std::string restricted;
+        for (std::string ri; words >> ri;)
+            if (allowed.count(ri)) restricted += " " + ri;
+        if (!restricted.empty()) restricted = "ZOT" + restricted + (body[end - 1] == '\r' ? "\r\n" : "\n");
+        body.replace(start, end - start + 1, restricted);
+        if (restricted.empty()) --start;
+        else start += restricted.size() - 1;
+    }
 }
 }  // namespace
 
@@ -1227,9 +1263,10 @@ bool Engine::send_routed(Routed& rt) {
     }
     char prec = p.empty() ? 'R' : p[0];
     std::string body = strip_ri(raw, load().broadcast_ri);
-    if (!rt.leg.empty() && !rt.destinations.empty()) {
-        received::Message message;
-        if (received::parse(raw, message, nullptr)) prec = split_precedence(message, rt, prec);
+    received::Message message;
+    const bool parsed = received::parse(raw, message, nullptr);
+    if (parsed) prec = split_precedence(message, rt, prec);
+    if (!rt.destinations.empty() && (!rt.leg.empty() || (parsed && message.enciphered && prec != message.prec))) {
         const auto start = body.find('\n');
         size_t de = start;
         while (de != std::string::npos) {
@@ -1244,7 +1281,10 @@ bool Engine::send_routed(Routed& rt) {
             return false;
         }
         const auto separator = body[de - 1] == '\n' ? (body[de - 2] == '\r' ? "\r\n" : "\n") : " ";
-        body.replace(start + 1, de - (start + 1), std::string(2, prec) + " " + rt.destinations + separator);
+        const auto routing = std::string(2, prec) + " " + rt.destinations + separator;
+        body.replace(start + 1, de - (start + 1), routing);
+        if (parsed && message.enciphered && !message.zot.empty())
+            restrict_zot(body, start + 1 + routing.size(), rt.destinations);
     }
     // The rule's ALE addresses in calling order, from the one it is on (audit
     // A): an address the core refuses is passed over for the next.
@@ -1254,6 +1294,7 @@ bool Engine::send_routed(Routed& rt) {
         err.clear();
         SendOpts opts = SendOpts::in(rule->world);
         opts.route_service = rule->world;
+        opts.enciphered = parsed && message.enciphered;
         opts.relay = Store::RelayIntent{rt.msg_id, rt.leg, pos, rule->mark_processed, clock_()};
         if (!rule->key.empty() && !codress::is_codress(body)) {
             // Our own cipher only (the cipher slot), as compose_send does.

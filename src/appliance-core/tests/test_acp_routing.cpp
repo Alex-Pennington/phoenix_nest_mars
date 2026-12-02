@@ -39,8 +39,8 @@ bool expect(bool result, const char* rule, const char* description) {
 }
 
 template<class Predicate>
-bool eventually(Predicate ready) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+bool eventually(Predicate ready, int timeout_ms = 10000) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     do {
         if (ready()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -270,6 +270,7 @@ void policies(const fs::path& root) {
         {"circuit_profile", "{\"qsl\": true, \"frame_ack\": true, \"formal_ack\": true}"},
         {"flash_allowed", "true"}, {"operator_hold", "\"none\""},
         {"misroute_policy", "\"operator\""}, {"delivery_close", "\"either\""},
+        {"flash_fallback", "\"next_message\""}, {"batching", "\"per_message\""},
     };
     for (const auto& [name, value] : fields) {
         const auto prefix = "    \"" + name + "\": ";
@@ -290,6 +291,30 @@ void policies(const fs::path& root) {
                        refused[0].find("messages." + name) != std::string::npos,
                    "A01", "startup refusal is scoped to the missing or invalid service field");
         }
+    }
+
+    for (const auto& [name, original, replacement] : {
+             std::tuple{"flash_fallback", "next_message", "unknown"},
+             std::tuple{"batching", "per_message", "unknown"},
+             std::tuple{"batch_limit", "per_message", "same_hop"}}) {
+        std::vector<std::string> refused;
+        const auto table = Services::from_texts(
+            {{"mars", change(mars, std::string("\"") + original + "\"", std::string("\"") + replacement + "\"")}}, &refused);
+        expect(!table->valid("mars") && refused.size() == 1 && refused[0].find(name) != std::string::npos,
+               "A01", "startup refuses an unsupported routing policy or missing batch limit");
+    }
+    {
+        Core invalid({"TEST-RXA", (root / "invalid-frame.db").string(), 3, 1, false},
+                     std::make_unique<LoopbackModem>(0));
+        invalid.set_services(Services::from_texts(
+            {{"mars", change(mars, "\"next_message\"", "\"frame_boundary\"")}}, nullptr));
+        bool refused = false;
+        try {
+            invalid.start();
+        } catch (const std::runtime_error& error) {
+            refused = std::string(error.what()).find("messages.flash_fallback frame_boundary") != std::string::npos;
+        }
+        expect(refused, "A02", "frame_boundary cannot start without modem capability");
     }
 
     const auto identity = root / "policy-identity.txt";
@@ -335,6 +360,32 @@ struct NetworkWire {
     std::string paused_id;
     std::atomic<bool> waiting_for_interrupt{false};
     std::atomic<int> interrupted{0};
+    std::atomic<int> interrupt_attempts{0};
+    std::atomic<int> interrupt_capability{1};
+    std::atomic<bool> frame_stop{false};
+    std::atomic<bool> managed{false};
+    std::atomic<bool> drop_connection{false};
+    std::string suppress_ack;
+    int next_connection = 0;
+    std::map<char, int> connections;
+    std::map<int, std::pair<std::string, std::string>> bindings;
+    std::map<std::string, std::vector<int>> message_connections;
+
+    bool stop_parked(char node) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto packet = std::find_if(pending.begin(), pending.end(), [&](const auto& item) {
+            if (item.station != node) return false;
+            const auto frames = FrameParser{}.feed(item.bytes);
+            return frames.size() == 1 && frames.front().id == paused_id;
+        });
+        if (packet == pending.end()) return false;
+        pending.erase(packet);
+        paused_id.clear();
+        waiting_for_interrupt = false;
+        ++interrupted;
+        return true;
+    }
+
 
     void pause(std::string id) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -390,7 +441,15 @@ struct NetworkWire {
                     continue;
                 }
             }
-            if (f.type == FrameType::Msg) ++transmissions[f.id];
+            if (f.type == FrameType::Msg) {
+                ++transmissions[f.id];
+                std::lock_guard<std::mutex> lock(mutex);
+                if (connections.count(packet.station)) {
+                    message_connections[f.id].push_back(connections.at(packet.station));
+                    if (packet.station == 'C' && drop_connection.exchange(false))
+                        connections.erase(packet.station);
+                }
+            }
             endpoints.at(packet.station).on_tx_done(true, "");
             if (split_fault == 'H' && !split_dropped && f.id == split_id && f.type == FrameType::Ack) {
                 split_dropped = true;
@@ -401,6 +460,7 @@ struct NetworkWire {
                 if (mars) ++mars_acks;
                 else ++amateur_acks;
             }
+            if (f.type == FrameType::Ack && f.id == suppress_ack) continue;
             if (f.id == loss_id && f.type == FrameType::Msg && lost_frames == 0) { ++lost_frames; continue; }
             if (f.id == loss_id && f.type == FrameType::Ack && lost_acks == 0) { ++lost_acks; continue; }
             ModemDecode decode;
@@ -428,20 +488,33 @@ public:
         wire_.pending.push_back({node_, bytes});
         return true;
     }
+    bool can_interrupt_tx() const override {
+        const int reported = wire_.interrupt_capability;
+        return reported < 0 ? ModemDriver::can_interrupt_tx() : reported == 1;
+    }
     bool interrupt_tx() override {
-        if (node_ != 'C' || !wire_.waiting_for_interrupt) return false;
+        ++wire_.interrupt_attempts;
+        return node_ == 'C' && wire_.waiting_for_interrupt && wire_.stop_parked(node_);
+    }
+    bool can_stop_between_frames() const override { return wire_.frame_stop; }
+    bool stop_between_frames() override {
+        return node_ == 'C' && wire_.waiting_for_interrupt && wire_.stop_parked(node_);
+    }
+    bool manages_tx_connections() const override { return wire_.managed; }
+    bool open_tx_connection(const std::string& service, const std::string& peer) override {
         std::lock_guard<std::mutex> lock(wire_.mutex);
-        const auto packet = std::find_if(wire_.pending.begin(), wire_.pending.end(), [&](const auto& pending) {
-            if (pending.station != node_) return false;
-            const auto frames = FrameParser{}.feed(pending.bytes);
-            return frames.size() == 1 && frames.front().id == wire_.paused_id;
-        });
-        if (packet == wire_.pending.end()) return false;
-        wire_.pending.erase(packet);
-        wire_.paused_id.clear();
-        wire_.waiting_for_interrupt = false;
-        ++wire_.interrupted;
+        const int id = ++wire_.next_connection;
+        wire_.connections[node_] = id;
+        wire_.bindings[id] = {service, peer};
         return true;
+    }
+    bool tx_connection_up() const override {
+        std::lock_guard<std::mutex> lock(wire_.mutex);
+        return wire_.connections.count(node_) != 0;
+    }
+    void close_tx_connection() override {
+        std::lock_guard<std::mutex> lock(wire_.mutex);
+        wire_.connections.erase(node_);
     }
     std::string describe() const override { return "fixture wire"; }
 
@@ -950,13 +1023,58 @@ void network(const fs::path& root) {
                flag(detail(at('D'), id_of(track('G', 'M', lo, 'D')), "inbox"), "mine");
     }), "ACP127 151.d-e, 152.b-d, 311.d-e", "higher-precedence split goes first and both reach their destinations");
 
+    // ACP 127(G) §§152.f, 207.b and ACP 131(F) ZOT: lower the named
+    // branch using the external instruction without accessing the ciphertext.
+    const std::string codress = "VZCZC\r\nPP " + high_dest + " " + low_dest +
+        "\r\nDE TEST-MB 0075 2912000\r\nZNR UUUUU\r\nZOT " + low_dest +
+        "\r\nP R 291200Z NOV 2099 ABCDE\r\nGR 1\r\nBT\r\nABCDE\r\nBT\r\nNNNN\r\n";
+    Frame coded;
+    coded.id = "TEST-CODED-SPLIT";
+    coded.src = address('M', 'B');
+    coded.dst = address('M', 'C');
+    coded.prec = 'P';
+    coded.body = codress;
+    ModemDecode coded_burst;
+    coded_burst.bytes = encode(coded);
+    coded_burst.source = "fixture link";
+    coded_burst.service = "mars";
+    coded_burst.live = true;
+    wire.endpoints.at('C').on_decode(coded_burst);
+    wire.endpoints.at('C').on_rx(coded_burst.bytes);
+    expect(eventually([&] {
+        tick();
+        const auto hi = detail(at('C'), id_of(track('C', 'M', coded.id, 'F')), "messages");
+        const auto lo = detail(at('C'), id_of(track('C', 'M', coded.id, 'D')), "messages");
+        return str(hi, "prec") == "P" && str(lo, "prec") == "R" &&
+               str(lo, "body").find("RR " + low_dest) != std::string::npos &&
+               str(hi, "body").find("ZOT ") == std::string::npos &&
+               str(lo, "body").find("ZOT " + low_dest) != std::string::npos &&
+               str(lo, "body").find("\r\nBT\r\nABCDE\r\nBT") != std::string::npos;
+    }), "ACP127 152.f, 207.b; ACP131 ZOT", "encoded split follows external ZOT instruction");
+
     // ACP 127(G) §151.b and note 1; ACP 126(C) §§308.a, 309.a,c:
     // when the equipment can interrupt, dispatch FLASH and retry the
     // interrupted copy intact. Service FLASH permission is an appliance gate.
     const auto interrupt_tables = Services::from_texts(
         {{"mars", change(mars, "\"operator_hold\": \"flash\"", "\"operator_hold\": \"none\"")}, {"amateur", ham}}, nullptr);
     for (auto& [name, core] : nodes) core->set_services(interrupt_tables);
-    for (auto [svc, prefix, allowed] : {std::tuple{"mars", 'M', true}, std::tuple{"amateur", 'H', false}}) {
+    int flash_case = 0;
+    for (auto [svc, prefix, allowed, capability, fallback, manual] : {
+             std::tuple{"mars", 'M', true, 1, "next_message", false},
+             std::tuple{"amateur", 'H', false, 1, "next_message", false},
+             std::tuple{"mars", 'M', true, 0, "next_message", false},
+             std::tuple{"mars", 'M', true, -1, "next_message", false},
+             std::tuple{"mars", 'M', true, 0, "operator_break", true},
+             std::tuple{"mars", 'M', true, -1, "operator_break", false},
+             std::tuple{"mars", 'M', true, 0, "frame_boundary", false}}) {
+        wire.frame_stop = std::string(fallback) == "frame_boundary";
+        const auto selected = Services::from_texts(
+            {{"mars", change(change(mars, "\"operator_hold\": \"flash\"", "\"operator_hold\": \"none\""),
+                                  "\"next_message\"", std::string("\"") + fallback + "\"")},
+             {"amateur", ham}}, nullptr);
+        at('C').set_services(selected);
+        wire.interrupt_capability = capability;
+        const int attempts = wire.interrupt_attempts;
         const auto low = str(queue('C', svc, address(prefix, 'H'), "LOWER COPY"), "id");
         wire.pause(low);
         if (!expect(eventually([&] { tick(); return wire.waiting_for_interrupt.load(); }),
@@ -965,7 +1083,7 @@ void network(const fs::path& root) {
         Frame arriving;
         arriving.src = address(prefix, 'B');
         arriving.dst = address(prefix, 'C');
-        arriving.id = "TEST-FLASH-" + std::string(1, prefix);
+        arriving.id = "TEST-FLASH-" + std::to_string(++flash_case);
         arriving.body = formal(prefix, 'B', 'F', 'Z', "0074", false);
         arriving.prec = 'Z';
         ModemDecode burst;
@@ -975,7 +1093,42 @@ void network(const fs::path& root) {
         burst.live = true;
         wire.endpoints.at('C').on_decode(burst);
         wire.endpoints.at('C').on_rx(burst.bytes);
-        if (allowed) {
+        const auto has_event = [&](const std::string& id, const std::string& text) {
+            const auto events = at('C').events(0, 10000);
+            return std::any_of(events.begin(), events.end(), [&](const auto& event) {
+                return event.msg_id == id && event.text.find(text) != std::string::npos;
+            });
+        };
+        if (manual) {
+            expect(eventually([&] {
+                tick();
+                const auto found = legs('C', arriving.id);
+                return !found.empty() && has_event(id_of(found.begin()->second), "break in with repeated hyphens");
+            }), "ACP126 309.b", "manual break-in gives the operator the simplex instruction");
+            if (wire.stop_parked('C')) wire.endpoints.at('C').on_manual_break();
+        }
+        if (allowed && capability != 1 && !wire.frame_stop && !manual) {
+            // ACP 127(G) §151.b note 1 and ACP 126(C) §309.a:
+            // equipment without break-in must not be asked to stop a transfer.
+            const bool queued = eventually([&] {
+                tick();
+                return !legs('C', arriving.id).empty();
+            });
+            // The core checks break-in every 100 ms on its own thread.
+            const bool attempted = eventually([&] {
+                tick();
+                return wire.interrupt_attempts != attempts;
+            }, 350);
+            expect(queued && !attempted && wire.waiting_for_interrupt,
+                   "ACP127 151.b n.1; ACP126 309.a",
+                   capability == 0 ? "explicit no capability prevents break-in attempts"
+                                   : "unreported capability prevents break-in attempts");
+            wire.pause({});
+            expect(eventually([&] {
+                tick();
+                return wire.transmissions[low] == 1;
+            }), "ACP126 309.a", "the active transfer completes intact");
+        } else if (allowed) {
             const bool preempted = eventually([&] { tick(); return wire.interrupted == before + 1; });
             expect(preempted, "ACP127 151.b; ACP126 308.a", "eligible FLASH interrupts an in-flight lower copy");
             wire.pause({});  // release the fixture after a red baseline
@@ -1001,7 +1154,128 @@ void network(const fs::path& root) {
             expect(eventually([&] { tick(); return wire.transmissions[low] == 1; }),
                    "ACP126 308.a / service flash_allowed", "lower-precedence copy completes without interruption");
         }
+        if (allowed) {
+            expect(eventually([&] {
+                tick();
+                const auto found = legs('C', arriving.id);
+                return !found.empty() && has_event(id_of(found.begin()->second), "FLASH queue-to-air wait:");
+            }), "ACP121 367 / service flash_fallback", "FLASH queue-to-air wait recorded");
+            if (capability != 1)
+                expect(wire.interrupt_attempts == attempts, "ACP126 309.a", "fallback never calls immediate stop");
+        }
     }
+    // ACP 127(G) §§151, 202.a and ACP 126(C) §§307.c(2), 308:
+    // retain precedence, individual framing and acknowledgment obligations.
+    // Session reuse and its limit come from the service plan.
+    wire.managed = true;
+    const auto qsl_batch = change(mars, "\"batching\": \"per_message\"",
+                                  "\"batching\": \"same_hop\", \"batch_limit\": 2");
+    const auto frame_batch = change(change(change(qsl_batch, "\"frame_ack\": false", "\"frame_ack\": true"),
+                                          "\"delivery_close\": \"qsl\"", "\"delivery_close\": \"frame_ack\""),
+                                    "\"acks\": \"none\"", "\"acks\": \"pna1\"");
+    const auto batch_tables = Services::from_texts({{"mars", frame_batch}, {"amateur", ham}}, nullptr);
+    expect(batch_tables->valid("mars"), "service batching", "same_hop loads with a positive limit");
+    for (auto& [name, core] : nodes) core->set_services(batch_tables);
+    const auto put = [&](const char* service, char prefix, char peer, const char* body, char precedence = 'R') {
+        return str(queue('C', service, address(prefix, peer), body, precedence), "id");
+    };
+    const auto sessions = [&](const std::string& id) -> const std::vector<int>& {
+        return wire.message_connections[id];
+    };
+    const auto first_session = [&](const std::string& id) {
+        return sessions(id).empty() ? 0 : sessions(id).front();
+    };
+    const auto park = [&](const std::string& id) {
+        wire.pause(id);
+        return eventually([&] { tick(); return wire.waiting_for_interrupt.load(); });
+    };
+    call(at('C'), {{"cmd", "emcon"}, {"on", "Y"}});
+    const auto first = put("mars", 'M', 'G', "BATCH FIRST");
+    wire.pause(first);
+    call(at('C'), {{"cmd", "emcon"}, {"on", "N"}});
+    expect(park(first), "service batching", "first connection has an active message");
+    const auto second = put("mars", 'M', 'G', "BATCH SECOND", 'P');
+    const auto third = put("mars", 'M', 'G', "BATCH THIRD");
+    const auto other_service = put("amateur", 'H', 'G', "OTHER SERVICE");
+    const auto other_hop = put("mars", 'M', 'H', "OTHER HOP");
+    wire.suppress_ack = first;
+    wire.pause({});
+    expect(eventually([&] {
+        tick();
+        return first_session(first) && first_session(second) && first_session(third) &&
+               first_session(other_service) && first_session(other_hop);
+    }), "service batching", "queued traffic drains on simulated connections");
+    expect(first_session(second) == first_session(first) &&
+               first_session(third) != first_session(first) &&
+               first_session(other_service) != first_session(first) &&
+               first_session(other_hop) != first_session(first),
+           "service batching", "same service and hop share a connection, limited to two messages");
+    expect(eventually([&] {
+        tick();
+        return str(detail(at('C'), second, "messages"), "state") == "acked";
+    }) && str(detail(at('C'), first, "messages"), "state") != "acked",
+           "ACP127 202.a / service batching", "one missing frame ACK leaves the sibling independently acknowledged");
+    wire.suppress_ack.clear();
+
+    call(at('C'), {{"cmd", "emcon"}, {"on", "Y"}});
+    const auto held_batch = put("mars", 'M', 'G', "ACTIVE BEFORE HIGHER");
+    wire.pause(held_batch);
+    call(at('C'), {{"cmd", "emcon"}, {"on", "N"}});
+    expect(park(held_batch), "ACP126 308", "mid-batch arrival test holds the active message");
+    const auto normal = put("mars", 'M', 'G', "WAITING WITHIN BATCH");
+    const auto urgent = put("mars", 'M', 'H', "HIGHER FOR OTHER HOP", 'P');
+    wire.pause({});
+    expect(eventually([&] {
+        tick();
+        return first_session(held_batch) && first_session(normal) && first_session(urgent);
+    }) && first_session(held_batch) < first_session(urgent) && first_session(urgent) < first_session(normal),
+           "ACP126 308 / service batching", "higher precedence at another hop ends a batch after the active message");
+
+    const auto ham_first = put("amateur", 'H', 'G', "PER MESSAGE FIRST");
+    const auto ham_second = put("amateur", 'H', 'G', "PER MESSAGE SECOND");
+    expect(eventually([&] { tick(); return first_session(ham_first) && first_session(ham_second); }) &&
+               first_session(ham_first) != first_session(ham_second),
+           "service batching", "per_message uses separate connections");
+
+    call(at('C'), {{"cmd", "emcon"}, {"on", "Y"}});
+    const auto drop = put("mars", 'M', 'G', "CONNECTION DROP FIRST");
+    wire.pause(drop);
+    call(at('C'), {{"cmd", "emcon"}, {"on", "N"}});
+    expect(park(drop), "service batching", "park first message before testing a dropped connection");
+    const auto after_drop = put("mars", 'M', 'G', "CONNECTION DROP SECOND");
+    wire.suppress_ack = drop;
+    wire.drop_connection = true;
+    wire.pause({});
+    expect(eventually([&] {
+        tick();
+        return sessions(drop).size() >= 2 && first_session(after_drop);
+    }) && sessions(drop)[0] != sessions(drop)[1],
+           "service batching", "drop requeues the unacknowledged original ID on a new connection");
+    wire.suppress_ack.clear();
+    expect(eventually([&] {
+        tick();
+        return str(detail(at('C'), drop, "messages"), "state") == "acked" &&
+               str(detail(at('C'), after_drop, "messages"), "state") == "acked";
+    }), "ACP127 202.a / service batching", "both independent copies still close after reconnect");
+    expect(eventually([&] {
+        tick();
+        std::lock_guard<std::mutex> lock(wire.mutex);
+        return !wire.connections.count('C');
+    }), "service batching", "previous connection releases before the QSL-only batch");
+    const auto qsl_tables = Services::from_texts({{"mars", qsl_batch}, {"amateur", ham}}, nullptr);
+    for (auto& [name, core] : nodes) core->set_services(qsl_tables);
+    call(at('C'), {{"cmd", "emcon"}, {"on", "Y"}});
+    const auto qsl_first = put("mars", 'M', 'G', formal('M', 'C', 'G', 'R', "0076", false).c_str());
+    const auto qsl_second = put("mars", 'M', 'G', formal('M', 'C', 'G', 'R', "0077", false).c_str());
+    call(at('C'), {{"cmd", "emcon"}, {"on", "N"}});
+    expect(eventually([&] { tick(); return first_session(qsl_first) && first_session(qsl_second); }) &&
+               first_session(qsl_first) == first_session(qsl_second),
+           "A07 / service batching", "QSL-only messages share the session but retain individual copies");
+    expect(flag(queue('G', "mars", address('M', 'C'),
+                      "TEST-MC-CM DE TEST-MG-CM//QSL _R_TEST-MC #0077 3331200/TEST-MG  //1200K"), "ok") &&
+               eventually([&] { tick(); return at('C').out_receipt(qsl_second).has_value(); }) &&
+               !at('C').out_receipt(qsl_first).has_value(),
+           "A07 / service batching", "a sibling QSL never satisfies the other message");
     expect(wire.invalid == 0, "A06/T02", "split traffic stays within its service and fixture topology");
     for (auto& [name, core] : nodes) {
         bbs::stop(*core);

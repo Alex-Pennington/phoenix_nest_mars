@@ -29,6 +29,8 @@
 
 namespace pna {
 
+enum class FlashFallback { OperatorBreak, NextMessage, FrameBoundary };
+enum class Batching { PerMessage, SameHop };
 enum class DeliveryClose { Qsl, FrameAck, Either };
 enum class MisroutePolicy { Operator, DraftNotice };
 
@@ -56,6 +58,9 @@ struct Service {
     std::string id_form;
     CircuitProfile circuit;
     bool flash_allowed = false;
+    FlashFallback flash_fallback = FlashFallback::NextMessage;
+    Batching batching = Batching::PerMessage;
+    int batch_limit = 1;
     bool hold_flash = false;
     MisroutePolicy misroute_policy = MisroutePolicy::Operator;
     DeliveryClose delivery_close = DeliveryClose::Qsl;

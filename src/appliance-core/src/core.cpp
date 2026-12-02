@@ -24,6 +24,8 @@
 #include <fstream>
 #include <iterator>
 #include <regex>
+#include <stdexcept>
+#include <utility>
 #include <set>
 #include <sstream>
 
@@ -124,6 +126,16 @@ static void guarded(const char* where, F&& f) {
 void Core::start() {
     {
         std::lock_guard<std::mutex> g(mu_);
+        if (const auto tables = std::atomic_load(&services_)) {
+            for (const auto* service : tables->all()) {
+                if (service->flash_fallback == FlashFallback::FrameBoundary && !modem_->can_stop_between_frames())
+                    throw std::runtime_error(service->name +
+                        ": messages.flash_fallback frame_boundary requires modem frame-stop capability");
+                if (service->batching == Batching::SameHop && !modem_->manages_tx_connections())
+                    throw std::runtime_error(service->name +
+                        ": messages.batching same_hop requires modem connection management");
+            }
+        }
         int n = store_.requeue_interrupted();
         if (n) log("", std::to_string(n) + " interrupted message(s) put back in the queue");
         log("", "station " + cfg_.station + " starting on " + modem_->describe());
@@ -144,6 +156,13 @@ void Core::start() {
     cb.on_rx = [this](const std::string& b) { guarded("receive", [&] { handle_rx(b); }); };
     cb.on_decode = [this](const ModemDecode& d) { guarded("decode", [&] { decode_in(d); }); };
     cb.on_tx_done = [this](bool ok, const std::string& e) { guarded("send done", [&] { handle_tx_done(ok, e); }); };
+    cb.on_manual_break = [this] {
+        guarded("operator break-in", [&] {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!manual_break_for_.empty() && on_air_ && on_air_->type == FrameType::Msg)
+                requeue_interrupted_tx();
+        });
+    };
     cb.on_tx_written = [this](const std::string& burst) {
         std::lock_guard<std::mutex> g(mu_);
         written_burst_ = burst;
@@ -164,6 +183,10 @@ void Core::stop() {
     if (gk_) gk_->halt();
     if (!running_.exchange(false)) return;
     if (thread_.joinable()) thread_.join();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        close_tx_connection(false);
+    }
     modem_->stop();
 }
 
@@ -887,23 +910,34 @@ void Core::tick() {
                        (!cfg_.link_gate || !waits_for_link(queued.dst)) &&
                        route_for(queued.world, queued.dst, queued.channel).ok;
             });
-            // ACP 127(G) §151.b and ACP 126(C) §309.a,c. Interrupt only
-            // with an affirmative modem result, and retry the original ID.
-            if (flash && modem_->interrupt_tx()) {
-                store_.requeue(active->id, true);
-                log(active->id, "interrupted for FLASH; original copy returned to the queue");
-                on_air_.reset();
-                on_air_plain_ = false;
-                written_burst_.clear();
+            if (flash) {
+                // ACP 127(G) §151.b and ACP 126(C) §309.a,c.
+                if (modem_->can_interrupt_tx()) {
+                    if (modem_->interrupt_tx()) requeue_interrupted_tx();
+                } else if (setup->flash_fallback == FlashFallback::FrameBoundary) {
+                    if (modem_->can_stop_between_frames() && modem_->stop_between_frames())
+                        requeue_interrupted_tx();
+                } else if (setup->flash_fallback == FlashFallback::OperatorBreak &&
+                           manual_break_for_.empty()) {
+                    manual_break_for_ = flash->id;
+                    // ACP 126(C) §309.b–c: manual simplex break-in is a
+                    // series of hyphens, then indication of the higher precedence.
+                    // The modem confirms the manual stop before the core retransmits.
+                    log(flash->id, "FLASH waiting: if using ACP 126 simplex, break in with repeated hyphens "
+                                   "and indicate FLASH precedence; the interrupted copy will be resent");
+                }
             }
         }
     }
+    if (tx_connection_ && !on_air_ && !modem_->tx_connection_up()) close_tx_connection(true);
     if (on_air_ || !modem_->ready() || modem_->busy()) return;
     if (cfg_.tx_gap_s > 0 && std::chrono::steady_clock::now() - last_air_ < std::chrono::seconds(cfg_.tx_gap_s))
         return;
 
     if (!acks_.empty()) {
         Answer a = acks_.front();
+        if (tx_connection_ && (a.world != tx_connection_->service || a.f.dst != tx_connection_->peer))
+            close_tx_connection(false);
         // The airtime point: an ACK is an automatic send, so the table of the
         // message it answers must allow it, and so must the station's own.
         std::string why = a.orderwire ? station_refusal(a.f.dst, "ack") : auto_refusal(a.f.dst, a.world, "ack");
@@ -950,6 +984,18 @@ void Core::tick() {
         }
     } else {
         next = store_.next_to_send(now_utc());
+    }
+    if (tx_connection_) {
+        const auto policy = service_setup(tx_connection_->service);
+        const auto same_hop = [this](const Message& message) {
+            return message.world == tx_connection_->service && message.dst == tx_connection_->peer;
+        };
+        std::optional<Message> within;
+        if (policy && policy->batching == Batching::SameHop &&
+            tx_connection_->sent.size() < static_cast<size_t>(policy->batch_limit))
+            within = store_.next_to_send(now_utc(), same_hop);
+        if (within && (!next || prec_rank(within->prec) <= prec_rank(next->prec))) next = std::move(within);
+        else close_tx_connection(false);
     }
     if (!next) return;
     const auto setup = service_setup(next->world);
@@ -1009,14 +1055,24 @@ void Core::tick() {
             return;
         }
     }
+    if (modem_->manages_tx_connections() && !tx_connection_) {
+        if (!modem_->open_tx_connection(next->world, next->dst)) {
+            store_.schedule_retry(f.id, now_utc() + 2, "connection is not ready");
+            return;
+        }
+        tx_connection_ = TxConnection{next->world, next->dst, {}};
+    }
     store_.mark_sending(f.id);
     if (modem_->send(bytes)) {
+        if (tx_connection_) tx_connection_->sent.push_back(f.id);
+        if (f.prec == 'Z') flash_started_at_ = now_utc();
         on_air_ = f;
         on_air_plain_ = plain;
         log(f.id, std::string(plain ? "sending as plain text" : "sending") + ", attempt " +
                       std::to_string(next->attempts + 1) +
                       (next->sends ? " (sent " + std::to_string(next->sends) + " time(s) before)" : ""));
     } else {
+        if (tx_connection_ && !modem_->tx_connection_up()) close_tx_connection(true);
         store_.schedule_retry(f.id, now_utc() + 2, "modem would not start the send");
     }
 }
@@ -1028,11 +1084,51 @@ void Core::loop() {
     }
 }
 
+void Core::requeue_interrupted_tx() {
+    const auto id = on_air_->id;
+    if (const auto active = store_.get(id); active && active->state == "sending") {
+        store_.requeue(id, true);
+        log(id, "interrupted for FLASH; original copy returned to the queue");
+    }
+    on_air_.reset();
+    on_air_plain_ = false;
+    written_burst_.clear();
+    manual_break_for_.clear();
+}
+
+void Core::close_tx_connection(bool lost) {
+    if (!tx_connection_) return;
+    if (lost) {
+        const auto policy = service_setup(tx_connection_->service);
+        for (const auto& id : tx_connection_->sent) {
+            const auto message = store_.get(id);
+            if (!message || !policy || message->state == "cancelled" || message->state == "held") continue;
+            const bool acknowledged =
+                (policy->delivery_close != DeliveryClose::Qsl && message->state == "acked") ||
+                (policy->delivery_close != DeliveryClose::FrameAck && store_.out_receipt(id).has_value());
+            if (!acknowledged) {
+                store_.requeue(id, true);
+                log(id, "connection dropped before delivery-close evidence; original copy returned to the queue");
+            }
+        }
+    }
+    modem_->close_tx_connection();
+    tx_connection_.reset();
+}
+
+void Core::report_flash_wait(const Message& message, int64_t started) {
+    if (message.prec == 'Z' && !message.sends)
+        log(message.id, "FLASH queue-to-air wait: " +
+                        std::to_string(std::max<int64_t>(0, started - message.created_at)) + " s");
+}
+
 void Core::handle_tx_done(bool ok, const std::string& err) {
     std::lock_guard<std::mutex> g(mu_);
     if (!on_air_) return;
     Frame f = *on_air_;
     const bool plain = on_air_plain_;
+    const auto flash_started = std::exchange(flash_started_at_, 0);
+    manual_break_for_.clear();
     on_air_.reset();
     on_air_plain_ = false;
     last_air_ = std::chrono::steady_clock::now();
@@ -1066,8 +1162,13 @@ void Core::handle_tx_done(bool ok, const std::string& err) {
         }
         return;
     }
+    if (tx_connection_ && !modem_->tx_connection_up()) {
+        close_tx_connection(true);
+        return;
+    }
     if (ok) {
         auto now_m = store_.get(f.id);
+        if (now_m && burst.empty()) report_flash_wait(*now_m, flash_started);
         if (now_m && now_m->state == "acked") {
             log(f.id, "sent again, but it was acked meanwhile");
             return;
@@ -1505,6 +1606,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     const auto setup = service_setup(m->world);
     const bool awaits = setup && setup->circuit.frame_ack && !is_broadcast(m->dst) &&
                         cfg_.send_acks && (!plain || cp_chat);
+    report_flash_wait(*m, now_utc());
     store_.mark_sent(m->id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0);
     // The Transport ack clock (QSL, resend) starts here, at the key's result.
     if (is_broadcast(m->dst)) log(m->id, burst + " " + kd + ": sent to all stations, no ack expected");

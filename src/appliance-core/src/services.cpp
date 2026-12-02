@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -24,7 +25,7 @@ namespace {
 // value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, CircuitProfile, Ignored, OptStr };
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, CircuitProfile, Ignored, OptStr, OptNum };
 
 struct Col {
     const char* key;
@@ -58,6 +59,9 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"acks", K::Str},
           {"circuit_profile", K::CircuitProfile},
           {"flash_allowed", K::Bool},
+          {"flash_fallback", K::Str},
+          {"batching", K::Str},
+          {"batch_limit", K::OptNum},
           {"operator_hold", K::Str},
           {"misroute_policy", K::Str},
           {"delivery_close", K::Str},
@@ -126,6 +130,7 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     bool ok = false;
     switch (kind) {
     case K::Bool: ok = v.type == JsonValue::Type::Bool; break;
+    case K::OptNum:
     case K::Num: ok = v.type == JsonValue::Type::Number; break;
     case K::PosInt: ok = v.type == JsonValue::Type::Number && v.n == std::floor(v.n) && v.n > 0; break;
     case K::Str: ok = v.type == JsonValue::Type::String; break;
@@ -153,7 +158,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr)) continue;
+        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::OptNum)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -253,6 +258,23 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     const auto& profile = *msgs.get("circuit_profile");
     s.circuit = {profile.get("qsl")->b, profile.get("frame_ack")->b, profile.get("formal_ack")->b};
     s.flash_allowed = msgs.get("flash_allowed")->b;
+    const auto& fallback = msgs.get("flash_fallback")->s;
+    if (fallback == "operator_break") s.flash_fallback = FlashFallback::OperatorBreak;
+    else if (fallback == "next_message") s.flash_fallback = FlashFallback::NextMessage;
+    else if (fallback == "frame_boundary") s.flash_fallback = FlashFallback::FrameBoundary;
+    else return fail("messages.flash_fallback must be operator_break, next_message or frame_boundary");
+    const auto& batching = msgs.get("batching")->s;
+    if (batching == "same_hop") s.batching = Batching::SameHop;
+    else if (batching != "per_message") return fail("messages.batching must be per_message or same_hop");
+    const auto* limit = msgs.get("batch_limit");
+    if (limit) {
+        if (limit->type != JsonValue::Type::Number || limit->n < 1 || limit->n > INT_MAX ||
+            limit->n != static_cast<int>(limit->n))
+            return fail("messages.batch_limit must be a positive integer");
+        s.batch_limit = static_cast<int>(limit->n);
+    } else if (s.batching == Batching::SameHop) {
+        return fail("messages.batch_limit is required for same_hop");
+    }
     const auto& hold = msgs.get("operator_hold")->s;
     if (hold != "none" && hold != "flash")
         return fail("messages.operator_hold must be none or flash");
