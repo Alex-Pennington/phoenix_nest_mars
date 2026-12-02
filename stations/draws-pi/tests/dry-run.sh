@@ -103,6 +103,31 @@ d=$(( $(utc_ms "$ps") - $(utc_ms "$on") ))
 grep -q '"event":"txplay-play","frames":96000,"lead_ms":100' "$T/txplay.log" || fail "held: the player did not play the 2 s whole: $(cat "$T/txplay.log")"
 pass "held player: file handed over before PTT on, played whole, audio $d ms after PTT on (lead 100), play_start on the tx line"
 
+# 4c'. The go? before PTT on (greybeard-ale#95), with the held player: asked after the file is handed over and
+# before PTT on, so the lead (PTT on to audio) is the same as without it.
+out="$(echo go | DRAWS_TXWAV_GO=1 held "$T/burst.wav" 2>"$T/held.err")"
+grep -qx "draws-txwav: go?" <<<"$out" || fail "go: no go? asked: $out"
+asked="$(grep -n -E 'go\?|op dh' <<<"$out" | cut -d: -f1 | tr '\n' ' ')"
+[[ "$(grep -n 'go?' <<<"$out" | cut -d: -f1)" -lt "$(grep -n 'op dh' <<<"$out" | cut -d: -f1)" ]] || fail "go: asked after PTT on: $asked"
+rec="$(echo "$out" | tail -1)"
+ga="$(sed -E 's/.*"go_at":"([^"]+)".*/\1/' <<<"$rec")"; on="$(sed -E 's/.*"ptt_on":"([^"]+)".*/\1/' <<<"$rec")"
+ps="$(sed -E 's/.*"play_start":"([^"]+)".*/\1/' <<<"$rec")"
+[[ "$ga" =~ ^[0-9-]+T ]] || fail "go: no go_at on the tx line: $rec"
+(( $(utc_ms "$ga") <= $(utc_ms "$on") )) || fail "go: go_at $ga after ptt_on $on"
+dg=$(( $(utc_ms "$ps") - $(utc_ms "$on") ))
+(( dg >= 100 && dg < 400 )) || fail "go: play start $dg ms after PTT on (lead 100)"
+pass "go? asked and answered before PTT on (go_at $ga, ptt_on $on); audio $dg ms after PTT on, as without it ($d ms)"
+rc=0; out="$(echo stop | DRAWS_TXWAV_GO=1 held "$T/burst.wav" 2>"$T/held.err")" || rc=$?
+[[ $rc == 4 && "$out" != *"op dh"* ]] || fail "stop: rc=$rc $out"
+grep -q "no go before PTT on" "$T/held.err" || fail "stop: why not said: $(cat "$T/held.err")"
+pass "go? answered stop: exit 4, PTT never raised"
+t0=$(date +%s%N); rc=0
+out="$(DRAWS_TXWAV_GO=1 "$HERE/bin/draws-txwav" "$T/burst.wav" 2>"$T/held.err" < <(sleep 8))" || rc=$?
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+[[ $rc == 4 && "$out" != *"op dh"* ]] || fail "no answer: rc=$rc $out"
+(( ms < 4500 )) || fail "no answer: waited $ms ms (GO_WAIT_S is 2 s)"
+pass "go? unanswered: exit 4 within GO_WAIT_S ($ms ms with the conversion), PTT never raised"
+
 # 4d. No player: aplay, logged.
 out="$(DRAWS_TXPLAY_SOCK="$T/no-such.sock" "$HERE/bin/draws-txwav" "$T/burst.wav" 2>"$T/held.err")"
 grep -q '"player":"aplay"' <<<"$(tail -1 <<<"$out")" || fail "no player: tx line: $(tail -1 <<<"$out")"
@@ -315,6 +340,28 @@ for bad in "--ale-answer" "--other $T/burst.wav" "--ale-answer --ale-answer $T/b
     [[ $rc == 2 ]] || fail "draws-send took '$bad' (rc=$rc)"
 done
 pass "draws-send --ale-answer: only the send order carries it, to draws-txwav; a bad option is exit 2"
+
+# 9b. The go file (greybeard-ale#95): with DRAWS_SEND_GO, draws-send has draws-txwav ask go? just before PTT on and
+# answers go only while that file is there. Its other output passes through; the go? line does not.
+: > "$SSH_LOG"
+touch "$T/go"
+out="$(DRAWS_SEND_GO="$T/go" DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" --ale-answer "$T/burst.wav")"
+grep -q "DRAWS_TXWAV_GO=1 .*draws-txwav --ale-answer send-" "$SSH_LOG" || fail "send go: the order: $(cat "$SSH_LOG")"
+seq="$(echo "$out" | grep -v '"event":"tx"' | grep -E 'op dh|aplay|op dl' | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
+[[ "$seq" == "op dh aplay op dl " ]] || fail "send go: sequence was: $seq"
+! grep -q "go?" <<<"$out" || fail "send go: the go? line was passed on: $out"
+echo "$out" | tail -1 | grep -q '"go_at":"' || fail "send go: no go_at on the tx line: $(tail -1 <<<"$out")"
+[[ -z "$(ls -A "$T/tx")" ]] || fail "send go: spool not empty"
+pass "draws-send with its go file there: go? answered go, keyed, the tx line passed on with go_at"
+rm -f "$T/go"
+rc=0; out="$(DRAWS_SEND_GO="$T/go" DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" --ale-answer "$T/burst.wav" 2>&1)" || rc=$?
+[[ $rc == 4 && "$out" != *"op dh"* && "$out" == *"no go before PTT on"* ]] || fail "send no go: rc=$rc $out"
+[[ -z "$(ls -A "$T/tx")" ]] || fail "send no go: spool not empty: $(ls -A "$T/tx")"
+pass "draws-send with its go file gone: go? answered stop, exit 4, never keyed, spool empty"
+: > "$SSH_LOG"
+DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" >/dev/null 2>&1
+! grep -q DRAWS_TXWAV_GO "$SSH_LOG" || fail "send without a go file asked for go?: $(cat "$SSH_LOG")"
+pass "draws-send without DRAWS_SEND_GO: no go? asked, as before"
 rm -f "$T/tx-enabled"
 
 # 10. draws-pull.
