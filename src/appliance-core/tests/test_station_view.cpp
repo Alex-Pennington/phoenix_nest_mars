@@ -827,13 +827,15 @@ int main() {
         std::string sock = (dir / "scan.sock").string();
         Scanner sc(sock);
         sc.set_status(
-            R"({"ok":true,"state":"held","plan":"scan","windows":2,"window":2,"channels_khz":[17531.864,17532.975],"visit":3,"visit_s":1.25,"visits":40,"stream_unix":1.8e9,"hold":{"window":2,"left_s":55.5,"record_khz":17532.975,"record_label":"operator-NETB"},"order_pending":false,"plan_pending":false,"engine":true,"visit_remote":true,"clock":"wwv","clock_counter":true,"wwv_blocks":3,"last_wwv_unix":1.8e9,"plan_switches":0,"note":""})");
+            R"({"ok":true,"state":"held","plan":"scan","windows":2,"window":2,"channels_khz":[17531.864,17532.975],"visit":3,"visit_s":1.25,"visits":40,"stream_unix":1800123456.789,"hold":{"window":2,"left_s":55.5,"record_khz":17532.975,"record_label":"operator-NETB"},"order_pending":false,"plan_pending":false,"engine":true,"visit_remote":true,"clock":"wwv","clock_counter":true,"wwv_blocks":3,"last_wwv_unix":1800123398.125,"plan_switches":0,"note":""})");
         auto lm = std::make_shared<LinkMonitor>(sock, 60000);
         lm->poll_once();
         core->set_link_monitor(lm);
         std::string r = api(*core, R"({"cmd":"scanner_status"})");
         JsonValue v = parsed(r);
         CHECK(okv(v) && bl(v, "source") && bl(v, "reachable") && no_freq(r));
+        CHECK(nm(sub(v, "scanner"), "stream_unix") == 1800123456.789);
+        CHECK(nm(sub(v, "scanner"), "last_wwv_unix") == 1800123398.125);
         // The call to CD2ZZ 20 s ago is ours: incoming wins over hold.
         CHECK(str(v, "view") == "incoming" && str(sub(v, "incoming"), "caller") == "AB1XY");
         CHECK(str(sub(v, "incoming"), "service").empty());
