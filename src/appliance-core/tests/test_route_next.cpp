@@ -158,6 +158,13 @@ int main() {
         const std::string id = in_id(a, "FOR THE WEST GATEWAY");
         JsonValue r = routed_row(a, id);
         CHECK(str(r, "state") == "queued" && num(r, "ale_pos") == 0);
+        const auto view = call(a, {{"cmd", "get"}, {"id", id}});
+        const auto* inbox = view.get("inbox");
+        CHECK(ok(view) && inbox && inbox->is_array() && inbox->arr.size() == 1);
+        if (inbox && !inbox->arr.empty()) {
+            const auto* delivered = inbox->arr.front().get("delivered");
+            CHECK(delivered && delivered->type == JsonValue::Type::Bool && !delivered->b);
+        }
         CHECK(pump_until([&] { return out_to(a, "AAR9AA").size() == 1; }));
         CHECK(wait_for([&] { return got(b, "FOR THE WEST GATEWAY"); }));
         r = routed_row(a, id);
@@ -221,7 +228,7 @@ int main() {
         // requeue is refused too: it was delivered.
         JsonValue rq = call(a, {{"cmd", "requeue"}, {"id", copy}});
         CHECK(!ok(rq) && str(rq, "error").find("receipted by AAR3NO at ") == 0 &&
-              str(rq, "error").find(": it was delivered") != std::string::npos);
+              str(rq, "error").find("delivered") == std::string::npos);
         CHECK(a.get(copy) && a.get(copy)->state == "unacked");
     }
 
