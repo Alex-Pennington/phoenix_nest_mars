@@ -41,6 +41,7 @@ struct Message {
     // the channel it was heard on. "" is no service, never read as MARS.
     std::string world;
     std::string channel;  // the channel the operator picked for a send ("" none)
+    std::string payload_mode;  // chosen at compose, or empty for the controller default
     std::string resend_of; // original outbound row of a whole-message retransmit
     std::string link;     // "plain": sent as the text alone (PLAIN); "" the station's link format
 };
@@ -118,6 +119,7 @@ public:
         std::string id, dst, world, state, burst, channel;
         std::string mode;  // the standing mode of an automatic send; "" for the operator's own
         bool asked = false;
+        std::string payload_mode;
     };
     std::optional<KeyRow> key_row(const std::string& id);
     // Written bursts of automatic sends not yet asked of gale-key, oldest first.

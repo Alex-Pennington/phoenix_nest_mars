@@ -20,7 +20,7 @@ namespace {
 
 
 constexpr const char* kCols =
-    "id, direction, src, dst, prec, body, state, attempts, created_at, updated_at, next_try_at, last_error, sends, world, want_channel, link, resend_of";
+    "id, direction, src, dst, prec, body, state, attempts, created_at, updated_at, next_try_at, last_error, sends, world, want_channel, link, resend_of, payload_mode";
 
 Message row(Stmt& s) {
     Message m;
@@ -44,6 +44,7 @@ Message row(Stmt& s) {
     m.channel = s.text(14);
     m.link = s.text(15);
     m.resend_of = s.text(16);
+    m.payload_mode = s.text(17);
     return m;
 }
 
@@ -120,6 +121,13 @@ Store::Store(const std::string& path, bool durable) {
         while (t.step())
             if (t.text(1) == "link") has = true;
         if (!has) exec("ALTER TABLE messages ADD COLUMN link TEXT NOT NULL DEFAULT ''");
+    }
+    {
+        bool has = false;
+        Stmt t(db_, "PRAGMA table_info(messages)");
+        while (t.step())
+            if (t.text(1) == "payload_mode") has = true;
+        if (!has) exec("ALTER TABLE messages ADD COLUMN payload_mode TEXT NOT NULL DEFAULT ''");
     }
     {
         bool has = false;
@@ -220,11 +228,11 @@ int64_t Store::next_counter(const std::string& key, int64_t wrap) {
 void Store::insert(const Message& m) {
     Stmt s(db_,
            "INSERT INTO messages(id, direction, src, dst, prec, body, state, attempts, created_at,"
-           " updated_at, next_try_at, last_error, world, want_channel, link, resend_of) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+           " updated_at, next_try_at, last_error, world, want_channel, link, resend_of, payload_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     s.bind(1, m.id).bind(2, m.direction).bind(3, m.src).bind(4, m.dst).bind(5, std::string(1, m.prec));
     s.bind_blob(6, m.body).bind(7, m.state).bind(8, static_cast<int64_t>(m.attempts));
     s.bind(9, m.created_at).bind(10, m.updated_at).bind(11, m.next_try_at).bind(12, m.last_error);
-    s.bind(13, m.world).bind(14, m.channel).bind(15, m.link).bind(16, m.resend_of);
+    s.bind(13, m.world).bind(14, m.channel).bind(15, m.link).bind(16, m.resend_of).bind(17, m.payload_mode);
     s.step();
 }
 
@@ -395,7 +403,7 @@ void Store::mark_written(const std::string& id, const std::string& burst, const 
 }
 
 namespace {
-constexpr const char* kKeyCols = "id, dst, world, state, burst, key_channel, key_mode, key_asked";
+constexpr const char* kKeyCols = "id, dst, world, state, burst, key_channel, key_mode, key_asked, payload_mode";
 Store::KeyRow key_row_of(Stmt& s) {
     Store::KeyRow r;
     r.id = s.text(0);
@@ -406,6 +414,7 @@ Store::KeyRow key_row_of(Stmt& s) {
     r.channel = s.text(5);
     r.mode = s.text(6);
     r.asked = s.i64(7) != 0;
+    r.payload_mode = s.text(8);
     return r;
 }
 }  // namespace

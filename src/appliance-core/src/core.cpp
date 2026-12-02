@@ -167,6 +167,16 @@ void Core::stop() {
     modem_->stop();
 }
 
+std::string Core::payload_mode_refusal(const std::string& service, const std::string& mode) const {
+    if (mode.empty()) return {};
+    auto tables = std::atomic_load(&services_);
+    const Service* table = tables ? tables->find(service) : nullptr;
+    if (!table || std::find(table->payload_modes.begin(), table->payload_modes.end(), mode) == table->payload_modes.end())
+        return "payload mode is not offered by the message's service";
+    if (!sis_link()) return "a payload mode requires the station controller";
+    return {};
+}
+
 std::string Core::submit(const std::string& to, char prec, const std::string& body, std::string* error,
                          const SendOpts& o) {
     auto fail = [&](const std::string& e) {
@@ -185,6 +195,7 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     // The one route function: the message's service, or the crossing refused.
     Route rt = route_for(o.service, to, o.channel, o.route_service);
     if (!rt.ok) return fail(rt.refusal);
+    if (const auto why = payload_mode_refusal(rt.service, o.payload_mode); !why.empty()) return fail(why);
     // The service's cipher lock: no enciphered traffic, and no format
     // enciphered by definition, in a service locked to plaintext. The format
     // is not a service check (docs/api.md, Services, "Format eligibility").
@@ -206,6 +217,7 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.world = rt.service;
     m.channel = o.channel;
     m.link = o.link;
+    m.payload_mode = o.payload_mode;
     m.id = cfg_.station + "-" + std::to_string(store_.next_seq());
     m.direction = "out";
     m.src = source;
@@ -1120,7 +1132,7 @@ bool Core::key_item(const std::string& msg_id, const std::string& burst, KeyItem
         return false;
     }
     if (!key_checks(*r, error)) return false;
-    it = KeyItem{r->id, r->burst, r->world, r->channel, r->dst};
+    it = KeyItem{r->id, r->burst, r->world, r->channel, r->dst, false, r->payload_mode};
     if (const Services* sv = services())
         if (const Service* t = sv->find(r->world)) it.station_id = t->station_id;
     return true;
@@ -1300,7 +1312,7 @@ void Core::key_automatic() {
         }
         key_queued_.insert(r.id);
         gk_->key_standing(
-            KeyItem{r.id, r.burst, r.world, r.channel, r.dst}, r.mode,
+            KeyItem{r.id, r.burst, r.world, r.channel, r.dst, false, r.payload_mode}, r.mode,
             [this, mode = r.mode](const KeyItem& it) {
                 std::lock_guard<std::mutex> g(mu_);
                 key_queued_.erase(it.msg_id);
