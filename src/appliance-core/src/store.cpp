@@ -20,7 +20,7 @@ namespace {
 
 
 constexpr const char* kCols =
-    "id, direction, src, dst, prec, body, state, attempts, created_at, updated_at, next_try_at, last_error, sends, world, want_channel, link";
+    "id, direction, src, dst, prec, body, state, attempts, created_at, updated_at, next_try_at, last_error, sends, world, want_channel, link, resend_of";
 
 Message row(Stmt& s) {
     Message m;
@@ -43,6 +43,7 @@ Message row(Stmt& s) {
     m.world = s.text(13);
     m.channel = s.text(14);
     m.link = s.text(15);
+    m.resend_of = s.text(16);
     return m;
 }
 
@@ -120,6 +121,31 @@ Store::Store(const std::string& path, bool durable) {
             if (t.text(1) == "link") has = true;
         if (!has) exec("ALTER TABLE messages ADD COLUMN link TEXT NOT NULL DEFAULT ''");
     }
+    {
+        bool has = false;
+        Stmt t(db_, "PRAGMA table_info(messages)");
+        while (t.step())
+            if (t.text(1) == "resend_of") has = true;
+        if (!has) {
+            exec("ALTER TABLE messages ADD COLUMN resend_of TEXT NOT NULL DEFAULT ''");
+            // Existing retransmits have a source and copy ID in the operator log.
+            const std::string prefix = "retransmitted by the operator as ";
+            Stmt links(db_, "SELECT msg_id, text FROM events WHERE text GLOB "
+                            "'retransmitted by the operator as * to *' ORDER BY rowid");
+            while (links.step()) {
+                const std::string note = links.text(1);
+                const auto end = note.find(" to ", prefix.size());
+                auto original = get(links.text(0));
+                auto copy = get(note.substr(prefix.size(), end - prefix.size()));
+                if (!original || !copy || original->direction != "out" || copy->direction != "out" ||
+                    original->world != copy->world || original->body != copy->body)
+                    continue;
+                Stmt(db_, "UPDATE messages SET resend_of = ? WHERE id = ?")
+                    .bind(1, original->resend_of.empty() ? original->id : original->resend_of)
+                    .bind(2, copy->id).step();
+            }
+        }
+    }
     // gale-key's caller (gale_key.h): the channel a burst was written for,
     // the standing mode of an automatic send, and whether gale-key was asked.
     for (const char* col : {"key_channel", "key_mode", "key_asked"}) {
@@ -194,11 +220,11 @@ int64_t Store::next_counter(const std::string& key, int64_t wrap) {
 void Store::insert(const Message& m) {
     Stmt s(db_,
            "INSERT INTO messages(id, direction, src, dst, prec, body, state, attempts, created_at,"
-           " updated_at, next_try_at, last_error, world, want_channel, link) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+           " updated_at, next_try_at, last_error, world, want_channel, link, resend_of) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     s.bind(1, m.id).bind(2, m.direction).bind(3, m.src).bind(4, m.dst).bind(5, std::string(1, m.prec));
     s.bind_blob(6, m.body).bind(7, m.state).bind(8, static_cast<int64_t>(m.attempts));
     s.bind(9, m.created_at).bind(10, m.updated_at).bind(11, m.next_try_at).bind(12, m.last_error);
-    s.bind(13, m.world).bind(14, m.channel).bind(15, m.link);
+    s.bind(13, m.world).bind(14, m.channel).bind(15, m.link).bind(16, m.resend_of);
     s.step();
 }
 
@@ -344,7 +370,7 @@ QueueCounts Store::counts() {
         else if (st == "unverified") c.unverified = n;
         else if (st == "written") c.written = n;
     }
-    Stmt r(db_, "SELECT COUNT(*) FROM messages m JOIN out_receipts r ON r.out_id = m.id WHERE m.direction = 'out'");
+    Stmt r(db_, "SELECT COUNT(DISTINCT r.receipt_msg_id) FROM messages m JOIN out_receipts r ON r.out_id = m.id WHERE m.direction = 'out'");
     if (r.step()) c.receipted = static_cast<int>(r.i64(0));
     Stmt u(db_,
            "SELECT COUNT(*) FROM messages m WHERE m.direction = 'out' AND m.state = 'unacked'"
@@ -518,11 +544,40 @@ std::vector<Message> Store::out_for(const std::string& dst) {
     return out;
 }
 
-bool Store::add_out_receipt(const OutReceipt& r) {
-    Stmt s(db_, "INSERT OR IGNORE INTO out_receipts (out_id, receipt_msg_id, by, at) VALUES (?, ?, ?, ?)");
-    s.bind(1, r.out_id).bind(2, r.receipt_id).bind(3, r.by).bind(4, r.at);
-    s.step();
-    return sqlite3_changes(db_) == 1;
+std::vector<Message> Store::out_copies(const std::string& original_id, const std::string& service) {
+    Stmt s(db_, (std::string("SELECT ") + kCols +
+                 " FROM messages WHERE direction = 'out' AND world = ? AND (id = ? OR resend_of = ?)").c_str());
+    s.bind(1, service).bind(2, original_id).bind(3, original_id);
+    std::vector<Message> copies;
+    while (s.step()) copies.push_back(row(s));
+    return copies;
+}
+
+bool Store::close_receipted_copies(const OutReceipt& r, const std::vector<Message>& copies) {
+    bool dropped = false;
+    exec("BEGIN");
+    try {
+        auto record = [&](const std::string& id) {
+            Stmt(db_, "INSERT OR IGNORE INTO out_receipts (out_id, receipt_msg_id, by, at) VALUES (?, ?, ?, ?)")
+                .bind(1, id).bind(2, r.receipt_id).bind(3, r.by).bind(4, r.at).step();
+        };
+        // The receipt's reverse link points to this row, even when copies share it.
+        record(r.out_id);
+        for (const Message& m : copies) {
+            record(m.id);
+            if (m.state == "queued") {
+                // An unsent copy must leave the queue without claiming it went out.
+                set_state(m.id, m.sends > 0 ? "sent" : "cancelled");
+                dropped |= m.sends > 0;
+            }
+            Stmt(db_, "UPDATE messages SET next_try_at = 0 WHERE id = ?").bind(1, m.id).step();
+        }
+        exec("COMMIT");
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+    return dropped;
 }
 
 std::optional<Store::OutReceipt> Store::out_receipt(const std::string& out_id) {
@@ -533,24 +588,10 @@ std::optional<Store::OutReceipt> Store::out_receipt(const std::string& out_id) {
 }
 
 std::optional<Store::OutReceipt> Store::receipt_for(const std::string& receipt_id) {
-    Stmt s(db_, "SELECT out_id, receipt_msg_id, by, at FROM out_receipts WHERE receipt_msg_id = ?");
+    Stmt s(db_, "SELECT out_id, receipt_msg_id, by, at FROM out_receipts WHERE receipt_msg_id = ? ORDER BY rowid LIMIT 1");
     s.bind(1, receipt_id);
     if (!s.step()) return std::nullopt;
     return OutReceipt{s.text(0), s.text(1), s.text(2), s.i64(3)};
-}
-
-bool Store::stop_resend(const std::string& id) {
-    // The ack timer's due time goes, and a resend the timer queued (it went
-    // whole before: sends > 0) goes back to sent.
-    Stmt a(db_, "UPDATE messages SET next_try_at = 0 WHERE id = ? AND direction = 'out' AND state = 'sent'");
-    a.bind(1, id);
-    a.step();
-    Stmt b(db_,
-           "UPDATE messages SET state = 'sent', next_try_at = 0, updated_at = ? WHERE id = ? AND direction = 'out'"
-           " AND state = 'queued' AND sends > 0");
-    b.bind(1, now_utc()).bind(2, id);
-    b.step();
-    return sqlite3_changes(db_) == 1;
 }
 
 std::optional<Message> Store::out_with_prefix(const std::string& prefix) {

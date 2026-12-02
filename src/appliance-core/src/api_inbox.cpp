@@ -223,10 +223,10 @@ BbsView bbs_view(Db& db) {
         while (s.step()) v.receipts[s.text(0)] = s.text(1);
     }
     if (db.has("out_receipts")) {
-        Stmt s(db.get(), "SELECT out_id, receipt_msg_id, by, at FROM out_receipts");
+        Stmt s(db.get(), "SELECT out_id, receipt_msg_id, by, at FROM out_receipts ORDER BY rowid");
         while (s.step()) {
             v.back[s.text(0)] = {s.text(2), s.text(1), s.i64(3)};
-            v.receipt_for[s.text(1)] = s.text(0);
+            v.receipt_for.emplace(s.text(1), s.text(0));
         }
     }
     return v;
@@ -1144,6 +1144,9 @@ std::string retransmit(Core& core, Db& db, std::map<std::string, std::string>& r
                          r->m.world + " service");
     const std::string key_name = upper(trim(req["key"]));
     std::string err, id, ind;
+    auto opts = SendOpts::in(svc);
+    if (r->m.direction == "out" && req["lines"].empty())
+        opts.resend_of = r->m.id;
     if (!key_name.empty()) {
         // Enciphered only in a service whose table allows it, before any key is touched.
         Route rt = core.route_for(svc, dst);
@@ -1160,9 +1163,11 @@ std::string retransmit(Core& core, Db& db, std::map<std::string, std::string>& r
         bool ok = core.cipher() && codress::encipher(*core.cipher(), body, ind, secret, out, &err);
         crypto::wipe(secret);
         if (!ok) return err_reply(err.empty() ? "no cipher installed" : err);
-        id = core.submit_codress(dst, prec, out, body, ind, &err, SendOpts::in(svc));
+        id = core.submit_codress(dst, prec, out, body, ind, &err, opts);
     } else {
-        id = core.submit(dst, prec, body, &err, SendOpts::in(svc, "", received::format_of(body)));
+        opts.format = received::format_of(body);
+        opts.enciphered = opts.format == "ACP127_CODRESS";
+        id = core.submit(dst, prec, body, &err, opts);
     }
     if (id.empty()) return err_reply(err);
     const bool compress = truthy(req["compress"]);

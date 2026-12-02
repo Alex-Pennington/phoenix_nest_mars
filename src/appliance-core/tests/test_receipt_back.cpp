@@ -21,6 +21,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <unistd.h>
 
@@ -95,10 +96,30 @@ static std::string receipt_line(const std::string& to, const std::string& from, 
     return to + "-CM DE " + from + "-CM//QSL _R_" + of + " #" + serial + " " + time + "/" + by + "  //1200K";
 }
 
+class RecordingModem : public LoopbackModem {
+public:
+    bool send(const std::string& bytes) override {
+        if (!LoopbackModem::send(bytes)) return false;
+        std::lock_guard<std::mutex> lock(mu_);
+        last_ = bytes;
+        return true;
+    }
+
+    std::string last_send() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return last_;
+    }
+
+private:
+    std::mutex mu_;
+    std::string last_;
+};
+
 // RC-E01: a QSL identifies the transmission heading, not the local row ID.
 static void repeated_copies(const fs::path& dir, const std::string& service) {
     fs::create_directories(dir);
-    auto ma = std::make_unique<LoopbackModem>(0);
+    auto ma = std::make_unique<RecordingModem>();
+    auto* wire = ma.get();
     auto mb = std::make_unique<LoopbackModem>(0);
     LoopbackModem::share({ma.get(), mb.get()});
     auto config = [&](const std::string& station) {
@@ -119,8 +140,9 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
     std::string error;
     CHECK(a.set_link_format("TEST-RXB", "plain", &error));
 
-    for (bool later_sent : {false, true}) {
-        const std::string serial = later_sent ? "0042" : "0041";
+    for (const std::string serial : {"0041", "0042", "0043"}) {
+        const bool later_sent = serial != "0041";
+        const bool collision = serial == "0043";
         const std::string body = acp127("TEST-RXB", "TEST-RXA", serial, "REPEATED COPY");
         const auto first = a.submit("TEST-RXB", 'R', body, &error, SendOpts::in(service));
         auto state = [&](const std::string& id) {
@@ -128,22 +150,46 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
             return row ? row->state : "";
         };
         CHECK(wait_for([&] { return state(first) == "sent"; }, 3000));
+        // ACP 127(G) §§115–116, 122, 129, 419.e and Annex B, format line 3:
+        // the calling station's routing indicator, station serial number,
+        // and filing time identify the message. A rerun repeats the message.
+        const auto original_bytes = wire->last_send();
+        CHECK(original_bytes == body);
+        CHECK(has(original_bytes, "DE TEST-RXA #" + serial + " 3331200\r\n"));
         a.set_emcon(!later_sent);
-        const auto second = str(call(a, {{"cmd", "retransmit"}, {"id", first}, {"to", "TEST-RXB"},
-                                         {"confirm", "Y"}}), "out_id");
+        std::string second;
+        if (collision) {
+            const auto other = acp127("TEST-RXB", "TEST-RXA", serial, "INDEPENDENT MESSAGE");
+            second = a.submit("TEST-RXB", 'R', other, &error, SendOpts::in(service));
+        } else {
+            second = str(call(a, {{"cmd", "retransmit"}, {"id", first}, {"to", "TEST-RXB"}, {"confirm", "Y"}}),
+                         "out_id");
+        }
         CHECK(!second.empty() && first != second);
         const std::string expected = later_sent ? "sent" : "queued";
         CHECK(wait_for([&] { return state(second) == expected; }, 3000));
+        if (later_sent && !collision) CHECK(wire->last_send() == original_bytes);
+        if (later_sent)
+            sql(a.db_path(), "UPDATE messages SET next_try_at = " + std::to_string(now_utc() + 300) +
+                             " WHERE id IN ('" + first + "', '" + second + "')");
         const auto receipt = b.submit("TEST-RXA", 'R', receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA",
                                                                     serial, "TEST-RXB"),
                                       &error, SendOpts::in(service, "", "ACP201_CHAT"));
         CHECK(!receipt.empty());
         CHECK(wait_for([&] { return logged(a, receipt, "the receipt for ") ||
                                     logged(a, receipt, "ambiguous receipt"); }, 3000));
-        CHECK(str(msg(a, receipt), "receipt_for") == (later_sent ? "" : first));
-        CHECK(receipt_id_of(msg(a, first)) == (later_sent ? "" : receipt));
-        CHECK(receipt_id_of(msg(a, second)).empty());
-        CHECK(state(first) == "sent" && state(second) == expected);
+        CHECK(str(msg(a, receipt), "receipt_for") == (collision ? "" : first));
+        CHECK(receipt_id_of(msg(a, first)) == (collision ? "" : receipt));
+        CHECK(receipt_id_of(msg(a, second)) == (collision ? "" : receipt));
+        CHECK(state(first) == "sent" && state(second) == (later_sent ? "sent" : "cancelled"));
+        if (later_sent) {
+            const auto original = a.get(first);
+            const auto resent = a.get(second);
+            CHECK(original && resent && (original->next_try_at > 0) == collision &&
+                  (resent->next_try_at > 0) == collision);
+        }
+        CHECK(logged(a, receipt, "fault: ambiguous receipt") == collision);
+        CHECK(a.status().counts.receipted == (serial == "0041" ? 1 : 2));
         a.set_emcon(false);
     }
     b.stop();
