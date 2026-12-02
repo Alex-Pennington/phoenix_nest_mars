@@ -247,8 +247,7 @@ void channels(const fs::path& dir) {
     r = api(c, {{"cmd", "form_submit"}, {"form", "CHANNEL"}, {"name", "P5"}});
     CHECK(!ok(r) && !A.ops->channels().get("P5"));
 
-    // A net and its schedule take their channel's service; a call-up of
-    // another service on it is a crossing, refused by the route function.
+    // A net and its schedule take their radio channel's service.
     r = api(c, {{"cmd", "net_open"}, {"name", "HAM NET"}, {"channel", "A1"}});
     CHECK(ok(r) && str(r, "id").size() > 0);
     {
@@ -267,11 +266,11 @@ void channels(const fs::path& dir) {
     }
     r = api(c, {{"cmd", "net_open"}, {"name", "TEST NET"}, {"channel", "P1"}, {"roster", "STA-B"}});
     CHECK(ok(r));
-    // A call-up names ACP 126's three-letter channel.
+    // Call-up heading letters are independent of the channel plan.
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "AMX"}, {"world", "amateur"}})));
     CHECK(ok(api(c, {{"cmd", "channel_put"}, {"name", "QXA"}, {"world", "mars"}})));
     r = api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "AMX"}});
-    CHECK(!ok(r) && str(r, "error").find("crossing") != std::string::npos && str(r, "error").find("amateur") != std::string::npos);
+    CHECK(ok(r) && str(r, "message").rfind("VZCZCAMX001\r\r\n", 0) == 0);
     CHECK(ok(api(c, {{"cmd", "net_callup"}, {"service", "mars"}, {"channel", "QXA"}})));
     A.core->stop();
 }

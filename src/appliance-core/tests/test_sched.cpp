@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <thread>
 #include <unistd.h>
@@ -211,7 +212,11 @@ static void test_api(const fs::path& dir) {
     auto mb = std::make_unique<LoopbackModem>(0);
     LoopbackModem::connect(*ma, *mb);
     std::string adb = (dir / "a.db").string(), bdb = (dir / "b.db").string();
-    Core a(on_mars_link(CoreConfig{"NCS-A", adb, 3, 1, true}), std::move(ma));
+    auto config = on_mars_link(CoreConfig{"NCS-A", adb, 3, 1, true});
+    const auto own = dir / "amateur-own.txt";
+    std::ofstream(own) << "NCS-A\n";
+    config.own_address_files["amateur"] = own.string();
+    Core a(config, std::move(ma));
     a.set_services(test_services());
     Core b(on_mars_link(CoreConfig{"STA-B", bdb, 3, 1, true}), std::move(mb));
     b.set_services(test_services());
@@ -251,6 +256,7 @@ static void test_api(const fs::path& dir) {
     CHECK(ok(r) && str(r, "to_station") == "ALL");
     CHECK(strs(r, "called") == (std::vector<std::string>{"STA-B", "STA-C", "STA-Z"}));
     std::string msg = str(r, "message"), cid = str(r, "id");
+    CHECK(msg.rfind("VZCZCMMM001\r\r\n", 0) == 0);
     CHECK(msg.find("STA-B STA-C STA-Z DE NCS-A NR 001") != std::string::npos);
     CHECK(msg.find("NET TUESDAY NET IS OPEN. NET CONTROL IS NCS-A.") != std::string::npos);
     CHECK(msg.find("NOT YET CHECKED IN: STA-B STA-C STA-Z") != std::string::npos);
@@ -300,6 +306,19 @@ static void test_api(const fs::path& dir) {
     for (auto& e : opsa->log_list(0, opsa->now() + 1, 500))
         if (e.text.find("call-up sent on " + big) != std::string::npos && e.exercise) logged = true;
     CHECK(logged);
+
+    // A heading override may share a label with an unrelated RF channel.
+    CHECK(ok(call(a, {{"cmd", "channel_put"}, {"name", "ABC"}, {"service", "amateur"}})));
+    CHECK(ok(call(a, {{"cmd", "channel_put"}, {"name", "CH01"}, {"service", "mars"}})));
+    r = call(a, {{"cmd", "net_open"}, {"name", "CHANNEL NET"}, {"channel", "CH01"}, {"roster", "STA-C"}});
+    CHECK(ok(r));
+    const std::string channel_net = str(r, "id");
+    r = call(a, {{"cmd", "net_callup"}, {"service", "mars"}, {"net", channel_net}, {"channel", "ABC"}});
+    CHECK(ok(r) && str(r, "message").rfind("VZCZCABC001\r\r\n", 0) == 0);
+    auto override_msg = a.get(str(r, "id"));
+    CHECK(override_msg && override_msg->channel.empty());
+    r = call(a, {{"cmd", "net_callup"}, {"service", "amateur"}, {"net", net}, {"who", "all"}});
+    CHECK(ok(r) && str(r, "message").rfind("VZCZC\r\r\n", 0) == 0);
 
     // Compose with the book: a tactical name in CALLS goes to its station.
     r = call(a, {{"cmd", "compose_check"}, {"template", "FREE_FORM"}, {"procedure", "ACP126_SIMPLE"},

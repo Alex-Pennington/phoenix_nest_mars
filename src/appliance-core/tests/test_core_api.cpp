@@ -653,6 +653,7 @@ int main() {
     };
     Core a(cfg("TEST-APA", (dir / "a.db").string()), std::move(ma));
     a.set_services(test_services());
+    a.set_ops(std::make_shared<Ops>(a.station(), a.db_path()));
     Core b(cfg("TEST-APB", (dir / "b.db").string()), std::move(mb));
     b.set_services(test_services());
     a.start();
@@ -729,6 +730,14 @@ int main() {
     sample(a, "{\"cmd\":\"status\"}");
     sample(a, "{\"cmd\":\"services_list\"}");
     sample(a, "{\"cmd\":\"roundtrip_status\"}");
+    const auto opened = sample(a, R"({"cmd":"net_open","name":"PRACTICE NET","roster":"STA-C,STA-D"})");
+    CHECK(opened.get("id") && opened.get("id")->s == "NET-1");
+    sample(a, R"({"cmd":"net_checkin","net":"NET-1","station":"STA-C"})");
+    sample(a, R"({"cmd":"net_status","net":"NET-1"})");
+    sample(a, R"({"cmd":"net_list"})");
+    sample(a, R"({"cmd":"net_callup","net":"NET-1","service":"amateur"})");
+    sample(a, R"({"cmd":"net_checkout","net":"NET-1","station":"STA-C"})");
+    sample(a, R"({"cmd":"net_close","net":"NET-1"})");
     for (auto& [name, entry] : c.commands->obj) {
         if (!entry.get("reply")) continue;
         if (!seen_ok.count(name)) std::printf("core-api.json declares %s's reply, and no ok reply was checked\n", name.c_str());
