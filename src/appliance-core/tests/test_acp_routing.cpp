@@ -366,6 +366,7 @@ struct NetworkWire {
     std::atomic<bool> managed{false};
     std::atomic<bool> drop_connection{false};
     std::string suppress_ack;
+    std::map<std::string, int> ack_frames;
     int next_connection = 0;
     std::map<char, int> connections;
     std::map<int, std::pair<std::string, std::string>> bindings;
@@ -457,6 +458,7 @@ struct NetworkWire {
             }
             if ((!mars && !ham) || !hop || !endpoints.count(to)) { ++invalid; continue; }
             if (f.type == FrameType::Ack) {
+                ++ack_frames[f.id];
                 if (mars) ++mars_acks;
                 else ++amateur_acks;
             }
@@ -1276,6 +1278,104 @@ void network(const fs::path& root) {
                eventually([&] { tick(); return at('C').out_receipt(qsl_second).has_value(); }) &&
                !at('C').out_receipt(qsl_first).has_value(),
            "A07 / service batching", "a sibling QSL never satisfies the other message");
+    // ACP 126(C) §309.c and appliance rules A04, A09: replay one intact
+    // message, with one delivery obligation for its original transport ID.
+    wire.managed = false;
+    wire.frame_stop = true;
+    wire.interrupt_capability = 0;
+    const auto boundary = [](std::string table) {
+        return change(table, "\"next_message\"", "\"frame_boundary\"");
+    };
+    const auto boundary_mars = change(change(frame_batch,
+        "\"same_hop\", \"batch_limit\": 2", "\"per_message\""),
+        "\"operator_hold\": \"flash\"", "\"operator_hold\": \"none\"");
+    const auto boundary_ham = change(ham, "\"flash_allowed\": false", "\"flash_allowed\": true");
+    const auto boundary_tables = Services::from_texts(
+        {{"mars", boundary(boundary_mars)}, {"amateur", boundary(boundary_ham)}}, nullptr);
+    for (auto& [name, core] : nodes) core->set_services(boundary_tables);
+    const auto events_for = [&](char node, const std::string& id, const std::string& starts) {
+        const auto events = at(node).events(0, 10000);
+        return std::count_if(events.begin(), events.end(), [&](const Event& event) {
+            return event.msg_id == id && event.text.rfind(starts, 0) == 0;
+        });
+    };
+    int serial_number = 80;
+    for (auto [svc, prefix] : {std::pair{"mars", 'M'}, std::pair{"amateur", 'H'}}) {
+        expect(flag(route('C', svc, prefix, 'H', 'H'), "ok"), "A04", "add the receiver as a direct relay leg");
+        for (bool complete : {false, true}) {
+            const auto body = formal(prefix, 'B', 'H', 'R', "00" + std::to_string(++serial_number), false);
+            const auto input = str(queue('B', svc, address(prefix, 'C'), body), "id");
+            std::string relay;
+            if (!expect(eventually([&] {
+                    tick();
+                    relay = id_of(track('C', prefix, input, 'H'));
+                    return !relay.empty();
+                }), "A04", "one lower-precedence relay leg is queued")) continue;
+            if (!expect(park(relay), "A09", "park the relay before its completion callback")) continue;
+            std::string bytes;
+            {
+                std::lock_guard<std::mutex> lock(wire.mutex);
+                for (const auto& packet : wire.pending) {
+                    const auto frames = FrameParser{}.feed(packet.bytes);
+                    if (!frames.empty() && frames.front().id == relay) bytes = packet.bytes;
+                }
+            }
+            auto& receiver = wire.endpoints.at('H');
+            if (complete) {
+                wire.suppress_ack = relay;
+                ModemDecode decode;
+                decode.bytes = bytes;
+                decode.source = "fixture link";
+                decode.service = svc;
+                decode.live = true;
+                receiver.on_decode(decode);
+                receiver.on_rx(bytes);
+                expect(eventually([&] { tick(); return wire.ack_frames[relay] == 1; }) &&
+                           events_for('C', relay, "acked by ") == 0 && at('H').get(relay).has_value(),
+                       "A04/A09", "first complete copy arrives but its ACK is lost before the stop");
+                wire.suppress_ack.clear();
+            } else {
+                // An incremental driver can hand up several physical frames
+                // before it has a complete PNA1 envelope. No decode event yet.
+                receiver.on_rx(bytes.substr(0, bytes.find('\n') + 5));
+                expect(!at('H').get(relay) && wire.ack_frames[relay] == 0,
+                       "A04/A09", "partial first transfer alone creates no delivery or ACK");
+            }
+            const int stopped = wire.interrupted;
+            const auto flash = str(queue('C', svc, address(prefix, 'G'), "FRAME-STOP FLASH", 'Z'), "id");
+            expect(eventually([&] {
+                tick();
+                return wire.interrupted == stopped + 1 && wire.transmissions[flash] > 0 &&
+                       wire.transmissions[relay] > 0;
+            }), "A09", "FLASH stops the relay and the whole original ID is resent");
+            const bool settled = eventually([&] {
+                tick();
+                return str(detail(at('C'), input, "inbox"), "relay_state") == "relayed" &&
+                       str(detail(at('H'), relay, "inbox"), "frame_ack") == "sent";
+            }, 2500);
+            const auto received = at('H').get(relay);
+            const auto outbound = at('C').get(relay);
+            // A lost ACK must be repeated on the wire. Each transport ID
+            // still has one ACK record and one closure at the sender.
+            expect(settled && events_for('C', relay, "acked by ") == 1 &&
+                       legs('C', input).size() == 1 &&
+                       wire.ack_frames[relay] >= (complete ? 2 : 1),
+                   "A04/A09", "one ACK accepted and one relay leg closes; lost wire ACK is repeated");
+            const auto rows = at('H').list(200);
+            const bool mixed = std::any_of(rows.begin(), rows.end(),
+                                           [&](const Message& row) { return row.id.rfind(relay + "-G", 0) == 0; });
+            expect(received && outbound && received->world == svc && received->body == outbound->body &&
+                       events_for('H', relay, "received ") == 1 && !mixed && processed_locally(at('H'), relay),
+                   "A04/A09", "receiver records one intact delivery and no mixed copy");
+            if (outbound) {
+                const auto other = str(queue('C', svc, address(prefix, 'H'), outbound->body), "id");
+                expect(other != relay && eventually([&] { tick(); return at('H').get(other).has_value(); }) &&
+                           at('H').get(other)->body == outbound->body &&
+                           processed_locally(at('H'), other) && events_for('H', other, "received ") == 1,
+                       "A04/A09", "same content with a different ID is delivered separately");
+            }
+        }
+    }
     expect(wire.invalid == 0, "A06/T02", "split traffic stays within its service and fixture topology");
     for (auto& [name, core] : nodes) {
         bbs::stop(*core);
