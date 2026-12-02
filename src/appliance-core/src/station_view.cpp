@@ -180,7 +180,7 @@ void emit(const JsonValue& v, const ChannelNames& names, std::string& o) {
     switch (v.type) {
         case JsonValue::Type::Null: o += "null"; return;
         case JsonValue::Type::Bool: o += v.b ? "true" : "false"; return;
-        case JsonValue::Type::Number: o += num_text(v.n); return;
+        case JsonValue::Type::Number: o += json_text(v); return;
         case JsonValue::Type::String: o += "\"" + json_escape(v.s) + "\""; return;
         case JsonValue::Type::Array: {
             o += "[";
