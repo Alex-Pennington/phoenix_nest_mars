@@ -937,10 +937,12 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         acp126::Message m;
         m.prec = prec[0];
         m.channel = book_key(req["channel"]);
-        // A broadcast needs its service named: the request's, else its channel's.
-        std::string svc = req["service"];
-        if (svc.empty() && !m.channel.empty())
-            if (auto pc = ops->channels().get(m.channel)) svc = pc->world;
+        // A broadcast needs its service named. The heading letters default from
+        // that service's table and never name a radio channel.
+        const std::string& svc = req["service"];
+        if (m.channel.empty())
+            if (const auto* services = core.services())
+                if (const auto* service = services->find(svc)) m.channel = service->channel_designator;
         // The call-up's DE is the service's own address (docs/api.md, Services,
         // "Each service's address on a send"). With no service named, the station's
         // call; the route function then decides the send.
@@ -963,9 +965,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         m.serial = static_cast<int>(core.next_counter("acp126.nr." + m.station, 999));
         std::string text = acp126::build(m, &err);
         if (text.empty()) return err_reply(err);
-        // A call-up on a plan channel of another service is a crossing (the route function).
-        if (!m.channel.empty() && ops->channels().get(m.channel))
-            if (Route rt = core.route_for(svc, kBroadcast, m.channel); !rt.ok) return err_reply(rt.refusal);
         const std::string format =
             m.procedure == acp126::Message::Procedure::Plaindress ? "ACP126_PLAINDRESS" : "ACP126_SIMPLE";
         std::string msg = core.submit(kBroadcast, m.prec, text, &err, SendOpts::in(svc, "", format));

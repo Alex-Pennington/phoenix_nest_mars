@@ -1032,21 +1032,40 @@ and it is marked sent once it is on the air. No station may be called ALL.
 
 ### Nets
 
-- `net_open` `{name, roster, exercise, ncs, note, channel}` returns `id`
-  (NET-n) and the net. `roster` can name collectives; they are expanded when
-  the net opens. `ncs` defaults to this station. `channel` (optional) is the
-  net's channel by its designator, one in the channel plan. A net has the
-  service of its channel, or none when it has no channel; the net shows it
-  as `service` (`world` for one release). A net opened
-  from a schedule takes the schedule's channel, and its sitting's end. The
-  net shows `channel` and `sitting_end` (0: none).
-- `net_checkin` `{net, station, traffic, remark}` checks a station in by hand.
-  `traffic` is how many messages it holds for the net.
-- `net_checkout {net, station}` checks a station out.
-- `net_close {net}` closes the net and returns it with its check-ins.
-- `net_status {net}` returns the net with `checkins`, `missing` (on the roster
-  but not heard) and `in_roster` for each check-in.
-- `net_list {limit}` lists nets, newest first.
+Every success reply below includes `ok: true` and `store_mode`. Refusals
+use the error envelope described under Local API.
+
+| Request | Other success reply fields |
+| --- | --- |
+| `net_open {name, roster, exercise, ncs, note, channel}` | `id` (string, NET-n), `net` (one-element array of net summary rows) |
+| `net_checkin {net, station, traffic, remark}` | None |
+| `net_checkout {net, station}` | None |
+| `net_status {net}` | `net` (one-element array of net detail rows) |
+| `net_list {limit}` | `nets` (array of net summary rows, newest first) |
+| `net_close {net}` | `net` (one-element array containing the closed net's detail row) |
+
+A net summary row contains:
+
+- Strings `id`, `name`, `ncs`, and `channel`. The last is the radio channel
+  label in the channel plan, or an empty string.
+- Booleans `exercise` and `open`.
+- Numbers `opened_at`, `closed_at`, `sitting_end` (Unix seconds, with 0 for
+  an unset end), and `checked_in` (the number of check-in records).
+- `service` and its compatibility alias `world`, both strings when the
+  channel has a service, otherwise both null.
+- String arrays `roster` and `missing`. The latter lists roster stations
+  that have not checked in.
+
+A net detail row has all the summary fields, plus `note` (string) and
+`checkins` (array). Each check-in contains strings `station`, `via` and
+`remark`, numbers `at` and `out_at` (Unix seconds, with 0 for no checkout),
+`traffic` (number of messages the station holds for the net), and
+`in_roster` (boolean). The source `via` is `manual` for a hand check-in or
+`radio` when heard.
+
+When opening a net, `roster` can name collectives; they are expanded at
+open. `ncs` defaults to this station. `channel` is optional. A scheduled
+net takes its channel and sitting end from the schedule.
 
 `net` can be left out while exactly one net is open. When the core hears any
 frame from a station (a message, an ACK or traffic for someone else), the net
@@ -1112,7 +1131,7 @@ that starts in 15 minutes and one that is due and not open. A schedule with
 
 ### Net call-up
 
-`net_callup` `{net, who, text, prec, unclas, channel}`: one
+`net_callup` `{net, who, text, prec, unclas, channel, service}`: one
 ACP 126 SIMPLE message from this station to `ALL`, the broadcast address. Every
 station that hears it takes it and none acks it, and the sender marks it sent
 once it is on the air. `who` is `missing` (default: roster stations not yet
@@ -1126,7 +1145,17 @@ wording:
 
 An exercise net puts EXERCISE EXERCISE EXERCISE first and last. `text` adds a
 line. No UNCLAS line unless `unclas` is true, as in the samples' net roster.
-Returns `id`, `net`, `called` and `message`, and logs the call-up.
+`service` names the sending service. Its own address goes in the heading
+after DE. The optional `channel` is the three-letter heading designator
+after VZCZC. It is not the radio channel. Omit it or leave it empty to use
+the service table's `messages.channel_designator`. If the table assigns
+none, the heading uses bare VZCZC. The station controller chooses the RF
+channel.
+
+The success reply contains `ok: true`, `store_mode`, `id` (the outgoing
+message ID), `net` (the net ID), `to_station` (the string `ALL`), `called`
+(an array of station strings), and `message` (the generated message
+text). The core logs the call-up.
 
 ### Duty and the station log
 
