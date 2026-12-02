@@ -1916,9 +1916,9 @@ bool Core::requeue(const std::string& id, std::string* error) {
     std::lock_guard<std::mutex> g(mu_);
     auto m = store_.get(id);
     if (!m || m->direction != "out") return refuse(error, "no message " + id + " of ours");
-    // Delivered end to end (Transport): nothing is owed, so it never goes again.
+    // The next hop receipted this transmission, so do not send the copy again.
     if (auto r = store_.out_receipt(id))
-        return refuse(error, "receipted by " + r->by + " at " + utc_text(r->at) + ": it was delivered");
+        return refuse(error, "receipted by " + r->by + " at " + utc_text(r->at) + ": next hop receipted");
     if (m->state != "failed" && m->state != "unacked" && m->state != "cancelled" && m->state != "held" &&
         m->state != "expired" && m->state != "written")
         return refuse(error, id + " is " + m->state +
@@ -1995,7 +1995,7 @@ void Core::heard(const std::string& who) {
     size_t again = 0;
     for (auto& m : un) {
         if (waits_for_y(m.id)) continue;  // the operator's requeue sends it, never the core by itself
-        if (store_.out_receipt(m.id)) continue;  // receipted: delivered end to end, never sent again by itself
+        if (store_.out_receipt(m.id)) continue;  // the next hop receipted this copy
         Route rt = route_for(m.world.empty() ? std::string("(none)") : m.world, m.dst, m.channel);
         if (!rt.ok && !rt.no_table) {
             store_.set_state(m.id, "failed", rt.refusal);

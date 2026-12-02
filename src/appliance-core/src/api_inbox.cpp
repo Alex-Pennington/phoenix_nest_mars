@@ -187,11 +187,15 @@ std::optional<std::pair<std::string, std::string>> live_receipt(Db& db, const st
 }
 
 // What the BBS knows of a message: who sent QSL for it, and whether a
-// routing rule sent it on (delivered) and marked it processed. With it, from
+// routing rule queued it for forwarding and marked it processed. With it, from
 // the core's tables: the frame ACK's fate, and the live receipt.
 struct BbsView {
     std::map<std::string, std::vector<std::string>> qsl;
-    std::map<std::string, std::pair<std::string, bool>> routed;  // state, processed
+    struct Routed {
+        std::string state, out_id;
+        bool processed;
+    };
+    std::map<std::string, Routed> routed;
     std::map<std::string, std::pair<std::string, std::string>> frame_acks;  // state, reason
     std::map<std::string, std::string> receipts;                            // msg_id -> live receipt id
     // Receipts back (Transport): out id -> {by, at, received receipt id}, and
@@ -211,8 +215,8 @@ BbsView bbs_view(Db& db) {
         while (s.step()) v.qsl[s.text(0)].push_back(s.text(1));
     }
     if (db.has("bbs_routed")) {
-        Stmt s(db.get(), "SELECT msg_id, state, processed FROM bbs_routed");
-        while (s.step()) v.routed[s.text(0)] = {s.text(1), s.i64(2) != 0};
+        Stmt s(db.get(), "SELECT msg_id, state, processed, out_id FROM bbs_routed");
+        while (s.step()) v.routed[s.text(0)] = {s.text(1), s.text(3), s.i64(2) != 0};
     }
     if (db.has("frame_acks")) {
         Stmt s(db.get(), "SELECT msg_id, state, reason FROM frame_acks");
@@ -337,9 +341,12 @@ struct Item {
     std::string parse_error;
     received::Message rm;
     std::string dtg, from, to, serial, type, label, key;
+    std::string delivery_state = "unconfirmed";
     std::vector<std::string> recipients, qsl;
-    bool mine = false, read = false, processed = false, discarded = false, delivered = false, format_error = false,
+    bool mine = false, read = false, processed = false, discarded = false, format_error = false,
          enciphered = false;
+    // Reserved for evidence of receipt by the ultimate addressee.
+    bool delivered = false;
     Flags f;
     std::string frame_ack, frame_ack_reason, receipt_id, receipt_for;
     bool takes_receipt = false;
@@ -394,16 +401,23 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
     if (qi != bv.qsl.end()) it.qsl = qi->second;
     if (it.f.qsl_at && std::find(it.qsl.begin(), it.qsl.end(), me) == it.qsl.end()) it.qsl.push_back(me);
     auto ri = bv.routed.find(r.m.id);
-    it.delivered = ri != bv.routed.end() && ri->second.first == "queued";
+    const bool forward_queued = ri != bv.routed.end() && ri->second.state == "queued";
+    const bool next_hop_receipted = bv.back.count(r.m.id) ||
+                                   (ri != bv.routed.end() && bv.back.count(ri->second.out_id));
+    if (next_hop_receipted)
+        it.delivery_state = "next_hop_receipted";
+    else if (forward_queued)
+        it.delivery_state = "forward_queued";
     it.discarded = it.f.done == "discarded";
-    it.processed = it.f.done == "processed" || (it.delivered && ri->second.second);
+    it.processed = it.f.done == "processed" || (forward_queued && ri->second.processed);
     it.read = it.f.read_at != 0;
-    it.label = it.discarded   ? "DISC"
-               : it.processed ? "PROC"
-               : it.delivered ? "DELIV"
-               : !it.qsl.empty() ? "QSL"
-               : it.read      ? "READ"
-                              : "NEW";
+    it.label = it.discarded        ? "DISC"
+               : next_hop_receipted ? "HOPRCPT"
+               : forward_queued     ? "FWDQ"
+               : it.processed       ? "PROC"
+               : !it.qsl.empty()    ? "QSL"
+               : it.read            ? "READ"
+                                    : "NEW";
     if (r.m.direction == "in") {
         std::tie(it.frame_ack, it.frame_ack_reason) = frame_ack_of(bv, r.m.id);
         auto rc = bv.receipts.find(r.m.id);
@@ -442,6 +456,7 @@ void write_item(JsonWriter& w, const Item& it, bool with_body = false) {
         .field("processed", it.processed)
         .field("discarded", it.discarded)
         .field("delivered", it.delivered)
+        .field("delivery_state", it.delivery_state)
         .field("format_error", it.format_error)
         .field("enciphered", it.enciphered)
         .field("tag", it.f.tag)
@@ -1564,7 +1579,7 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
                                  std::string(1, it.parsed && it.rm.prec ? it.rm.prec : it.row.m.prec) + " " + it.from +
                                  (it.serial.empty() ? "" : " NR " + it.serial) + " " + it.row.m.id);
         if (p.empty()) lines.push_back("  NONE");
-        lines.push_back("OUTGOING NOT YET DELIVERED");
+        lines.push_back("OUTGOING LINK STATUS");
         int out = 0;
         each_row(db, "out", 0, [&](const Row& r) {
             const auto& st = r.m.state;
@@ -1620,7 +1635,7 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
         wrap_into(lines, "COMTRAFSUM " + me + " " + day(from) + " TO " + day(to));
         lines.push_back(row4("RECEIVED", in_by));
         lines.push_back(row4("SENT", out_by));
-        lines.push_back("SENT AND ACKNOWLEDGED " + std::to_string(acked) + "  NOT DELIVERED " + std::to_string(failed));
+        lines.push_back("LINK ACKNOWLEDGED " + std::to_string(acked) + "  FAILED OR EXPIRED " + std::to_string(failed));
         lines.push_back("OVERHEARD " + std::to_string(overheard) + "  FORMATTING ERRORS " + std::to_string(garbled));
         lines.push_back("PROCESSED " + std::to_string(processed) + "  DISCARDED " + std::to_string(discarded));
         auto p = items(core, db, "in", 0, [](const Item& it) { return pending_item(it, false); }, 100000);

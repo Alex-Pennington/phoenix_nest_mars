@@ -164,6 +164,8 @@ int main() {
         if (inbox && !inbox->arr.empty()) {
             const auto* delivered = inbox->arr.front().get("delivered");
             CHECK(delivered && delivered->type == JsonValue::Type::Bool && !delivered->b);
+            CHECK(str(inbox->arr.front(), "state") == "FWDQ");
+            CHECK(str(inbox->arr.front(), "delivery_state") == "forward_queued");
         }
         CHECK(pump_until([&] { return out_to(a, "AAR9AA").size() == 1; }));
         CHECK(wait_for([&] { return got(b, "FOR THE WEST GATEWAY"); }));
@@ -199,7 +201,7 @@ int main() {
         CHECK(str(r, "state") == "queued" && num(r, "ale_pos") == 1);
     }
 
-    // ---- a receipted copy was delivered: not stopped, the next not called ----
+    // ---- a next-hop receipt stops retries and fallback for the routed copy ----
     // (docs/api.md, "A receipt back"). The receipt is put in the store as the
     // core keeps a match; matching itself is test_receipt_back's.
     CHECK(!c.submit("AAM499", 'R', traffic("UHSAAA", "AAR7ZZ", 4, "FOR THE SOUTH GATEWAY"), &e, SendOpts::in("mars")).empty());
@@ -225,10 +227,33 @@ int main() {
         for (auto& ev : a.events(0, 100000))
             told += ev.text.find("was receipted by AAR3NO (" + copy + ")") != std::string::npos;
         CHECK(told == 1);
-        // requeue is refused too: it was delivered.
+        const auto view = call(a, {{"cmd", "get"}, {"id", copy}});
+        const auto* inbox = view.get("inbox");
+        const auto* messages = view.get("messages");
+        CHECK(inbox && inbox->is_array() && inbox->arr.size() == 1);
+        CHECK(messages && messages->is_array() && messages->arr.size() == 1);
+        if (inbox && !inbox->arr.empty()) {
+            const auto* delivered = inbox->arr.front().get("delivered");
+            CHECK(delivered && delivered->type == JsonValue::Type::Bool && !delivered->b);
+            CHECK(str(inbox->arr.front(), "state") == "HOPRCPT");
+            CHECK(str(inbox->arr.front(), "delivery_state") == "next_hop_receipted");
+        }
+        if (messages && !messages->arr.empty())
+            CHECK(str(messages->arr.front(), "delivery_state") == "next_hop_receipted");
+        const auto inbound = call(a, {{"cmd", "get"}, {"id", in_id(a, "FOR THE SOUTH GATEWAY")}});
+        const auto* inbound_rows = inbound.get("inbox");
+        CHECK(inbound_rows && inbound_rows->is_array() && inbound_rows->arr.size() == 1);
+        if (inbound_rows && !inbound_rows->arr.empty()) {
+            const auto& row = inbound_rows->arr.front();
+            CHECK(str(row, "state") == "HOPRCPT");
+            const auto* delivered = row.get("delivered");
+            CHECK(delivered && delivered->type == JsonValue::Type::Bool && !delivered->b);
+        }
+        // Requeue is refused once the next hop receipts the copy.
         JsonValue rq = call(a, {{"cmd", "requeue"}, {"id", copy}});
         CHECK(!ok(rq) && str(rq, "error").find("receipted by AAR3NO at ") == 0 &&
-              str(rq, "error").find("delivered") == std::string::npos);
+              str(rq, "error").find("delivered") == std::string::npos &&
+              str(rq, "error").find(": next hop receipted") != std::string::npos);
         CHECK(a.get(copy) && a.get(copy)->state == "unacked");
     }
 

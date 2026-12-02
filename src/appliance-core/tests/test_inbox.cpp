@@ -415,7 +415,7 @@ int main() {
     CHECK(len(small, "pages") == static_cast<size_t>((num(small, "lines") + 9) / 10));
     JsonValue cs = call(a, {{"cmd", "report"}, {"kind", "comtrafstat"}});
     CHECK(ok(cs) && str(cs, "text").find("PENDING ACTION") != std::string::npos);
-    CHECK(str(cs, "text").find("OUTGOING NOT YET DELIVERED") != std::string::npos);
+    CHECK(str(cs, "text").find("OUTGOING LINK STATUS") != std::string::npos);
     JsonValue sum = call(a, {{"cmd", "report"}, {"kind", "comtrafsum"}});
     CHECK(ok(sum) && str(sum, "text").find("RECEIVED") != std::string::npos);
     CHECK(sum.get("draft") && str(*sum.get("draft"), "template") == "FREE_FORM");
@@ -546,7 +546,7 @@ int main() {
         CHECK(t.find("SENT      Z 0    O 0    P 0    R 1    TOTAL 1") != std::string::npos);
         JsonValue st = call(d, {{"cmd", "report"}, {"kind", "comtrafstat"}});
         const std::string u = str(st, "text");
-        const size_t nd = u.find("OUTGOING NOT YET DELIVERED");
+        const size_t nd = u.find("OUTGOING LINK STATUS");
         CHECK(nd != std::string::npos && u.find("WRITTEN AAM496-W1", nd) != std::string::npos);
         CHECK(u.find("SENT AAM496-S1", nd) != std::string::npos && u.find("HELD AAM496-Q1", nd) != std::string::npos);
     }
