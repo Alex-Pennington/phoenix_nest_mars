@@ -730,6 +730,8 @@ int main() {
     sample(a, "{\"cmd\":\"status\"}");
     sample(a, "{\"cmd\":\"services_list\"}");
     sample(a, "{\"cmd\":\"roundtrip_status\"}");
+    sample(a, R"({"cmd":"word_feed"})");
+    sample(a, R"({"cmd":"heard_stations"})");
     const auto opened = sample(a, R"({"cmd":"net_open","name":"PRACTICE NET","roster":"STA-C,STA-D"})");
     CHECK(opened.get("id") && opened.get("id")->s == "NET-1");
     sample(a, R"({"cmd":"net_checkin","net":"NET-1","station":"STA-C"})");

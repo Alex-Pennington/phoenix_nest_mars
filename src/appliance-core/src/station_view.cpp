@@ -352,6 +352,18 @@ std::string dial_name(const ChannelNames& names, double khz, const std::string& 
     return !label.empty() ? label : names.name(khz);
 }
 
+std::string score_text(int score) {
+    JsonValue value;
+    value.type = JsonValue::Type::Number;
+    value.n = score;
+    return json_text(value);
+}
+
+void keep_best_score(int& best, int score) {
+    if (score != kUnknownSignalSinad && (best == kUnknownSignalSinad || score > best))
+        best = score;
+}
+
 void write_tx(JsonWriter& w, const Transmission& t, const ChannelNames& names, double now) {
     w.begin_object()
         .field("start", rounded(t.start))
@@ -365,6 +377,7 @@ void write_tx(JsonWriter& w, const Transmission& t, const ChannelNames& names, d
         .field("kind", t.kind)
         .field("words", t.words)
         .raw("sinad", one_decimal(t.words ? t.sinad_sum / t.words : 0))
+        .raw("signal_sinad_score", score_text(t.signal_sinad_score))
         .field("gaps", t.gaps)
         .field("open", now - t.end <= kCloseS)
         .begin_array("amd");
@@ -466,7 +479,8 @@ std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, 
     }
     std::vector<LogRead> out;
     std::set<std::string> files;
-    std::set<std::tuple<long long, long long, std::string, std::string>> seen;
+    using WordKey = std::tuple<long long, long long, std::string, std::string>;
+    std::map<WordKey, std::pair<size_t, size_t>> seen;
     for (auto& [prefix, svc] : want) {
         Paths q = p;
         q.words = prefix;
@@ -478,14 +492,25 @@ std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, 
             continue;
         }
         if (!files.insert(file_key(r.log.file)).second) continue;
-        std::vector<Word> kept;
-        for (auto& x : r.log.words)
-            if (seen.insert({std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars}).second)
-                kept.push_back(x);
-        r.log.words = std::move(kept);
-        r.txs = group_words(r.log.words);
-        set_services(r.txs, names, svc);
+        std::vector<Word> words = std::move(r.log.words);
+        r.log.words.clear();
         out.push_back(std::move(r));
+        for (auto& x : words) {
+            const WordKey key{std::llround(x.unix * 1000), std::llround(x.khz * 1000), x.type, x.chars};
+            auto& kept = out.back().log.words;
+            const auto [it, added] = seen.emplace(key, std::make_pair(out.size() - 1, kept.size()));
+            if (added) {
+                kept.push_back(std::move(x));
+            } else if (x.signal_sinad_valid()) {
+                const auto [log, word] = it->second;
+                Word& first = out[log].log.words[word];
+                if (!first.signal_sinad_valid()) first.signal_sinad_score = x.signal_sinad_score;
+            }
+        }
+    }
+    for (auto& r : out) {
+        r.txs = group_words(r.log.words);
+        set_services(r.txs, names, r.service);
     }
     return out;
 }
@@ -750,6 +775,8 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
         svc_fields(w, !lw->service.empty() ? lw->service : !names.service(lw->khz).empty() ? names.service(lw->khz) : lw_log);
         w.field("window", lw->window)
             .raw("sinad", one_decimal(lw->sinad))
+            .raw("signal_sinad_score", score_text(lw->signal_sinad_score))
+            .field("signal_sinad_valid", lw->signal_sinad_valid())
             .field("engine", lw->engine)
             .end_object();
     }
@@ -781,6 +808,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         double last = 0, sinad = 0;
         long long n24 = 0, n = 0, channels = 0;
         bool has_sinad = false;
+        int best_signal_sinad_score = kUnknownSignalSinad;
     };
     std::vector<Row> rows;
     std::vector<std::pair<std::string, std::string>> srcs;
@@ -912,15 +940,25 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         sqlite3_finalize(st);
         sqlite3_close(db);
     }
+    std::string lwhy;
+    std::vector<LogRead> logs = read_logs(core, p, only, names, &lwhy);
     if (!source.empty()) {
+        // The legacy LQA databases have no whole-signal score. Enrich their
+        // station rows with measurements in the same service's recent logs.
+        for (const auto& lr : logs) {
+            for (const auto& t : lr.txs) {
+                if (t.start < kMinUnix || (only && t.service != service)) continue;
+                auto found = acc.find(t.caller);
+                if (found != acc.end())
+                    keep_best_score(found->second.r.best_signal_sinad_score, t.best_signal_sinad_score);
+            }
+        }
         for (auto& [key, a] : acc) {
             a.r.channels = static_cast<long long>(a.chans.size());
             rows.push_back(a.r);
         }
     } else {
         // No database readable: the word logs, as gale_term.py's Stations.
-        std::string lwhy;
-        std::vector<LogRead> logs = read_logs(core, p, only, names, &lwhy);
         if (!logs.empty()) {
             source = "word log";
             std::map<std::string, Row> by;
@@ -947,6 +985,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                     double s = t.words ? t.sinad_sum / t.words : 0;
                     if (!r.has_sinad || s > r.sinad) r.sinad = s;
                     r.has_sinad = true;
+                    keep_best_score(r.best_signal_sinad_score, t.best_signal_sinad_score);
                     chans[key].insert(std::llround(t.khz * 1000));
                 }
             }
@@ -982,6 +1021,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
         svc_fields(w, r.service);
         if (r.has_sinad) w.raw("best_sinad", one_decimal(r.sinad));
         else w.field_null("best_sinad");
+        w.raw("best_signal_sinad_score", score_text(r.best_signal_sinad_score));
         w.end_object();
     }
     for (auto& [a, name] : favs)
@@ -996,6 +1036,7 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
                 .field("heard", 0)
                 .field("channels", 0)
                 .field_null("best_sinad")
+                .raw("best_signal_sinad_score", score_text(kUnknownSignalSinad))
                 .field_null("service")
                 .field_null("world")
                 .end_object();
@@ -2880,6 +2921,11 @@ bool parse_word(const std::string& line, Word* w) {
     w->unix = u->n;
     w->khz = k->n;
     w->sinad = s->n;
+    const JsonValue* score = num(v, "signal_sinad_score");
+    w->signal_sinad_score = kUnknownSignalSinad;
+    if (score && score->n >= 0 && score->n < kUnknownSignalSinad &&
+        std::floor(score->n) == score->n && is_true(v, "signal_sinad_valid"))
+        w->signal_sinad_score = static_cast<int>(score->n);
     w->type = t->s;
     w->chars = c->s;
     w->engine = str(v, "engine");
@@ -3000,6 +3046,8 @@ std::vector<Transmission> group_words(const std::vector<Word>& words) {
         t.words = static_cast<int>(ws.size());
         for (auto& w : ws) {
             t.sinad_sum += w.sinad;
+            if (w.signal_sinad_valid()) t.signal_sinad_score = w.signal_sinad_score;
+            keep_best_score(t.best_signal_sinad_score, w.signal_sinad_score);
             t.gaps += w.gap;
             if (t.service.empty()) t.service = w.service;
             if (t.label.empty()) t.label = w.label;
@@ -3044,6 +3092,10 @@ std::vector<Transmission> merge_duplicates(const std::vector<Transmission>& txs)
         if (k.kind == "call-partial" && t.kind == "call") k.kind = t.kind;
         if (k.service.empty()) k.service = t.service;
         if (k.label.empty()) k.label = t.label;
+        if (t.signal_sinad_score != kUnknownSignalSinad &&
+            (k.signal_sinad_score == kUnknownSignalSinad || t.words > k.words))
+            k.signal_sinad_score = t.signal_sinad_score;
+        keep_best_score(k.best_signal_sinad_score, t.best_signal_sinad_score);
         if (t.words > k.words) {  // the fuller report's counts
             k.words = t.words;
             k.sinad_sum = t.sinad_sum;
