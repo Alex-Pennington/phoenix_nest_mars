@@ -34,6 +34,16 @@ namespace sv {
 struct Paths;
 }
 
+// A decode whose burst left the air more than this many seconds before it
+// reaches the core is late: it is still received traffic, but it is not the
+// air heard now, so it never restarts tx_gap_s and never holds a send. The
+// live paths hand a burst over within about a second of its end (live-110a's
+// hand-over, then its SIS indication); a scanner capture's listing comes only
+// after the capture closes and its verdict runs, tens of seconds on. Five
+// seconds sits clear of both, and under CP's 6 s gap, so a decode let through
+// as live is one the gap was meant for.
+constexpr double kLateDecodeS = 5.0;
+
 struct CoreConfig {
     std::string station;      // our station name, e.g. "AAM499"
     std::string db_path;      // SQLite file
@@ -500,6 +510,9 @@ private:
     // thread: the modem's reader and the SIS link each give a decode and then
     // its bytes on their own thread, and one's never takes the other's.
     std::map<std::thread::id, std::string> pending_service_;
+    // A late decode's bytes, waiting on the same thread (kLateDecodeS): they
+    // do not set last_air_.
+    std::map<std::thread::id, bool> pending_late_;
     // The same for a decode's sha256, and the sha256 of the bytes being read
     // now and of the bare text held in loose_ ("" for bytes with no decode).
     std::map<std::thread::id, std::string> pending_sha_;

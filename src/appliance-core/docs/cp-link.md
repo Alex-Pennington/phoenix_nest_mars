@@ -16,7 +16,10 @@ slot (`docs/cipher-slot.md`) stands in its place, at the hand-off below.
 - **A gap before keying up.** The core waits `tx_gap_s` after its last send
   or the last byte it heard before it keys up again, acks included, so a
   half-duplex station has turned round. The appliance waits 6 s, as CP does
-  (`--tx-gap`).
+  (`--tx-gap`). A decode whose burst left the air more than `kLateDecodeS`
+  (5 s) before it arrives, by its capture's start plus the burst's offset (a
+  scanner capture's listing), is still received but is not a byte heard now:
+  it never restarts the gap. A live decode, or one with no stamp, does.
 - **EMCON.** `emcon` stops every send, acks included, until it is lifted. It
   holds across a restart.
 - **The operator's hand on the queue.** `hold`, `release`, `cancel` and

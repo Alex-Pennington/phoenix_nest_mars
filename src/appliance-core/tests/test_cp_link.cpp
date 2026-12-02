@@ -52,6 +52,11 @@ public:
         cb_.on_tx_done(ok, ok ? "" : "test failure");
     }
     void rx(const std::string& b) { cb_.on_rx(b); }
+    // A whole burst, as a modem or a capture's listing gives it: the decode, then its bytes.
+    void decode(const ModemDecode& d) {
+        if (cb_.on_decode) cb_.on_decode(d);
+        cb_.on_rx(d.bytes);
+    }
     size_t count() const {
         std::lock_guard<std::mutex> g(mu_);
         return sent_.size();
@@ -301,6 +306,50 @@ static void tx_gap(const fs::path& dir) {
     c->stop();
 }
 
+// A decode heard late (a capture's listing, its burst long off the air) is
+// received but is not the air heard now: it never holds a queued send. A
+// decode stamped now still restarts the gap (kLateDecodeS).
+static void late_decode(const fs::path& dir) {
+    ScriptModem* m = nullptr;
+    auto c = make_core(dir, "NCS-A", m, [](CoreConfig& cfg) {
+        cfg.tx_gap_s = 3;
+        cfg.ack_timeout_s = 0;
+        cfg.send_acks = false;
+    });
+    std::string err;
+    c->submit("STA-B", 'R', "ONE", &err, SendOpts::in("mars"));
+    CHECK(wait_for([&] { return m->count() == 1; }));
+    m->finish();
+    // Past the gap from that send: the air is quiet.
+    std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+    const double now_s = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto burst = [&](double ago, const std::string& tag) {
+        ModemDecode d;
+        d.bytes = std::string("\x90\xeb") + tag;  // not a PNA1 frame: received, nothing to answer
+        d.source = "a capture";
+        d.waveform = "110A";
+        d.start_unix = now_s - ago - 2;
+        d.end_unix = now_s - ago;
+        return d;
+    };
+    // Its burst left the air 60 s ago: the send goes at once.
+    m->decode(burst(60, "late"));
+    auto t0 = std::chrono::steady_clock::now();
+    c->submit("STA-B", 'R', "TWO", &err, SendOpts::in("mars"));
+    CHECK(wait_for([&] { return m->count() == 2; }, 5000));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500));
+    m->finish();
+    std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+    // Its burst ended a moment ago: the gap starts over from it, as for any byte heard.
+    m->decode(burst(0.5, "live"));
+    auto heard = std::chrono::steady_clock::now();
+    c->submit("STA-B", 'R', "THREE", &err, SendOpts::in("mars"));
+    CHECK(wait_for([&] { return m->count() == 3; }, 6000));
+    CHECK(std::chrono::steady_clock::now() - heard >= std::chrono::milliseconds(2900));
+    m->finish();
+    c->stop();
+}
+
 // Garbled and overheard copies are kept; neither is acked.
 static void keeps_copies(const fs::path& dir) {
     ScriptModem* m = nullptr;
@@ -408,6 +457,7 @@ int main() {
     no_ack(dir / "noack");
     operator_hand(dir / "hand");
     tx_gap(dir / "gap");
+    late_decode(dir / "late");
     keeps_copies(dir / "copies");
     cp_station(dir / "cp");
     fs::remove_all(dir);
