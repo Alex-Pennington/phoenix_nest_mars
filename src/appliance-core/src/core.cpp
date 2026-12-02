@@ -2166,6 +2166,7 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     auto miss = [&](const Message& m, const std::string& why) { misses.push_back(m.id + ": " + why); };
     const auto candidates = store_.out_for(from);
     for (const Message& m : candidates) {
+        if (m.world != rx_service_) continue;
         const std::string to = up_call(first_word(m.dst));
         if (from != to) {
             miss(m, "sent to " + to + ", not to " + from);
@@ -2195,13 +2196,19 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
             miss(m, "went out under " + de + " (from " + m.src + "), not " + of);
             continue;
         }
-        // Newest first (list's order): the newest not yet receipted takes it.
-        if (store_.out_receipt(m.id)) {
-            if (!taken) taken = m;
+        if (m.sends == 0) {
+            miss(m, "no completed send");
             continue;
         }
-        hit = m;
-        break;
+        // The QSL names the heading, not our local ID. It cannot distinguish
+        // two completed sends with the same heading, even if one has a QSL.
+        if (hit || taken) {
+            log(rid, "ambiguous receipt (" + what + "): matches " +
+                         (hit ? hit->id : taken->id) + " and " + m.id + "; nothing changes");
+            return;
+        }
+        if (store_.out_receipt(m.id)) taken = m;
+        else hit = m;
     }
     if (!hit) {
         if (taken) {
