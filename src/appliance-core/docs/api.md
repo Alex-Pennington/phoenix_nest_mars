@@ -257,8 +257,7 @@ Transport ("A receipt back: `receipted`", under `list, get`):
 - `receipted`: messages of ours whose QSL receipt came back, whatever their
   state.
 - `unacked_not_receipted`: `unacked` messages with no receipt back. This is
-  the count an operator acts on. An `unacked` message that was receipted
-  was delivered end to end, and nothing more is owed for it.
+  the count an operator acts on. A next-hop receipt stops retries of that copy.
 
 `cap` is the airtime cap, for a status strip: one number for every source
 of transmissions the operator doesn't press for one by one. Each source has
@@ -413,7 +412,7 @@ Application code that calls it.
 
 - **Application.** Compose, the formats, the in-box, nets and machine mode. They call the route
   function, and they never decide a crossing.
-- **Transport.** End-to-end delivery of a whole message: QSL receipts, the resend queue and
+- **Transport.** QSL receipts for whole messages, the resend queue and
   duplicates. Appendix D puts retransmission here, not in the network layer (D.5.2.5).
 - **Network.** The core's Network layer is the station's networking controller (HFNC, 141B
   D.4.2). This section defines its address list, its routing table and its route function. It
@@ -909,7 +908,7 @@ else `a capture`. Each line goes to standard output as the log holds it.
 
 `{"cmd":"list","limit":50}` and `{"cmd":"get","id":"AAR4XX-17"}` →
 `{"ok":true,"messages":[{"id","direction","from","to","prec","precedence","state","attempts",
-"created_at","updated_at","body","sends","last_error"?,"receipted","receipt","receipt_for"}]}`
+"created_at","updated_at","body","sends","last_error"?,"receipted","receipt","receipt_for","delivery_state"?}]}`
 
 `sends` counts how many times a message went out whole on the air.
 
@@ -921,19 +920,28 @@ else `a capture`. Each line goes to standard output as the log holds it.
   row. For example:
   `{"id":"STA-A-7","direction":"out","state":"sent",...,"receipted":true,"receipt":{"by":"STA-B","at":1795269300,"receipt_id":"CHAT-1A2B3C4D"}}`.
   `queue` rows carry the same fields.
+- `delivery_state` on outbound messages is `next_hop_receipted` when that
+  QSL came back and `unconfirmed` otherwise. Delivery is reserved for
+  confirmation that the ultimate addressee received the message. The core has
+  no event that records that confirmation.
 - `receipt_for`, on a received message (`direction` `in`): the id of the
   message of ours a received receipt answers, "" for none.
 
 ### A receipt back: `receipted`
 
 The receipt is Transport and the ACK is Data link, and neither changes the
-other. `acked` stays the link's frame ACK. `receipted` is the far
-operator's QSL, end to end. ACP 201 says an acknowledgement "should not be
-confused with a reply or receipt" [3, para. 320]. The data link cannot
-guarantee delivery, and the layer above it deals with that
-[5, para. D.5.2.5]. ACP 127(G) has receipts given station to station
-[1, para. 151.b]. So the core takes a receipt only from the station the
-message went to.
+other. `acked` stays the link's frame ACK. `receipted` is the QSL
+from the station the transmission went to. ACP 127(G), November 1988,
+para. 151.b (FLASH handling) says “Station to station receipts shall be
+given.” Para. 206.b separately refers to when “delivery to an addressee of a
+multiple address message has been accomplished.” A matching QSL establishes
+receipt at that station, which may be a relay.
+
+STANAG 5066 V1.0.2, Appendix A, p. 24, “Clarifications on selected
+arguments of Primitives,” Service Type item 3, distinguishes
+“Node-to-Node Delivery Confirmation” from “Client-to-Client Delivery
+Confirmation.” Both refer to the HF subnetwork transfer. The core's 5066
+ARQ log describes confirmation of the link transfer.
 
 - **Where it is read.** Every ACP 201 receipt line received for this station
   is read the same way, however it came: as the body of a PNA1 frame, or as
@@ -963,14 +971,13 @@ message went to.
   then names, for each message of ours to that station, the condition it
   failed, for example `STA-A-7: serial 0011, not 9999`, or `no message of
   ours went to <station>`.
-- **Resends stop.** A receipted message has been delivered end to end, so
-  the core sends it no more by itself. Its log says "receipted by `<by>` at
+- **Resends stop.** The next-hop receipt stops automatic resends of that copy. Its log says "receipted by `<by>` at
   `<time>`: resends stopped". The ack timer passes it by (no "no ack ...,
   sending again"). It is not sent again when its station is heard, even
   while `unacked`. A resend already queued by the ack timer goes back to
   `sent`. Its `state` is otherwise left as the link left it: `acked`,
   `sent` or `unacked`. Nothing sends it again: the operator's `requeue` is
-  refused ("receipted by `<by>` at `<time>`: it was delivered"), and the BBS
+  refused ("receipted by `<by>` at `<time>`: next hop receipted"), and the BBS
   does not cancel it and call a routing rule's next address. `parts_resend`
   sends parts a station asked for as new messages, never an old message
   again, so it is unchanged.
@@ -2522,7 +2529,7 @@ It holds across a restart.
   goes again. Not while it is on the air.
 - `requeue`: an unacked, failed, cancelled or held message goes again with
   fresh counts. A receipted message is refused and nothing changes:
-  `"receipted by <by> at <time>: it was delivered"`.
+  `"receipted by <by> at <time>: next hop receipted"`.
 - `requeue` of a written message the station controller has already been
   handed (the operator's y was answered and its result is not in) is refused:
   `"<id> has been handed to the station controller; wait for its result"`. A
@@ -2691,10 +2698,10 @@ routes only traffic of its own service (see Services).
 A routed message goes to the rule's first ALE address with the broadcast RI
 struck off; the log names the whole calling order. When the copy to one
 address fails, expires or goes unacked, the rule's next address is called
-with the same message (the unacked copy is cancelled first, so the message
-isn't delivered twice), and `ale_pos` moves on. A copy that was receipted
-was delivered: its unacked copy is not cancelled, the next address is not
-called, and the log says so once. An address the route
+with the same message (the unacked copy is cancelled first to prevent
+sending on both routes), and `ale_pos` moves on. A next-hop receipt closes
+that forwarding attempt, so the BBS keeps the copy and stops calling
+alternative addresses. The log records this once. An address the route
 function refuses (this station, or a station of another service) is passed
 over for the next. When no address is left, the routed message is `failed` with why; a
 last copy that is unacked is left as it is, so it still goes if that
@@ -2719,14 +2726,19 @@ message is no longer held for the BBS (QRU never lists it).
 
 `list {dir:"in"}`, `pending` and `search` return rows:
 `{"record","id","direction","dtg","prec","from","to","serial","type","state","core_state","mine",
-"read","processed","discarded","delivered","format_error","enciphered","tag","corrected","created_at","qsl":[...],
+"read","processed","discarded","delivered","delivery_state","format_error","enciphered","tag","corrected","created_at","qsl":[...],
 "frame_ack","frame_ack_reason","receipt_id","takes_receipt","receipt_for","receipted","receipt"}`
 
-- `state` is the in-box state, first that applies: `DISC` (discarded),
-  `PROC` (processed, by the operator or by a routing rule), `DELIV` (sent on
-  by a routing rule), `QSL` (a QSL from this station or by machine command),
-  `READ`, `NEW`. `core_state` is the store's state (`received`, `overheard`,
-  `garbled`).
+- `state` is the row label, first that applies: `DISC` (discarded),
+  `HOPRCPT` (next hop receipted), `FWDQ` (queued for forwarding),
+  `PROC` (processed), `QSL` (a QSL from this station or by machine command),
+  `READ`, `NEW`. `processed` still records processing independently.
+  `core_state` is the store's state (for example, `received` or `unacked`).
+- `delivery_state` is `next_hop_receipted` for an outbound copy with a
+  receipt or the inbound row routed to that copy, `forward_queued` for an
+  inbound row with a queued forwarding copy and no next-hop receipt, and
+  `unconfirmed` otherwise. `delivered` is reserved for confirmed
+  addressee delivery and currently stays false.
 - `record` is the row number (MM's record #). `dtg` is the message's DTG, its
   time filed, or when it came in. `type` is the USMTF MSGID type, if any.
 - `mine`: addressed to this station (not overheard). `format_error`: heard
@@ -2754,6 +2766,7 @@ message is no longer held for the BBS (QRU never lists it).
 → `{"ok":true,"dir":"in","messages":[rows],"more":true,"last_id":"..."}`
 
 Newest first. `include_processed` also shows processed and discarded ones.
+`hide_delivered` applies to confirmed addressee delivery.
 Pass `last_id` as `after_id` for the next page. `dir:"out"` lists sent
 messages the same way. `list` without `dir` is the plain call above.
 
@@ -2917,7 +2930,7 @@ carries the channel's label. The times are upper bounds until plan D5
 - The receipt and the frame ACK are different things in different layers,
   and neither waits on the other. The frame ACK is Data link: the link's
   automatic answer that a frame came in whole. The receipt is Transport: the
-  operator's answer, end to end, that the station has the message. The data
+  operator's answer that the receiving station has the message. The data
   link carries a message's blocks in order but cannot guarantee delivery,
   and the layer above it deals with that [5, para. D.5.2.5]. ACP 201 says an
   acknowledgement "should not be confused with a reply or receipt" [3, para.
@@ -3019,7 +3032,8 @@ the reply) until transmit is unlocked.
 
 Case-blind. `sender`, `recipient` and `dtg` match anywhere; `serial` is the
 whole value; `%` is a wildcard in all four. `filters` are OR'd; with none,
-discarded messages are left out. `expr` is the advanced line:
+discarded messages are left out. The `delivered` filter selects confirmed
+addressee delivery. `expr` is the advanced line:
 `field op value` joined by `AND`, `OR`, `NOT` and parentheses. Fields:
 `from, to, serial, dtg, type, prec, state, tag, id, key, text`. Ops: `=`
 (whole value, `%` wildcards), `!=`, `~` (contains). Quote values with
@@ -3078,10 +3092,10 @@ UTC days, both included; default today. Lines are 69 characters or fewer.
 - `station_log`: the station log's entries and every message in and out,
   by time.
 - `comtrafstat`: the status now (the dates aren't used): pending action,
-  outgoing not yet delivered (queued, sending, held, written and not keyed yet,
-  sent and not acknowledged, failed, expired), the count of formatting errors.
+  outgoing link status (queued, sending, held, written and not keyed yet,
+  sent, failed, expired), the count of formatting errors.
 - `comtrafsum`: counts for the period by precedence, received and sent,
-  acknowledged, not delivered, overheard, errors, processed and discarded.
+  link acknowledged, failed or expired, overheard, errors, processed and discarded.
   SENT counts a message that went on the air: one with a send recorded, or
   sent or acknowledged. One written to the outbox and not keyed yet, queued or
   held is not sent.
@@ -3106,9 +3120,9 @@ That answer is the result:
 - `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
   station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
   queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
-  again (see States). With ARQ (below, "ARQ on the ALE link"), the confirm means more: the far
-  station's client has it. The message still becomes `sent` the same way, because the message
-  engine does not change, and the log adds "delivered by the link (5066 ARQ)".
+  again (see States). With ARQ (below, "ARQ on the ALE link"), the message still
+  becomes `sent`. When the controller reports its ARQ transfer result, the core
+  logs "5066 ARQ confirmed the link transfer".
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.
@@ -3132,7 +3146,7 @@ no one waiting for its SIS answer. Nor has one whose answer did not come in time
 connection dropped. At start, at the deadline and at the drop, the core settles each such
 message from the controller's `status.last`, under the frame's sha256:
 
-- `result` `keyed`, or `delivered` (ARQ: the far station's client has it): `sent`, and the ack clock
+- `result` `keyed`, or `delivered` (the controller’s ARQ link transfer result): `sent`, and the ack clock
   starts, as for a confirm.
 - `result` `refused`: `failed`, "not keyed: why", with the controller's `why`.
 - `result` `unknown` (gale-key has the order): the message waits, still `written`.

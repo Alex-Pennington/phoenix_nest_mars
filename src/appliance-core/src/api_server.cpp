@@ -119,7 +119,8 @@ void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for
     // from `state`, whose `acked` stays the frame ACK.
     if (m.direction == "out") {
         auto r = core.out_receipt(m.id);
-        w.field("receipted", r.has_value());
+        w.field("receipted", r.has_value())
+            .field("delivery_state", std::string(r ? "next_hop_receipted" : "unconfirmed"));
         if (r)
             w.begin_object("receipt")
                 .field("by", r->by)

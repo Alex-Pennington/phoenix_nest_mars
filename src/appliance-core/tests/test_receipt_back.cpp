@@ -326,7 +326,7 @@ int main() {
         const int before = sends_of(f1);
         JsonValue rq = call(*a, {{"cmd", "requeue"}, {"id", f1}});
         CHECK(!flag(rq, "ok") && str(rq, "error").rfind("receipted by TEST-RXB at ", 0) == 0 &&
-              has(str(rq, "error"), ": it was delivered"));
+              has(str(rq, "error"), ": next hop receipted"));
         CHECK(a->get(f1) && a->get(f1)->state == "unacked" && sends_of(f1) == before);
     }
     sql(adb, "UPDATE messages SET state = 'sent' WHERE id = '" + f1 + "'");

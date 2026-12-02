@@ -686,7 +686,7 @@ int main() {
         CHECK(f.count_reqs() == r0 + 1);
         CHECK(f.req(r0).p.service.tx_mode == s5066::kArq && f.req(r0).p.service.confirm == s5066::kClientConfirm);
         CHECK(has(s.events_text(), "goes with ARQ: the controller's 5066 node, on the ALE link to FARAM"));
-        CHECK(has(s.events_text(), "delivered by the link (5066 ARQ)"));
+        CHECK(has(s.events_text(), "5066 ARQ confirmed the link transfer"));
         // another station, or a link the controller does not say ARQ for: non-ARQ, as before
         const std::string nq = s.written("OTHER", "NOT ARQ", "amateur");
         s.y(nq);

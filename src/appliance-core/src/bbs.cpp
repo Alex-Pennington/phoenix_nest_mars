@@ -1421,12 +1421,12 @@ void Engine::next_ale() {
     for (auto& q : qs) {
         auto m = core_.get(q.out_id);
         if (!m || (m->state != "failed" && m->state != "unacked" && m->state != "expired")) continue;
-        // Receipted: delivered end to end, whatever its link state. Its copy is
+        // The next hop receipted the transmission, whatever its link state. Its copy is
         // not cancelled and the next address is not called (docs/api.md, BBS).
         if (auto r = core_.out_receipt(q.out_id)) {
             if (told_receipted_.insert(q.out_id).second)
                 core_.note("BBS: routed " + q.msg_id + " was receipted by " + r->by + " (" + q.out_id +
-                           "): delivered, so the rule's next ALE address is not called");
+                           "): next hop receipted, so the rule's next ALE address is not called");
             continue;
         }
         std::optional<Rule> rule;
@@ -1452,7 +1452,7 @@ void Engine::next_ale() {
             continue;
         }
         // An unacked copy would go again by itself when its station is heard:
-        // it is stopped, so the message isn't delivered twice.
+        // it is stopped, to prevent sending the same traffic on both routes.
         if (m->state == "unacked") core_.cancel(q.out_id, nullptr, "the BBS, calling the rule's next ALE address");
         core_.note("BBS: routed " + rt.msg_id + " got no answer from " + what + "; calling " + rule->ale[next] +
                    ", ALE address " + std::to_string(next + 1) + " of " + std::to_string(rule->ale.size()));
