@@ -400,12 +400,13 @@ std::string SisControllerLink::path_for(const std::string& service) const {
     return cfg_.dir + "/sis-" + service + ".sock";
 }
 
-void SisControllerLink::add(const std::string& service, bool automatic) {
+void SisControllerLink::add(const std::string& service, bool automatic, bool mode_metadata) {
     std::lock_guard<std::mutex> g(mu_);
     if (find(service, automatic)) return;
     auto c = std::make_unique<Conn>();
     c->service = service;
     c->automatic = automatic;
+    c->mode_metadata = mode_metadata;
     c->sap = automatic ? cfg_.sap_automatic : cfg_.sap_operator;
     conns_.push_back(std::move(c));
 }
@@ -474,7 +475,7 @@ void SisControllerLink::stop() {
     }
 }
 
-bool SisControllerLink::submit(const SisSend& s, std::string* why) {
+bool SisControllerLink::submit(const SisSend& s, std::string* why, const ModeMetadata& metadata) {
     auto fail = [&](const std::string& w) {
         if (why) *why = w;
         return false;
@@ -496,7 +497,21 @@ bool SisControllerLink::submit(const SisSend& s, std::string* why) {
     // ALE link reaches: the core holds no 5066 node address.
     const std::string req = s5066::unidata_request(s.priority & 0x0F, c->sap, s5066::kBroadcastAddress,
                                                    controller_service_type(s.arq), cfg_.ttl_seconds, s.frame);
-    if (!write_fd(c->fd, req)) return fail("the request didn't reach the station controller");
+    // Publish the mode immediately before its U_PDU, holding the connection
+    // lock so another submission cannot interleave with the pair.
+    if (c->mode_metadata || !s.payload_mode.empty()) {
+        if (!metadata) return fail("no payload mode metadata transport");
+        if (!metadata(c->sap, why)) {
+            // A lost control reply may leave a registration at the controller.
+            ::shutdown(c->fd, SHUT_RDWR);
+            return false;
+        }
+    }
+    if (!write_fd(c->fd, req)) {
+        // A partial stream write may have left registered metadata unconsumed.
+        ::shutdown(c->fd, SHUT_RDWR);
+        return fail("the request didn't reach the station controller");
+    }
     Pending p;
     p.send = s;
     // A TTL of 0 is no limit of its own (A.2.1.6 (8)): the answer is waited for

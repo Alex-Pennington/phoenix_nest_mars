@@ -24,7 +24,7 @@ namespace {
 // value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr };
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes };
 
 struct Col {
     const char* key;
@@ -39,7 +39,8 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"auto_segments_hz", K::RangesOrNull},
           {"default_mode", K::Str},
           {"passband_hz", K::Num},
-          {"waveforms", K::StrList}}},
+          {"waveforms", K::StrList},
+          {"payload_modes", K::PayloadModes}}},
         {"keying",
          {{"station_id", K::StationId},
           {"identity_file", K::StrOrNull},
@@ -127,6 +128,15 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::StrOrNull: ok = v.type == JsonValue::Type::String || v.type == JsonValue::Type::Null; break;
     case K::OptStr: ok = v.type == JsonValue::Type::String; break;
     case K::StrList: ok = is_str_list(v); break;
+    case K::PayloadModes: {
+        if (!is_str_list(v)) break;
+        static const std::regex mode("^(75|150|300|600|1200|2400)[SL]$|^4800S$");
+        std::set<std::string> seen;
+        ok = std::all_of(v.arr.begin(), v.arr.end(), [&](const auto& item) {
+            return std::regex_match(item.s, mode) && seen.insert(item.s).second;
+        });
+        break;
+    }
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
     case K::Ignored: return true;
@@ -145,7 +155,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr)) continue;
+        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::PayloadModes)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -260,6 +270,7 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
             return fail("messages.channel_designator is not three capital letters");
     }
     s.waveforms = strs(*radio.get("waveforms"));
+    if (const auto* modes = radio.get("payload_modes")) s.payload_modes = strs(*modes);
     s.trim = str_or_empty(recv.get("trim"));
     s.park_channel = str_or_empty(recv.get("park_channel"));
     s.word_log = data.get("word_log")->s;
