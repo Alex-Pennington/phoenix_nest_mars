@@ -114,6 +114,7 @@ struct SendOpts {
     std::string route_service;  // the service of the routing rule it goes on ("" none)
     std::string format;         // its compose format (procedure id), checked against the service's cipher lock ("" not named)
     std::string resend_of;      // original outbound ID for a whole-message retransmit
+    std::string payload_mode;  // empty leaves the mode to the controller
     bool enciphered = false;    // codress: only in a service whose table allows encryption
     static SendOpts in(std::string service, std::string channel = "", std::string format = "") {
         SendOpts o;
@@ -158,6 +159,7 @@ public:
     // Queues a message. Returns its id, or an empty string with *error set.
     // Its service comes from the one route function (route.h): the
     // destination's book entry, else o.service; a crossing is refused.
+    std::string payload_mode_refusal(const std::string& service, const std::string& mode) const;
     std::string submit(const std::string& to, char prec, const std::string& body, std::string* error,
                        const SendOpts& o = SendOpts());
 

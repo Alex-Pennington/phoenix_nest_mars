@@ -113,6 +113,23 @@ int main() {
         CHECK(!one->valid("broken") && r.size() == 1 && contains(r[0], "missing column messages.names_private"));
     }
 
+    // Payload modes are optional and separate from waveform capabilities.
+    {
+        const auto table = [](const std::string& name, const std::string& modes) {
+            return replace_all(third_table(name, true), R"("waveforms": ["110a"])",
+                               R"("waveforms": ["110a"], "payload_modes": )" + modes);
+        };
+        std::vector<std::string> r;
+        auto modes = pna::Services::from_texts({{"payload", table("payload", R"(["75S", "75L", "600S"])")},
+                                               {"invalid", table("invalid", R"(["ale"])")},
+                                               {"legacy", third_table("legacy", true)}}, &r);
+        CHECK(modes->valid("payload") && modes->valid("legacy") && !modes->valid("invalid"));
+        CHECK(r.size() == 1 && contains(r.front(), "radio.payload_modes"));
+        const std::vector<std::string> expected{"75S", "75L", "600S"};
+        CHECK(modes->find("payload") && modes->find("payload")->payload_modes == expected);
+        CHECK(modes->find("legacy") && modes->find("legacy")->payload_modes.empty());
+    }
+
     // ---- the identity columns: optional, and checked when there ------------------
     {
         // A table without them loads, and gives none; the MARS fixture's gives its words.
@@ -142,6 +159,9 @@ int main() {
     auto core = std::make_unique<pna::Core>(pna::CoreConfig{"STA-A", (s.dir / "STA-A.db").string(), 3, 1, true},
                                             std::make_unique<pna::LoopbackModem>(0));
     core->set_services(svc);
+    CHECK(contains(api(*core, R"({"cmd":"compose_check","template":"FREE_FORM","service":"drill","payload_mode":"75L"})"),
+                   "payload mode is not offered"));
+
     auto ops = std::make_shared<pna::Ops>("STA-A", (s.dir / "STA-A-ops.db").string());
     core->set_ops(ops);
     {

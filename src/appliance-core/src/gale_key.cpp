@@ -1628,6 +1628,7 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
     s.frame = bytes;
     s.sha256 = digest;
     s.automatic = automatic;
+    s.payload_mode = it.payload_mode;
     // The 5066 priority from the precedence the frame's header carries (Z 15,
     // O 10, P 5, R 0); a plain frame, with no header, goes at 0.
     {
@@ -1637,7 +1638,17 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
     }
     s.arq = linked_arq(it.service, it.to);
     std::string why;
-    if (!sis_->submit(s, &why)) {
+    const auto metadata = [this, &s](uint8_t sap, std::string* error) {
+        JsonWriter w;
+        w.begin_object().field("cmd", "sis_payload_mode").field("service", s.service)
+            .field("sap", static_cast<int>(sap)).field("sha256", s.sha256)
+            .field("payload_mode", s.payload_mode).end_object();
+        const auto reply = ask_within(w.str(), 2000);
+        if (!reply.ok && error)
+            *error = reply.reason.empty() ? "the controller did not accept payload mode metadata" : reply.reason;
+        return reply.ok;
+    };
+    if (!sis_->submit(s, &why, metadata)) {
         r.reason = why;
         return r;
     }

@@ -1000,8 +1000,9 @@ int main(int argc, char** argv) {
                 auto link = std::make_shared<SisControllerLink>(sis);
                 for (const Service* x : g_services->all())
                     if (x->transmit) {
-                        link->add(x->name, false);
-                        if (x->core_sends_automatic()) link->add(x->name, true);
+                        const bool modes = !x->payload_modes.empty();
+                        link->add(x->name, false, modes);
+                        if (x->core_sends_automatic()) link->add(x->name, true, modes);
                     }
                 g_gale_key = std::make_shared<GaleKey>(
                     std::make_shared<GaleKeySocket>(g_gale_key_socket, g_gale_key_timeout_ms), g.outbox_dir);

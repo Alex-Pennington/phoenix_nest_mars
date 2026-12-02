@@ -192,6 +192,7 @@ struct SisIndication {
 // One frame handed down.
 struct SisSend {
     std::string service, burst, msg_id, frame, sha256;
+    std::string payload_mode;
     bool automatic = false;  // SAP 14, else SAP 13
     uint8_t priority = 0;    // 0-15 (A.2.1.6 (2))
     // ARQ (transmission mode 1, client delivery confirm): the controller's 5066
@@ -221,7 +222,7 @@ public:
 
     // Before start: a connection for this service's operator sender, and one
     // for its automatic sender when automatic is set.
-    void add(const std::string& service, bool automatic);
+    void add(const std::string& service, bool automatic, bool mode_metadata = false);
     // on_bound: called from the link's thread at every S_BIND_ACCEPTED, the
     // first and each one after a dropped connection.
     using Bound = std::function<void(const std::string& service, bool automatic)>;
@@ -234,7 +235,8 @@ public:
 
     // Writes one S_UNIDATA_REQUEST. False with *why when it was not written:
     // no such connection, not bound, or a U_PDU over the MTU.
-    bool submit(const SisSend& s, std::string* why);
+    using ModeMetadata = std::function<bool(uint8_t sap, std::string* why)>;
+    bool submit(const SisSend& s, std::string* why, const ModeMetadata& metadata = {});
     // The MTU the controller gave in S_BIND_ACCEPTED for this service's
     // connection (operator SAP 13 or automatic SAP 14). 0 when not bound.
     uint16_t bound_mtu(const std::string& service, bool automatic) const;
@@ -255,6 +257,7 @@ private:
         uint8_t sap = 0;
         int fd = -1;
         bool bound = false;
+        bool mode_metadata = false;
         uint16_t mtu = 0;
         s5066::Reader reader;
         std::deque<Pending> pending;

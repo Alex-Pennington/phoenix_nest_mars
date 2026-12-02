@@ -200,6 +200,7 @@ private:
 struct KeyItem {
     std::string msg_id, burst, service, channel, to;
     bool station_id = false;  // the service's table sends a station ID (the y shows it)
+    std::string payload_mode{};
 };
 
 class SisControllerLink;
