@@ -1455,11 +1455,11 @@ void GaleKey::settle_pass() {
                     }
             const std::string result = e ? text_of(*e, "result") : std::string();
             if (result == "keyed" || result == "delivered") {
-                // delivered: with ARQ, the far station's client has it (the 5066 node's confirm)
+                // The controller's ARQ result applies to the linked station.
                 decided = true;
                 v.outcome = SisOutcome::keyed;
                 v.why = no_frequency(text_of(*e, "channel"));
-                v.how = "its status says " + result;
+                v.how = result == "delivered" ? "its 5066 ARQ status confirms the link transfer" : "its status says keyed";
             } else if (result == "refused") {
                 decided = true;
                 v.outcome = SisOutcome::refused;
@@ -1670,7 +1670,7 @@ void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const 
                 channel = no_frequency(text_of(e, "channel"));
                 if (!confirmed && !text_of(e, "why").empty()) said = no_frequency(text_of(e, "why"));
                 if (confirmed && text_of(e, "result") == "delivered")
-                    note(msg_id, burst + ": delivered by the link (5066 ARQ): the far station's client has it");
+                    note(msg_id, burst + ": 5066 ARQ confirmed the link transfer");
                 break;
             }
     SisResult f;
