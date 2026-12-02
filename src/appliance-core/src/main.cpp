@@ -646,9 +646,11 @@ int main(int argc, char** argv) {
         std::cerr << "--link: burst, controller, s5066 or appa\n";
         return 2;
     }
-    // --rx-service is for a link that names no channel. A burst or controller
-    // link's traffic takes its capture's channel's service.
-    if (!g_rx_service.empty() && (link_kind == "burst" || link_kind == "controller")) {
+    // --rx-service is for a link that names no channel. A station's burst or
+    // controller link reads captures (both need --captures below), and its
+    // traffic takes its capture's channel's service. A loopback pair reads no
+    // capture on any --link, so it keeps the --rx-service it was given.
+    if (!g_rx_service.empty() && pair.empty() && (link_kind == "burst" || link_kind == "controller")) {
         std::cerr << "rx-service: ignored on link " << link_kind
                   << " (heard traffic takes the service of its capture's channel)\n";
         g_rx_service.clear();

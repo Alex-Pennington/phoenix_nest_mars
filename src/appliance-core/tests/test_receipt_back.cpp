@@ -196,6 +196,45 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
     a.stop();
 }
 
+// A receipt heard in another service than its message went out in matches
+// nothing, and the log names both services (phoenix_nest_mars#22): A's link
+// gives its heard traffic no service, as a burst link with no capture did.
+static void service_mismatch(const fs::path& dir) {
+    fs::create_directories(dir);
+    auto ma = std::make_unique<LoopbackModem>(0);
+    auto mb = std::make_unique<LoopbackModem>(0);
+    LoopbackModem::share({ma.get(), mb.get()});
+    auto config = [&](const std::string& station, const std::string& rx) {
+        CoreConfig cfg{station, (dir / (station + ".db")).string(), 3, 1, false};
+        cfg.rx_service = rx;
+        cfg.ack_timeout_s = 0;
+        const auto own = dir / (station + "-own.txt");
+        std::ofstream(own) << station << "\n";
+        cfg.own_address_files["mars"] = own.string();
+        return cfg;
+    };
+    Core a(config("TEST-RXA", ""), std::move(ma));
+    Core b(config("TEST-RXB", "mars"), std::move(mb));
+    a.set_services(test_services());
+    b.set_services(test_services());
+    a.start();
+    b.start();
+    std::string error;
+    CHECK(a.set_link_format("TEST-RXB", "plain", &error) && b.set_link_format("TEST-RXA", "plain", &error));
+    const auto sent = a.submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0051", "SERVICE MISMATCH"), &error,
+                               SendOpts::in("mars"));
+    CHECK(!sent.empty());
+    CHECK(wait_for([&] { auto m = a.get(sent); return m && m->state == "sent"; }, 3000));
+    const auto receipt = b.submit("TEST-RXA", 'R', receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA", "0051", "TEST-RXB"),
+                                  &error, SendOpts::in("mars", "", "ACP201_CHAT"));
+    CHECK(!receipt.empty());
+    CHECK(wait_for([&] { return logged(a, "", "a receipt for no message of ours"); }, 3000));
+    CHECK(logged(a, "", "not " + sent + ": sent in mars, heard in (no service)"));
+    CHECK(receipt_id_of(msg(a, sent)).empty());
+    b.stop();
+    a.stop();
+}
+
 int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_rb_" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -463,6 +502,7 @@ int main() {
     a->stop();
     repeated_copies(dir / "amateur", "amateur");
     repeated_copies(dir / "mars", "mars");
+    service_mismatch(dir / "mismatch");
     fs::remove_all(dir);
     return check::report("test_receipt_back");
 }
