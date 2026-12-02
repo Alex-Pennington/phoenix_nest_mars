@@ -1476,6 +1476,18 @@ void Core::decode_in(const ModemDecode& d) {
     const std::string svc = heard_service(d);
     pending_service_[std::this_thread::get_id()] = svc;
     pending_sha_[std::this_thread::get_id()] = sha;
+    // Late (kLateDecodeS): its burst's end on the air, from its capture's
+    // start plus the burst's offset (end_s, else start_s), long before now.
+    // A live decode and one with no stamp count as the air heard now.
+    const double air = d.end_unix > 0 ? d.end_unix : d.start_unix;
+    const double now_s = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (!d.live && air > 0 && now_s - air > kLateDecodeS) {
+        pending_late_[std::this_thread::get_id()] = true;
+        log(id, "heard " + std::to_string(static_cast<long>(now_s - air)) +
+                    " s after it left the air: not the air heard now, so it holds no send");
+    } else {
+        pending_late_.erase(std::this_thread::get_id());
+    }
     rx_service_ = svc;  // the decode's own row
     rx_sha_ = sha;
     // How it was heard (docs/api.md, In box, "reception"). A capture's listing
@@ -1599,7 +1611,13 @@ void Core::sis_in(const SisIndication& in) {
 void Core::handle_rx(const std::string& bytes) {
     raw_rx(bytes);
     std::lock_guard<std::mutex> g(mu_);
-    if (!bytes.empty()) last_air_ = std::chrono::steady_clock::now();
+    // The air heard now restarts the gap; a late decode's bytes do not (kLateDecodeS).
+    bool late = false;
+    if (auto p = pending_late_.find(std::this_thread::get_id()); p != pending_late_.end()) {
+        late = p->second;
+        pending_late_.erase(p);
+    }
+    if (!bytes.empty() && !late) last_air_ = std::chrono::steady_clock::now();
     // These bytes' service: their decode's (given on this thread), else the link's.
     std::string svc = cfg_.rx_service;
     if (auto p = pending_service_.find(std::this_thread::get_id()); p != pending_service_.end()) {
