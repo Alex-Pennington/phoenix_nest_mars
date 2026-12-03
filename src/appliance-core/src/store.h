@@ -152,6 +152,7 @@ public:
     // Back to the queue with fresh counts (the operator's requeue, or a
     // station heard again). keep_sends keeps the ack-try count.
     void requeue(const std::string& id, bool keep_sends = false);
+    void requeue_automatic(const std::string& id, bool keep_sends);
     // Outgoing messages to dst in one state.
     std::vector<Message> out_to(const std::string& dst, const std::string& state);
     // A QSL receipt back for a message of ours (Transport, docs/api.md "A
@@ -267,6 +268,7 @@ public:
     std::vector<ReceptionRow> receptions_of(const std::string& sha256);
 
 private:
+    void requeue_impl(const std::string& id, bool keep_sends, bool automatic);
     void exec(const char* sql);
     sqlite3* db_ = nullptr;
 };

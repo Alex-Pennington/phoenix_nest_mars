@@ -859,29 +859,6 @@ void Core::tick() {
     if (cfg_.tx_gap_s > 0 && std::chrono::steady_clock::now() - last_air_ < std::chrono::seconds(cfg_.tx_gap_s))
         return;
 
-    if (!acks_.empty()) {
-        Answer a = acks_.front();
-        // The airtime point: an ACK is an automatic send, so the table of the
-        // message it answers must allow it, and so must the station's own.
-        std::string why = a.orderwire ? station_refusal(a.f.dst, "ack") : auto_refusal(a.f.dst, a.world, "ack");
-        if (!why.empty()) {
-            acks_.pop_front();
-            log(a.orderwire ? "" : a.f.id, "not sent to " + a.f.dst + ": " + why);
-            if (!a.orderwire) store_.frame_ack(a.f.id, "refused", why);
-            return;
-        }
-        if (modem_->send(a.raw.empty() ? encode(a.f) : a.raw + "\r\n")) {
-            acks_.pop_front();
-            on_air_ = a.f;
-            on_air_plain_ = !a.raw.empty();
-            if (a.orderwire) log("", "orderwire to " + a.f.dst + ": " + a.raw);
-            else
-                log(a.f.id, (a.raw.empty() ? "sending ack to " : "sending " + a.raw.substr(0, a.raw.find('|')) + " to ") +
-                                a.f.dst);
-        }
-        return;
-    }
-
     std::optional<Message> next;
     if (cfg_.link_gate) {
         next = store_.next_to_send(now_utc(), [this](const std::string& dst) {
@@ -908,6 +885,39 @@ void Core::tick() {
     } else {
         next = store_.next_to_send(now_utc());
     }
+    // Newly queued operator traffic gets one turn ahead of machine answers.
+    // Keep the ACK before automated traffic and retransmissions, and let a
+    // waiting answer go after one operator send even if more traffic is ready.
+    bool operator_first = false;
+    if (!acks_.empty() && next && !acks_.front().orderwire && !sent_with_ack_waiting_) {
+        const auto row = store_.key_row(next->id);
+        operator_first = row && row->mode.empty();
+    }
+    if (!acks_.empty() && !operator_first) {
+        Answer a = acks_.front();
+        // The airtime point: an ACK is an automatic send, so the table of the
+        // message it answers must allow it, and so must the station's own.
+        std::string why = a.orderwire ? station_refusal(a.f.dst, "ack") : auto_refusal(a.f.dst, a.world, "ack");
+        if (!why.empty()) {
+            acks_.pop_front();
+            sent_with_ack_waiting_ = false;
+            log(a.orderwire ? "" : a.f.id, "not sent to " + a.f.dst + ": " + why);
+            if (!a.orderwire) store_.frame_ack(a.f.id, "refused", why);
+            return;
+        }
+        if (modem_->send(a.raw.empty() ? encode(a.f) : a.raw + "\r\n")) {
+            acks_.pop_front();
+            sent_with_ack_waiting_ = false;
+            on_air_ = a.f;
+            on_air_plain_ = !a.raw.empty();
+            if (a.orderwire) log("", "orderwire to " + a.f.dst + ": " + a.raw);
+            else
+                log(a.f.id, (a.raw.empty() ? "sending ack to " : "sending " + a.raw.substr(0, a.raw.find('|')) + " to ") +
+                                a.f.dst);
+        }
+        return;
+    }
+
     if (!next) return;
     // The airtime point: the route function again, with the message's own
     // service and channel, so a book entry changed since it was queued is caught.
@@ -962,6 +972,7 @@ void Core::tick() {
     }
     store_.mark_sending(f.id);
     if (modem_->send(bytes)) {
+        sent_with_ack_waiting_ = !acks_.empty();
         on_air_ = f;
         on_air_plain_ = plain;
         log(f.id, std::string(plain ? "sending as plain text" : "sending") + ", attempt " +
@@ -2038,7 +2049,7 @@ void Core::heard(const std::string& who) {
             log(m.id, "not sent again: " + rt.refusal);
             continue;
         }
-        store_.requeue(m.id, false);
+        store_.requeue_automatic(m.id, false);
         ++again;
     }
     if (!again) return;
@@ -2063,7 +2074,7 @@ void Core::no_ack(const Message& m, const std::string& why) {
         return;
     }
     if (m.sends <= cfg_.ack_retries) {
-        store_.requeue(m.id, true);
+        store_.requeue_automatic(m.id, true);
         log(m.id, why + ", sending again (" + std::to_string(m.sends + 1) + " of " +
                       std::to_string(cfg_.ack_retries + 1) + ")");
     } else {

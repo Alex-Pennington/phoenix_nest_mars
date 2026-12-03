@@ -491,6 +491,7 @@ private:
         std::string world;  // the service of the message it answers ("" none)
     };
     std::deque<Answer> acks_;
+    bool sent_with_ack_waiting_ = false;
     std::optional<Frame> on_air_;      // what the modem is sending now
     bool on_air_plain_ = false;        // ... as bare text, no PNA1 frame
     std::string written_burst_;        // the send ended as this outbox file, not on the air yet

@@ -533,11 +533,22 @@ std::vector<Message> Store::overdue_acks(int64_t now) {
 }
 
 void Store::requeue(const std::string& id, bool keep_sends) {
-    Stmt s(db_, keep_sends ? "UPDATE messages SET state = 'queued', attempts = 0, next_try_at = 0, last_error = '',"
-                             " updated_at = ? WHERE id = ?"
-                           : "UPDATE messages SET state = 'queued', attempts = 0, sends = 0, next_try_at = 0,"
-                             " last_error = '', updated_at = ? WHERE id = ?");
-    s.bind(1, now_utc()).bind(2, id);
+    requeue_impl(id, keep_sends, false);
+}
+
+void Store::requeue_automatic(const std::string& id, bool keep_sends) {
+    requeue_impl(id, keep_sends, true);
+}
+
+void Store::requeue_impl(const std::string& id, bool keep_sends, bool automatic) {
+    // Preserve an existing standing mode. A retry chosen by the core without
+    // one is machine traffic even when its send counter starts a new cycle.
+    const std::string sql = std::string("UPDATE messages SET state = 'queued', attempts = 0, next_try_at = 0, last_error = '', ") +
+                            (keep_sends ? "" : "sends = 0, ") +
+                            "key_mode = CASE WHEN ? AND key_mode = '' THEN 'machine' ELSE key_mode END,"
+                            " updated_at = ? WHERE id = ?";
+    Stmt s(db_, sql.c_str());
+    s.bind(1, automatic ? 1 : 0).bind(2, now_utc()).bind(3, id);
     s.step();
 }
 
