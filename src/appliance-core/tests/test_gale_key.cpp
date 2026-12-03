@@ -159,6 +159,15 @@ struct FakeController {
         std::lock_guard<std::mutex> g(mu);
         got.push_back(req);
         const std::string cmd = str(req, "cmd");
+        if (cmd == "reply_size") {
+            const JsonValue* size = req.get("size");
+            CHECK(size && size->type == JsonValue::Type::Number && size->n >= 32 && size->n <= 70000);
+            if (!size || size->type != JsonValue::Type::Number || !(size->n >= 32 && size->n <= 70000))
+                return R"({"ok":false})";
+            std::string reply = R"({"ok":true,"padding":")";
+            reply.resize(static_cast<size_t>(size->n) - 2, 'x');
+            return reply + R"("})";
+        }
         if (cmd == "prepare") {
             const std::string kind = str(req, "kind");
             if (kind.rfind("standing:", 0) == 0) {
@@ -383,6 +392,23 @@ int main() {
     fs::remove_all(base);
     fs::create_directories(base);
     const fs::path sock = base / "control.sock";
+
+    // Reply size is the JSON bytes before the line terminator.
+    {
+        FakeController f;
+        f.sock = sock;
+        f.start();
+        GaleKeySocket link(sock.string(), 2000);
+        auto sized_reply = [&](int bytes) {
+            return link.call("{\"cmd\":\"reply_size\",\"size\":" + std::to_string(bytes) + "}");
+        };
+        CHECK(sized_reply(65535).ok);
+        CHECK(sized_reply(65536).ok);
+        const auto too_big = sized_reply(65537);
+        CHECK(too_big.reached && !too_big.answered && !too_big.ok);
+        CHECK(has(too_big.reason, "64 KiB") && has(too_big.reason, "65537 bytes"));
+        CHECK(sized_reply(65535).ok);
+    }
 
     // ---- reception: status.heard read, and the match (docs/api.md, In box, "reception"). Every
     //      label and name is made up; a dial in any field is dropped.
