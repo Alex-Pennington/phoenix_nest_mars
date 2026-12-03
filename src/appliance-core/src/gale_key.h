@@ -201,17 +201,20 @@ struct KeyItem {
     std::string msg_id, burst, service, channel, to;
     bool station_id = false;  // the service's table sends a station ID (the y shows it)
     std::string payload_mode{};
+    std::string transport{};
 };
 
 class SisControllerLink;
 struct SisIndication;
 
 // link = controller: what became of a frame handed down over SIS.
-//  keyed    S_UNIDATA_REQUEST_CONFIRM, or status.last says keyed
+//  keyed    local non-ARQ transmission indication, or status.last says keyed
+//  delivered    matching ARQ S_UNIDATA_REQUEST_CONFIRM
+//  undelivered  ARQ rejection
 //  refused  S_UNIDATA_REQUEST_REJECTED, or status.last says refused
 //  unknown  nobody is waiting on its answer and the controller's status does
 //           not say: it may or may not have been keyed
-enum class SisOutcome { keyed, refused, unknown };
+enum class SisOutcome { keyed, delivered, refused, undelivered, unknown };
 constexpr const char* kSisResultUnknown = "result unknown: check the log before resending";
 
 // ---- How a received burst was heard (docs/api.md, In box, "reception").
@@ -431,9 +434,8 @@ public:
     bool controller_link() const { return sis_ != nullptr; }
     SisControllerLink* sis() const { return sis_.get(); }
     // Called once per frame handed down over SIS, from the link's thread or
-    // this object's: keyed (S_UNIDATA_REQUEST_CONFIRM), refused (REJECTED) or,
-    // for a frame settled from status.last (settle, below; no answer in time
-    // and a dropped connection are settled so too), any of the three, with
+    // this object's: local transmission, ARQ delivery or refusal, or a result
+    // recovered through status.last if the response is missing, with
     // why: the controller's
     // sentence from status.last under the frame's sha256, else the Annex A
     // reason. For a keyed frame, why names the channel status.last gives (""
@@ -540,7 +542,7 @@ private:
     bool linked_arq(const std::string& service, const std::string& to);
     // late: the answer of a request that had ended unanswered. It settles that
     // frame, waiting on status or already settled, and no other.
-    void on_sis(const std::string& burst, const std::string& msg_id, const std::string& sha256, bool confirmed,
+    void on_sis(const std::string& burst, const std::string& msg_id, const std::string& sha256, SisOutcome outcome,
                 const std::string& why, bool late);
     // A request that ended with no answer: its frame joins the unsettled.
     void unanswered(const std::string& burst, const std::string& msg_id, const std::string& sha256,

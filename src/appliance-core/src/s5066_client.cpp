@@ -499,7 +499,7 @@ bool SisControllerLink::submit(const SisSend& s, std::string* why, const ModeMet
                                                    controller_service_type(s.arq), cfg_.ttl_seconds, s.frame);
     // Publish the mode immediately before its U_PDU, holding the connection
     // lock so another submission cannot interleave with the pair.
-    if (c->mode_metadata || !s.payload_mode.empty()) {
+    if (c->mode_metadata || !s.payload_mode.empty() || !s.arq_peer.empty()) {
         if (!metadata) return fail("no payload mode metadata transport");
         if (!metadata(c->sap, why)) {
             // A lost control reply may leave a registration at the controller.
@@ -602,6 +602,7 @@ void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>&
     case s5066::kKeepAlive:
         (void)write_fd(c.fd, s5066::keep_alive());  // A.2.1.17
         return;
+    case s5066::kManagementIndication:
     case s5066::kUnidataRequestConfirm:
     case s5066::kUnidataRequestRejected: {
         // A.2.1.7 (7): the copy of the U_PDU (or its first bytes) names the
@@ -610,11 +611,12 @@ void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>&
         // list first (every request on it is older than any waiting), then
         // the requests waiting.
         auto match = [&p](std::deque<Pending>& q) {
-            auto it = q.begin();
-            if (!p.data.empty())
-                for (; it != q.end(); ++it)
-                    if (it->send.frame.compare(0, p.data.size(), p.data) == 0) break;
-            return it;
+            return std::find_if(q.begin(), q.end(), [&](const Pending& pending) {
+                const auto& send = pending.send;
+                if (p.type == s5066::kManagementIndication) return !send.arq && send.frame == p.data;
+                if (p.type == s5066::kUnidataRequestConfirm && !send.arq) return false;
+                return send.frame.compare(0, p.data.size(), p.data) == 0;
+            });
         };
         const bool late = match(c.late) != c.late.end();
         std::deque<Pending>& q = late ? c.late : c.pending;
@@ -623,8 +625,10 @@ void SisControllerLink::handle(Conn& c, const s5066::Prim& p, std::vector<Done>&
             notes.push_back("SIS " + c.service + ": an answer for no request waiting; ignored");
             return;
         }
-        Done d{it->send, p.type == s5066::kUnidataRequestConfirm ? End::confirmed : End::rejected, p.reason, "",
-               late};
+        End outcome = End::rejected;
+        if (p.type == s5066::kUnidataRequestConfirm) outcome = End::confirmed;
+        if (p.type == s5066::kManagementIndication) outcome = End::sent;
+        Done d{it->send, outcome, p.reason, "", late};
         if (d.end == End::rejected) d.why = s5066::unidata_rejected_text(p.reason);
         q.erase(it);
         done.push_back(std::move(d));

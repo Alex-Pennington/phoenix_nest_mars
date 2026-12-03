@@ -35,6 +35,7 @@ enum Type : uint8_t {
     kDataflowOn = 15,
     kDataflowOff = 16,
     kKeepAlive = 17,
+    kManagementIndication = 19,
     kUnidataRequest = 20,
     kUnidataIndication = 21,
     kUnidataRequestConfirm = 22,
@@ -46,6 +47,10 @@ constexpr uint8_t kArq = 1;
 constexpr uint8_t kNonArqBroadcast = 2;
 // Delivery confirmation (service type, bits 3-2).
 constexpr uint8_t kNoConfirm = 0;
+// Appliance-local management indication (Annex A.2.2.19): byte 1 is the
+// message type, followed by the exact U_PDU transmitted by the controller.
+constexpr uint8_t kLocalSent = 1;
+std::string local_sent(const std::string& data);
 constexpr uint8_t kNodeConfirm = 1;
 constexpr uint8_t kClientConfirm = 2;
 

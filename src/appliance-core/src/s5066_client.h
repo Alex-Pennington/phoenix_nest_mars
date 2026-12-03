@@ -192,26 +192,26 @@ struct SisIndication {
 // One frame handed down.
 struct SisSend {
     std::string service, burst, msg_id, frame, sha256;
-    std::string payload_mode;
+    std::string payload_mode, arq_peer;
     bool automatic = false;  // SAP 14, else SAP 13
     uint8_t priority = 0;    // 0-15 (A.2.1.6 (2))
     // ARQ (transmission mode 1, client delivery confirm): the controller's 5066
     // node delivers it to the station its ALE link reaches, and the confirm
-    // means the far client has it (A.2.1.7). Set only while the controller's
-    // status.linked says ARQ for the message's station; else non-ARQ.
+    // means the far client has it (A.2.1.7). The message can require ARQ explicitly.
     bool arq = false;
 };
 
 class SisControllerLink {
 public:
     // How a request ended.
-    //  confirmed   S_UNIDATA_REQUEST_CONFIRM (A.2.1.7): keyed
+    //  confirmed   S_UNIDATA_REQUEST_CONFIRM (A.2.1.7): ARQ delivered
+    //  sent        local management indication (A.2.2.19): non-ARQ transmitted
     //  rejected    S_UNIDATA_REQUEST_REJECTED (A.2.1.8), with its reason: not keyed
     //  unanswered  the deadline passed or the connection dropped, and why says
     //              which. The frame may have been keyed: never a failure by itself
     // late: a confirm or a reject for a request that had already ended
     // unanswered at its deadline. It is that request's, and no other's.
-    enum class End { confirmed, rejected, unanswered };
+    enum class End { confirmed, sent, rejected, unanswered };
     using Result =
         std::function<void(const SisSend& s, End end, uint8_t reason, const std::string& why, bool late)>;
 
