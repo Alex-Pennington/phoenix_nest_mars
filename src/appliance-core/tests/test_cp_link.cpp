@@ -322,8 +322,9 @@ static void late_decode(const fs::path& dir) {
     m->finish();
     // Past the gap from that send: the air is quiet.
     std::this_thread::sleep_for(std::chrono::milliseconds(3200));
-    const double now_s = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    auto burst = [&](double ago, const std::string& tag) {
+    auto burst = [](double ago, const std::string& tag) {
+        const double now_s = std::chrono::duration<double>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         ModemDecode d;
         d.bytes = std::string("\x90\xeb") + tag;  // not a PNA1 frame: received, nothing to answer
         d.source = "a capture";
@@ -339,7 +340,9 @@ static void late_decode(const fs::path& dir) {
     CHECK(wait_for([&] { return m->count() == 2; }, 5000));
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500));
     m->finish();
-    std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+    // Let the previous capture timestamp age past the late-decode threshold.
+    // The next decode still represents audio that just ended.
+    std::this_thread::sleep_for(std::chrono::duration<double>(kLateDecodeS));
     // Its burst ended a moment ago: the gap starts over from it, as for any byte heard.
     m->decode(burst(0.5, "live"));
     auto heard = std::chrono::steady_clock::now();
