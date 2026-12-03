@@ -290,9 +290,14 @@ std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
         x.carrier_utc = label_only(text_of(e, "carrier_utc"));
         x.last_data_utc = label_only(text_of(e, "last_data_utc"));
         x.no_carrier_utc = label_only(text_of(e, "no_carrier_utc"));
-        if (const auto* voice = member(e, "voice"); voice && x.waveform == "110A" && x.mode == "1200S" &&
-            text_of(*voice, "profile") == "codec2-700c" && num(*voice, "seconds", &v) && v > 0 && v <= 120) {
-            x.voice = VoiceReception{"codec2-700c", x.boot, x.seq, v};
+        if (const auto* voice = member(e, "voice"); voice && x.waveform == "110A" &&
+            num(*voice, "seconds", &v) && v > 0 && v <= 120) {
+            const auto profile = text_of(*voice, "profile");
+            if ((profile == "codec2-700c" && x.mode == "1200S") ||
+                (profile == "melpe-600" && x.mode == "600S") ||
+                (profile == "melpe-1200" && x.mode == "1200S") ||
+                (profile == "melpe-2400" && x.mode == "2400S"))
+                x.voice = VoiceReception{profile, x.boot, x.seq, v};
         }
         out.push_back(std::move(x));
     }

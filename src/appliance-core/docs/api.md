@@ -405,14 +405,14 @@ reports it (see Services). Clients read it here; the operator never types it:
 
 ### Voice clips
 
-`send_voice {to, service, profile, clip_b64}` queues one pre-encoded voice
-clip and returns its message `id`. The available send profile is
-`codec2-700c`. It requires both the service's voice permission and its
-`1200S` data bearer. The clip must be a complete Codec2 700C container.
-The key goes through the normal operator confirmation and controller
-checks. This profile sends without ARQ, and `sent` indicates a local
-key result.
-
+`send_voice {to, service, profile, clip_b64}` queues a complete
+pre-encoded voice clip and returns its message `id`. The service must
+offer the selected profile. `codec2-700c` also requires the `1200S`
+data bearer in the service's payload modes. The `melpe-600`,
+`melpe-1200` and `melpe-2400` profiles set the corresponding digital
+voice bearer. The key goes through the normal operator confirmation
+and controller checks. Voice clips use non-ARQ and `sent` indicates a
+local key result.
 
 `voice_audio {id, from_sample, max_samples}` reads decoded speech for
 a received message with a controller voice reception. The core resolves
@@ -457,8 +457,7 @@ as MARS. Alex's hard rule stands: there is no forward or auto-copy route between
 
 A service row in `services_list` carries `voice_modes` in the order of
 the optional `radio.voice_modes` list. It is empty when omitted. These
-are configured permissions. Compose currently offers only pre-encoded
-Codec2 700C clips on the 1200S bearer.
+are configured permissions for the pre-encoded clips Compose offers.
 
 The tables have no sideband column: all digital traffic is USB. A table that still carries
 `radio.default_sideband` is refused whole, "unknown key radio.default_sideband", as

@@ -96,6 +96,7 @@ void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
 }
 
 void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for_link = false) {
+    const auto voice_rate = m.direction == "out" ? melpe_clip_rate(m.body) : "";
     w.begin_object()
         .field("id", m.id)
         .field("direction", m.direction)
@@ -112,7 +113,8 @@ void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for
         .field("world", m.world)
         .field("created_at", static_cast<long long>(m.created_at))
         .field("updated_at", static_cast<long long>(m.updated_at))
-        .field("body", m.direction == "out" && codec2_700c_clip(m.body) ? "Codec2 700C speech" : m.body);
+        .field("body", !voice_rate.empty() ? "MELPe " + voice_rate + " speech" :
+                       m.direction == "out" && codec2_700c_clip(m.body) ? "Codec2 700C speech" : m.body);
     if (!m.last_error.empty()) w.field("last_error", m.last_error);
     if (waiting_for_link) w.field("waiting_for_link", true);
     // The QSL receipt back (Transport, docs/api.md "A receipt back"): apart
@@ -3243,13 +3245,14 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         const auto* table = services ? services->find(service) : nullptr;
         if (!table || std::find(table->voice_modes.begin(), table->voice_modes.end(), profile) == table->voice_modes.end())
             return error_reply("voice profile is not offered by the message's service");
-        if (profile != "codec2-700c") return error_reply("the voice encoder for this profile is unavailable");
         bool valid_base64 = false;
         const auto clip = filemsg::base64_decode_or_empty(req["clip_b64"], &valid_base64);
-        if (!valid_base64 || !codec2_700c_clip(clip))
-            return error_reply("a complete Codec2 700C clip is required");
+        const bool codec2 = profile == "codec2-700c";
+        const auto rate = codec2 ? std::string{} : melpe_clip_rate(clip);
+        if (!valid_base64 || (codec2 ? !codec2_700c_clip(clip) : rate.empty() || profile != "melpe-" + rate))
+            return error_reply("a complete clip matching the selected voice profile is required");
         SendOpts opts = SendOpts::in(service);
-        opts.payload_mode = "1200S";
+        opts.payload_mode = codec2 ? "1200S" : rate + "V";
         opts.transport = "non-arq";
         opts.link = "plain";
         std::string err;

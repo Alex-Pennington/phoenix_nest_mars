@@ -38,6 +38,9 @@ constexpr size_t kMaxHeader = 160;
 
 // A Codec2 700C clip in its raw .c2 container, carried in one data burst.
 bool codec2_700c_clip(const std::string& bytes);
+// The numeric rate as text, or empty for a non-MELPe payload.
+std::string melpe_clip_rate(const std::string& bytes);
+std::string melpe_mode_rate(const std::string& mode);
 
 uint32_t crc32(const void* data, size_t len, uint32_t seed = 0);
 
