@@ -120,15 +120,26 @@ GaleKeyReply GaleKeySocket::call_within(const std::string& request, int timeout_
     }
     GaleKeyReply r;
     r.reached = true;
+    constexpr size_t reply_limit = 64 * 1024;
     std::string buf;
+    size_t nl = std::string::npos;
     char chunk[4096];
-    while (buf.find('\n') == std::string::npos && buf.size() < 64 * 1024) {
-        ssize_t n = ::recv(fd, chunk, sizeof chunk, 0);
+    // Allow a newline after exactly reply_limit JSON bytes. If the next
+    // byte is another JSON byte, the peer exceeded the size cap.
+    while (nl == std::string::npos && buf.size() <= reply_limit) {
+        const size_t start = buf.size();
+        const size_t remaining = reply_limit + 1 - start;
+        const ssize_t n = ::recv(fd, chunk, std::min(sizeof chunk, remaining), 0);
         if (n <= 0) break;
         buf.append(chunk, static_cast<size_t>(n));
+        nl = buf.find('\n', start);
     }
     ::close(fd);
-    size_t nl = buf.find('\n');
+    if (nl == std::string::npos && buf.size() > reply_limit) {
+        r.reason = "the controller's reply exceeds the 64 KiB limit (read " + std::to_string(buf.size()) +
+                   " bytes without a newline)";
+        return r;
+    }
     if (nl == std::string::npos) {
         r.reason = "the controller didn't answer within " + std::to_string(timeout_ms) + " ms (it answers when it accepts a send: stuck?)";
         return r;
