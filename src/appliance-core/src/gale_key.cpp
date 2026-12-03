@@ -492,16 +492,16 @@ void GaleKey::set_around(Around around) {
     around_ = std::move(around);
 }
 
-GaleKeyReply GaleKey::send_key(const KeyItem& it, const std::string& request, const std::string& sha256) {
+GaleKeyReply GaleKey::send_key(const KeyItem& it, const std::string& request, const std::string& sha256,
+                                  const std::string& standing) {
     Around a;
     {
         std::lock_guard<std::mutex> g(mu_);
         a = around_;
     }
-    // link = controller: request is empty for the operator's send (SAP 13)
-    // and "automatic" for an automatic one (SAP 14).
+    // The local SIS binding supplies the standing mode for an automatic send.
     std::function<GaleKeyReply()> send = [this, &request] { return ask(request); };
-    if (sis_) send = [this, &it, &request, &sha256] { return submit_sis(it, request == "automatic", sha256); };
+    if (sis_) send = [this, &it, &standing, &sha256] { return submit_sis(it, standing, sha256); };
     if (!a) return send();
     return a(it, send);
 }
@@ -1024,7 +1024,7 @@ std::vector<std::string> GaleKey::standing() {
 GaleKeyReply GaleKey::key_standing_now(const KeyItem& it, const std::string& mode) {
     if (!core_standing_mode(mode) || !standing_on(mode)) return not_reached("standing " + mode + " is off");
     if (sis_) {
-        GaleKeyReply r = send_key(it, "automatic");
+        GaleKeyReply r = send_key(it, "", "", mode);
         note(it.msg_id, "handed " + it.burst + " (" + it.service + ") to the station controller on SAP 14 under standing " +
                             mode + ": " +
                             (r.reached ? std::string("its SIS answer decides")
@@ -1223,6 +1223,17 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
     }
     const double wall = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> g(mu_);
+    const auto* grants = r.answered && r.ok ? member(r.body, "grants") : nullptr;
+    ctl_.grants_known = grants && grants->is_array();
+    ctl_.grants.clear();
+    if (ctl_.grants_known) {
+        for (const auto& grant : grants->arr) {
+            auto service = text_of(grant, "service");
+            auto mode = text_of(grant, "mode");
+            if (!service.empty() && core_standing_mode(mode))
+                ctl_.grants.emplace_back(std::move(service), std::move(mode));
+        }
+    }
     radio_ = rr;
     if (got) {
         ctl_.answered = true;
@@ -1611,7 +1622,7 @@ bool GaleKey::linked_arq(const std::string& service, const std::string& to) {
     return false;
 }
 
-GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::string& sha256) {
+GaleKeyReply GaleKey::submit_sis(const KeyItem& it, const std::string& standing, const std::string& sha256) {
     GaleKeyReply r;
     // Read once. These bytes are checked against the y's sha256, and these
     // bytes are submitted: the file is not read again in between.
@@ -1631,7 +1642,7 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
     s.msg_id = it.msg_id;
     s.frame = bytes;
     s.sha256 = digest;
-    s.automatic = automatic;
+    s.automatic = !standing.empty();
     s.payload_mode = it.payload_mode;
     // The 5066 priority from the precedence the frame's header carries (Z 15,
     // O 10, P 5, R 0); a plain frame, with no header, goes at 0.
@@ -1643,11 +1654,13 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
     s.arq = it.transport == "arq" || (it.transport.empty() && linked_arq(it.service, it.to));
     if (s.arq) s.arq_peer = it.to;
     std::string why;
-    const auto metadata = [this, &s](uint8_t sap, std::string* error) {
+    const auto metadata = [this, &s, &standing](uint8_t sap, std::string* error) {
         JsonWriter w;
         w.begin_object().field("cmd", "sis_payload_mode").field("service", s.service)
             .field("sap", static_cast<int>(sap)).field("sha256", s.sha256)
-            .field("payload_mode", s.payload_mode).field("arq_peer", s.arq_peer).end_object();
+            .field("payload_mode", s.payload_mode).field("arq_peer", s.arq_peer);
+        if (s.automatic) w.field("standing", standing);
+        w.end_object();
         const auto reply = ask_within(w.str(), 2000);
         if (!reply.ok && error)
             *error = reply.reason.empty() ? "the controller did not accept payload mode metadata" : reply.reason;

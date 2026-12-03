@@ -385,6 +385,10 @@ its state; `gale_key` carries the same value for one release:
   whether the station keys: `controller` says that), with `why` the
   controller's words as above and `gale_key_why` the reason none is fitted.
 - `standing`: the standing modes on (`machine`, `routing`, `auto_qsl`, `ale`).
+- `grants`: the controller's active standing grants as `{service, mode}`
+  rows. Each row names the service that authorized that mode. An empty
+  array means the controller reports no active grants. The field is
+  omitted if the controller does not report it or the status is unavailable.
 - `held`: y dialogs holding a token now.
 - `answers_written`: ACK and orderwire bursts in the outbox with no result
   yet. They key only under the standing mode `machine`.
@@ -3435,9 +3439,11 @@ mode, `machine`, `routing` or `auto_qsl`, each for one service. A mode goes on o
 sent through the controller. With `link = controller` the grant, revocation
 and EMCON work exactly as below, through the controller's local `grant` and
 `revoke`, and gale-key keeps its standing-grant gate. Each written frame of a
-mode that is on goes down on SIS on its service's socket, SAP 14, and the
-controller keys it as control automatic (greybeard-ale
-`docs/station-controller.md`, part 3):
+mode that is on goes down on SIS on its service's socket, SAP 14. Before
+submitting the frame the core binds its exact standing mode to the
+U_PDU digest using the controller's local submission metadata request.
+The controller checks that service and mode before keying it as control
+automatic (greybeard-ale `docs/station-controller.md`, part 3):
 
 `{"cmd":"standing_prepare","mode":"routing","service":"S"}` →
 `{"ok":true,"prepare_id":"KP-...","expires_s":120,"confirm":{"kind":"standing","mode":"routing","service":"S"}}`

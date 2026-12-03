@@ -106,6 +106,8 @@ struct ControllerStatus {
     double age_s = 0;        // how long ago (this object's clock)
     std::string why;         // why the last read gave nothing (frequency-free)
     std::vector<ControllerRadio> radios;
+    bool grants_known = false;
+    std::vector<std::pair<std::string, std::string>> grants;
 };
 
 // Where the core sends gale-key requests. Abstract so tests use a fake.
@@ -508,7 +510,8 @@ private:
     GaleKeyReply ask(const std::string& request);
     // Through around_. sha256: link = controller, the operator's y; the frame's
     // sha256 the y was given for ("" for an automatic send, which has no y).
-    GaleKeyReply send_key(const KeyItem& it, const std::string& request, const std::string& sha256 = "");
+    GaleKeyReply send_key(const KeyItem& it, const std::string& request, const std::string& sha256 = "",
+                          const std::string& standing = "");
     // {"cmd":CMD,"message":{"wav":ABS},"control":{to, service, channel, kind, control, final, EXTRA}}.
     // extra: members for `control`, as JSON text "\"k\":v,..." ("" none).
     std::string air_request(const char* cmd, const KeyItem& it, const std::string& control,
@@ -537,7 +540,7 @@ private:
     Prepared prepare_sis(const KeyItem& it);
     // Reads the frame once and submits those bytes. With sha256 given (the
     // y's), bytes of another sha256 are not submitted.
-    GaleKeyReply submit_sis(const KeyItem& it, bool automatic, const std::string& sha256);
+    GaleKeyReply submit_sis(const KeyItem& it, const std::string& standing, const std::string& sha256);
     // True while the controller's status.linked says ARQ for service's link to `to`.
     bool linked_arq(const std::string& service, const std::string& to);
     // late: the answer of a request that had ended unanswered. It settles that

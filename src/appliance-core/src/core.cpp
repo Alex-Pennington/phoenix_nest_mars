@@ -1797,7 +1797,7 @@ void Core::set_emcon(bool on) {
     }
     // gale-key revokes every standing grant on EMCON, and a revoked grant
     // doesn't come back by itself: the core's modes go off with them.
-    if (on && gk_ && !gk_->standing().empty()) gk_->revoke("all", "EMCON on");
+    if (on && gk_) gk_->revoke("all", "EMCON on");
 }
 
 bool Core::emcon() {
