@@ -170,6 +170,12 @@ foreach(t test_frame test_core test_greybeard test_acp127 test_received test_tem
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 # test_firststart runs the real service and CLI.
+add_test(NAME test_check_service_tables COMMAND ${CMAKE_COMMAND}
+  -DCORE=$<TARGET_FILE:appliance-core>
+  -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/services
+  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/check-service-tables
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_service_tables.cmake)
+
 add_dependencies(test_firststart appliance-core appliance-cli)
 # test_bbs_migrate starts and stops the real service.
 add_dependencies(test_bbs_migrate appliance-core)
