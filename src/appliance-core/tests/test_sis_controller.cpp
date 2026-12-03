@@ -1078,6 +1078,15 @@ int main() {
         Station s(base / "M1", base);
         CHECK(wait_for([&] { return s.link->bound("mars", false); }, 5000));
         CHECK(s.link->bound_mtu("mars", false) == 1024);
+        JsonValue listed;
+        CHECK(parse_json(call(*s.core, {{"cmd", "services_list"}}), listed));
+        const auto rows = listed.get("services");
+        const JsonValue* limit = nullptr;
+        if (rows)
+            for (const auto& row : rows->arr)
+                if (row.get("service") && row.get("service")->s == "mars")
+                    limit = row.get("voice_clip_max_bytes");
+        CHECK(limit && limit->type == JsonValue::Type::Number && limit->n == 1024);
         const size_t before = f.count_reqs();
         std::string err;
         const std::string big = s.core->submit("FARSTN", 'R', std::string(1500, 'X'), &err, SendOpts::in("mars"));
@@ -1099,6 +1108,15 @@ int main() {
         Station s(base / "M4", base);
         CHECK(wait_for([&] { return s.link->bound("mars", false); }, 5000));
         CHECK(s.link->bound_mtu("mars", false) == 4096);
+        JsonValue listed;
+        CHECK(parse_json(call(*s.core, {{"cmd", "services_list"}}), listed));
+        const auto rows = listed.get("services");
+        const JsonValue* limit = nullptr;
+        if (rows)
+            for (const auto& row : rows->arr)
+                if (row.get("service") && row.get("service")->s == "mars")
+                    limit = row.get("voice_clip_max_bytes");
+        CHECK(limit && limit->type == JsonValue::Type::Number && limit->n == 4096);
         const std::string id = s.written("FARSTN", std::string(3000, 'Y'));
         JsonValue v = s.y(id);
         CHECK(flag(v, "ok") && flag(v, "asked"));

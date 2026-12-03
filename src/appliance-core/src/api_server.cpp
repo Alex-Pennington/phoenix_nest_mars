@@ -13,6 +13,7 @@
 #include "api_ops.h"
 #include "cipher_slot.h"
 #include "filemsg.h"
+#include "s5066_client.h"
 
 #include "acp126.h"
 #include "acp127.h"
@@ -59,6 +60,12 @@ std::string error_reply(const std::string& why) {
     JsonWriter w;
     w.begin_object().field("ok", false).field("error", why).end_object();
     return w.str();
+}
+
+int voice_clip_limit(const Core& core, const std::string& service) {
+    const auto* keyer = core.gale_key();
+    const auto* sis = keyer ? keyer->sis() : nullptr;
+    return sis ? std::min<int>(sis->bound_mtu(service, false), kMaxBody) : 0;
 }
 
 void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
@@ -3247,6 +3254,9 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
             return error_reply("voice profile is not offered by the message's service");
         bool valid_base64 = false;
         const auto clip = filemsg::base64_decode_or_empty(req["clip_b64"], &valid_base64);
+        const int limit = voice_clip_limit(core, service);
+        if (valid_base64 && limit > 0 && clip.size() > static_cast<std::size_t>(limit))
+            return error_reply("voice clip exceeds this service's limit of " + std::to_string(limit) + " bytes");
         const bool codec2 = profile == "codec2-700c";
         const auto rate = codec2 ? std::string{} : melpe_clip_rate(clip);
         if (!valid_base64 || (codec2 ? !codec2_700c_clip(clip) : rate.empty() || profile != "melpe-" + rate))
@@ -3444,6 +3454,10 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 strs("waveforms", x->waveforms);
                 strs("payload_modes", x->payload_modes);
                 strs("voice_modes", x->voice_modes);
+                if (const int limit = voice_clip_limit(core, x->name); limit > 0)
+                    w.field("voice_clip_max_bytes", limit);
+                else
+                    w.field_null("voice_clip_max_bytes");
                 if (x->trim.empty()) w.field_null("trim");
                 else w.field("trim", x->trim);
                 if (x->park_channel.empty()) w.field_null("park_channel");

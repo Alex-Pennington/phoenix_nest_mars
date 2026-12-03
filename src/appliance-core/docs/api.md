@@ -470,6 +470,10 @@ as MARS. Alex's hard rule stands: there is no forward or auto-copy route between
 A service row in `services_list` carries `voice_modes` in the order of
 the optional `radio.voice_modes` list. It is empty when omitted. These
 are configured permissions for the pre-encoded clips Compose offers.
+`voice_clip_max_bytes` is the smaller of the core message-body cap and the current
+operator SIS binding's MTU for that service. It is null until the binding supplies
+an MTU. Compose checks this value before submitting a clip, and `send_voice` checks
+the current limit again before writing the message to the outbox.
 
 The tables have no sideband column: all digital traffic is USB. A table that still carries
 `radio.default_sideband` is refused whole, "unknown key radio.default_sideband", as
