@@ -121,6 +121,7 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
     auto ma = std::make_unique<RecordingModem>();
     auto* wire = ma.get();
     auto mb = std::make_unique<LoopbackModem>(0);
+    auto* receive_wire = mb.get();
     LoopbackModem::share({ma.get(), mb.get()});
     auto config = [&](const std::string& station) {
         CoreConfig cfg{station, (dir / (station + ".db")).string(), 3, 1, false};
@@ -132,7 +133,9 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
         return cfg;
     };
     Core a(config("TEST-RXA"), std::move(ma));
-    Core b(config("TEST-RXB"), std::move(mb));
+    auto receive_config = config("TEST-RXB");
+    receive_config.send_acks = test_services()->find(service)->allows("machine");
+    Core b(receive_config, std::move(mb));
     a.set_services(test_services());
     b.set_services(test_services());
     a.start();
@@ -191,6 +194,32 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
         CHECK(logged(a, receipt, "fault: ambiguous receipt") == collision);
         CHECK(a.status().counts.receipted == (serial == "0041" ? 1 : 2));
         a.set_emcon(false);
+    }
+    if (a.services()->find(service)->allows("machine")) {
+        // Hold the air so the receipt and machine ACK are both ready at arbitration.
+        receive_wire->hold(true);
+        CHECK(a.set_link_format(b.station(), "pna1", &error));
+        const auto sent = a.submit(b.station(), 'R', acp127(b.station(), a.station(), "0044", "QUEUE ORDER"),
+                                   &error, SendOpts::in(service));
+        CHECK(!sent.empty());
+        CHECK(wait_for([&] { return b.status().acks_waiting == 1; }));
+        const auto qsl = call(b, {{"cmd", "qsl"}, {"id", sent}, {"send", "Y"}});
+        const auto receipt = str(qsl, "out_id");
+        CHECK(flag(qsl, "sent") && !receipt.empty());
+        const auto following = b.submit(a.station(), 'R', "FOLLOWING TRAFFIC", &error, SendOpts::in(service));
+        CHECK(!following.empty());
+        receive_wire->hold(false);
+
+        CHECK(wait_for([&] { return logged(b, sent, "sending ack to"); }));
+        CHECK(wait_for([&] { return flag(msg(a, sent), "receipted"); }));
+        CHECK(wait_for([&] { return logged(b, following, "sending"); }));
+        int64_t receipt_start = 0, ack_start = 0, following_start = 0;
+        for (const auto& event : b.events(0, 200)) {
+            if (event.msg_id == receipt && event.text.find("sending") == 0) receipt_start = event.seq;
+            if (event.msg_id == sent && event.text.find("sending ack to") == 0) ack_start = event.seq;
+            if (event.msg_id == following && event.text.find("sending") == 0) following_start = event.seq;
+        }
+        CHECK(receipt_start > 0 && receipt_start < ack_start && ack_start < following_start);
     }
     b.stop();
     a.stop();

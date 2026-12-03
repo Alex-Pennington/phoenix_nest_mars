@@ -165,7 +165,9 @@ int main() {
         pna::JsonValue v = parsed(prepare(*core));
         CHECK(!okv(v) && contains(err_of(v), "EMCON"));
         CHECK(okv(parsed(api(*core, R"({"cmd":"emcon","on":"N"})"))));
-        CHECK(ctl->got().empty());
+        // EMCON on revokes every grant at the controller, known to the core or not;
+        // that revoke is the only request: no ALE call was asked.
+        CHECK(ctl->got().size() == 1 && ctl->count("revoke") == 1 && contains(ctl->last("revoke"), "\"mode\":\"all\""));
     }
 
     // ---- No ALE link control, or no send channel: refused with the controller's why.

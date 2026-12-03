@@ -304,7 +304,13 @@ struct FakeController {
             else if (cmd == "grant")
                 reply = str(req, "token") == "TOK-STANDING-1" ? R"({"ok":true})"
                                                               : R"({"ok":false,"reason":"grant needs the standing prepare's token"})";
-            else if (cmd == "revoke" || cmd == "sis_payload_mode") reply = R"({"ok":true})";
+            else if (cmd == "sis_payload_mode") {
+                const auto* sap = req.get("sap");
+                const bool automatic = sap && sap->type == JsonValue::Type::Number && sap->n == 14;
+                reply = str(req, "sha256").size() == 64 && (!automatic || !str(req, "standing").empty())
+                            ? R"({"ok":true})"
+                            : R"({"ok":false,"reason":"submission metadata is incomplete"})";
+            } else if (cmd == "revoke") reply = R"({"ok":true})";
             else reply = R"({"ok":false,"reason":"not a request the core sends"})";
         }
         reply += "\n";
@@ -813,6 +819,14 @@ int main() {
         s.core->set_key_mode(au, "routing");
         CHECK(wait_for([&] { return s.state(au) == "sent"; }, 8000));
         CHECK(f.count_reqs() == b2 + 1 && f.req(b2).service == "mars" && f.req(b2).sap == 14);
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            auto metadata = std::find_if(f.json.begin(), f.json.end(), [](const JsonValue& req) {
+                return str(req, "cmd") == "sis_payload_mode" && num(req, "sap") == 14;
+            });
+            CHECK(metadata != f.json.end() && str(*metadata, "standing") == "routing" &&
+                  num(*metadata, "sap") == 14);
+        }
         // An amateur item under a mode never goes, on any SAP.
         const std::string aa = s.core->submit("FARAM", 'R', "AMATEUR AUTOMATIC", &err, SendOpts::in("amateur"));
         CHECK(!aa.empty());
