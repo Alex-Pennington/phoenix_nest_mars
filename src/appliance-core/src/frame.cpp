@@ -61,6 +61,14 @@ bool valid_id(const std::string& id) {
 }
 }  // namespace
 
+bool codec2_700c_clip(const std::string& bytes) {
+    constexpr size_t header = 7;
+    constexpr size_t frame = 4;
+    return bytes.size() > header && bytes.size() <= kMaxBody &&
+           bytes.compare(0, 3, "\xc0\xde\xc2") == 0 && bytes[5] == 8 && bytes[6] == 0 &&
+           (bytes.size() - header) % frame == 0;
+}
+
 uint32_t crc32(const void* data, size_t len, uint32_t seed) {
     if (!crc_ready) init_crc();
     uint32_t c = seed ^ 0xFFFFFFFFu;

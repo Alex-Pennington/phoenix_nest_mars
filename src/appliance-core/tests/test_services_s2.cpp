@@ -130,6 +130,27 @@ int main() {
         CHECK(modes->find("legacy") && modes->find("legacy")->payload_modes.empty());
     }
 
+    // Voice requires an explicit, ordered list of supported profiles.
+    {
+        const auto table = [](const std::string& name, const std::string& modes) {
+            return replace_all(third_table(name, true), R"("waveforms": ["110a"])",
+                               R"("waveforms": ["110a"], "voice_modes": )" + modes);
+        };
+        std::vector<std::string> r;
+        const auto modes = pna::Services::from_texts({
+            {"voice", table("voice", R"(["codec2-700c", "melpe-1200"])")},
+            {"duplicate", table("duplicate", R"(["codec2-700c", "codec2-700c"])")},
+            {"invalid", table("invalid", R"(["unknown"])")},
+            {"legacy", third_table("legacy", true)}
+        }, &r);
+        CHECK(modes->valid("voice") && modes->valid("legacy"));
+        CHECK(!modes->valid("duplicate") && !modes->valid("invalid"));
+        CHECK(r.size() == 2);
+        const std::vector<std::string> expected{"codec2-700c", "melpe-1200"};
+        CHECK(modes->find("voice") && modes->find("voice")->voice_modes == expected);
+        CHECK(modes->find("legacy") && modes->find("legacy")->voice_modes.empty());
+    }
+
     // ---- the identity columns: optional, and checked when there ------------------
     {
         // A table without them loads, and gives none; the MARS fixture's gives its words.

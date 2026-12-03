@@ -52,6 +52,7 @@ struct Service {
     std::string originator_prefix;             // messages.originator_prefix: before $CALL on FM and MSGID
     std::string channel_designator;            // messages.channel_designator: the letters after VZCZC
     std::vector<std::string> waveforms;        // radio.waveforms
+    std::vector<std::string> voice_modes;      // optional radio.voice_modes
     std::vector<std::string> payload_modes;    // optional radio.payload_modes
     std::string trim;                          // receive.trim, "" for null
     std::string park_channel;                  // receive.park_channel, "" for null (a label)

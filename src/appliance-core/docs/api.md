@@ -403,6 +403,24 @@ reports it (see Services). Clients read it here; the operator never types it:
 - `label`, `service` and `since` are null when the controller has not
   answered.
 
+### Voice clips
+
+`send_voice {to, service, profile, clip_b64}` queues one pre-encoded voice
+clip and returns its message `id`. The available send profile is
+`codec2-700c`. It requires both the service's voice permission and its
+`1200S` data bearer. The clip must be a complete Codec2 700C container.
+The key goes through the normal operator confirmation and controller
+checks. This profile sends without ARQ, and `sent` indicates a local
+key result.
+
+
+`voice_audio {id, from_sample, max_samples}` reads decoded speech for
+a received message with a controller voice reception. The core resolves
+the service and the controller's boot and sequence from that reception.
+Offsets count samples, and the maximum request is 16,000 samples. The
+reply carries base64 mono signed 16-bit PCM in `pcm`, plus `rate`,
+`channels`, `seconds`, `next_sample` and `done`.
+
 ## Services
 
 **Layers** (MIL-STD-187-721D, with the terms of MIL-STD-188-141B Appendix D, as
@@ -436,6 +454,11 @@ the fixture tables shipped by the loader's tests. The core names no service in c
 a service is valid when it has a table, and a value no table defines is refused, never treated
 as MARS. Alex's hard rule stands: there is no forward or auto-copy route between services, ever.
 **Routing is the only guard between services.** Nothing else refuses a message for its service.
+
+A service row in `services_list` carries `voice_modes` in the order of
+the optional `radio.voice_modes` list. It is empty when omitted. These
+are configured permissions. Compose currently offers only pre-encoded
+Codec2 700C clips on the 1200S bearer.
 
 The tables have no sideband column: all digital traffic is USB. A table that still carries
 `radio.default_sideband` is refused whole, "unknown key radio.default_sideband", as

@@ -437,6 +437,16 @@ int main() {
             CHECK(parse_json(reception_json(reception_none("mars", kHeardNoAnswer)), n) && str(n, "report") == "none" &&
                   str(n, "waveform") == "110A (assumed)" && str(n, "why") == kHeardNoAnswer);
         }
+        {
+            const std::string metadata = R"(,"waveform":"110A","mode":"1200S","voice":{"profile":"codec2-700c","seconds":0.04})";
+            const auto voice = heard({entry(7, "BENCHBOOT", "test", "voice-bench", 1, metadata)});
+            JsonValue report;
+            CHECK(voice.size() == 1 && parse_json(reception_json(reception_of(voice[0])), report));
+            const auto* audio = report.get("voice");
+            CHECK(audio && str(*audio, "profile") == "codec2-700c" && str(*audio, "boot") == "BENCHBOOT" &&
+                  audio->get("seq") && audio->get("seq")->n == 7 && audio->get("seconds") &&
+                  audio->get("seconds")->n == 0.04);
+        }
         // At start the newest delivered seq is the floor: an older entry is never taken.
         {
             HeardMatcher m;
