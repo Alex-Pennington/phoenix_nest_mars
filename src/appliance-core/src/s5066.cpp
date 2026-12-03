@@ -162,6 +162,10 @@ bool parse(const std::string& p, Prim& o) {
         o.data = p.substr(at, size);
         return true;
     }
+    case kManagementIndication:
+        if (n < 3 || u8(p, 1) != kLocalSent) return false;
+        o.data = p.substr(2);
+        return true;
     case kUnidataRequestConfirm:
     case kUnidataRequestRejected: {
         // type, (reason|)sap, dst(4), size(2), data part
@@ -176,6 +180,11 @@ bool parse(const std::string& p, Prim& o) {
     default:
         return false;
     }
+}
+
+std::string local_sent(const std::string& data) {
+    std::string p{static_cast<char>(kManagementIndication), static_cast<char>(kLocalSent)};
+    return wrap(p + data);
 }
 
 std::string bind_request(uint8_t sap, uint8_t rank, const ServiceType& st) {

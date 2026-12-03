@@ -357,7 +357,7 @@ compose::Draft draft_of(std::map<std::string, std::string>& req, const std::set<
     d.procedure = req["procedure"];
     for (auto& kv : req)
         if (kv.first != "cmd" && kv.first != "template" && kv.first != "procedure" && kv.first != "service" &&
-            kv.first != "world" && kv.first != "radio_channel" && kv.first != "payload_mode" && !also_skip.count(kv.first))
+            kv.first != "world" && kv.first != "radio_channel" && kv.first != "payload_mode" && kv.first != "transport" && !also_skip.count(kv.first))
             d.values[kv.first] = kv.second;
     return d;
 }
@@ -470,6 +470,7 @@ std::string draft_service(Core& core, std::map<std::string, std::string>& req) {
 std::string compose_check(Core& core, std::map<std::string, std::string>& req) {
     std::string refusal;
     const std::string service = draft_service(core, req);
+    if (const auto why = core.transport_refusal(req["transport"]); !why.empty()) return error_reply(why);
     if (const auto why = core.payload_mode_refusal(service, req["payload_mode"]); !why.empty()) return error_reply(why);
     compose::Context ctx = compose_ctx(core, service, &refusal);
     if (!refusal.empty()) return error_reply(refusal);
@@ -512,6 +513,8 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
     // The route function, before the form is checked: a crossing is refused.
     const std::string service = req["service"], radio_channel = req["radio_channel"];
     const std::string payload_mode = req["payload_mode"];
+    const std::string transport = req["transport"];
+    if (const auto why = core.transport_refusal(transport); !why.empty()) return error_reply(why);
     for (auto& t : split_targets(req["to_station"]))
         if (Route rt = core.route_for(service, t, radio_channel); !rt.ok) return error_reply(rt.refusal);
     compose::Draft d = draft_of(req, {"sign", "hold"});
@@ -599,12 +602,14 @@ std::string compose_send(Core& core, std::map<std::string, std::string>& req) {
             sent_text = out;
             SendOpts opts = SendOpts::in(service, radio_channel, r.procedure);
             opts.payload_mode = payload_mode;
+            opts.transport = transport;
             id = core.submit_codress(t, r.prec, out, r.message, r.codress_key, &e,
                                      opts);
         } else {
             SendOpts o = SendOpts::in(service, radio_channel, r.procedure);
             o.held = req["hold"] == "Y";
             o.payload_mode = payload_mode;
+            o.transport = transport;
             if (r.procedure == "PLAIN") o.link = "plain";
             id = core.submit(t, r.prec, r.message, &e, o);
         }
@@ -3013,6 +3018,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
             .field("sending", s.sending)
             .field("queued", s.counts.queued)
             .field("sent", s.counts.sent)
+            .field("delivered", s.counts.delivered)
             .field("acked", s.counts.acked)
             .field("failed", s.counts.failed)
             .field("received", s.counts.received)

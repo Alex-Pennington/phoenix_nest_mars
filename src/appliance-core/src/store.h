@@ -41,6 +41,7 @@ struct Message {
     // the channel it was heard on. "" is no service, never read as MARS.
     std::string world;
     std::string channel;  // the channel the operator picked for a send ("" none)
+    std::string transport;  // explicit ARQ or non-ARQ, empty for automatic selection
     std::string payload_mode;  // chosen at compose, or empty for the controller default
     std::string resend_of; // original outbound row of a whole-message retransmit
     std::string link;     // "plain": sent as the text alone (PLAIN); "" the station's link format
@@ -55,7 +56,7 @@ struct Event {
 };
 
 struct QueueCounts {
-    int queued = 0, sending = 0, sent = 0, acked = 0, failed = 0, received = 0;
+    int queued = 0, sending = 0, sent = 0, delivered = 0, acked = 0, failed = 0, received = 0;
     int unacked = 0, held = 0, cancelled = 0, overheard = 0, garbled = 0, unverified = 0, written = 0;
     // Transport, beside the link states (docs/api.md, status): messages of ours
     // with a QSL receipt back, and unacked ones with none (the operator's count).
@@ -109,7 +110,7 @@ public:
     int requeue_interrupted();
     // Went out whole: state sent, one more send, and the time an ack is due
     // (0: none is expected).
-    void mark_sent(const std::string& id, int64_t ack_due);
+    void mark_sent(const std::string& id, int64_t ack_due, bool delivered = false);
     // Written to the outbox as `burst`, not on the air yet (the write-back),
     // for `channel` (the designator the core sent it on; "" for none). A new
     // burst has not been asked of gale-key yet.
@@ -119,7 +120,7 @@ public:
         std::string id, dst, world, state, burst, channel;
         std::string mode;  // the standing mode of an automatic send; "" for the operator's own
         bool asked = false;
-        std::string payload_mode;
+        std::string payload_mode, transport;
     };
     std::optional<KeyRow> key_row(const std::string& id);
     // Written bursts of automatic sends not yet asked of gale-key, oldest first.

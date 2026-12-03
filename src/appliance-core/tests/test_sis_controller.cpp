@@ -304,7 +304,7 @@ struct FakeController {
             else if (cmd == "grant")
                 reply = str(req, "token") == "TOK-STANDING-1" ? R"({"ok":true})"
                                                               : R"({"ok":false,"reason":"grant needs the standing prepare's token"})";
-            else if (cmd == "revoke") reply = R"({"ok":true})";
+            else if (cmd == "revoke" || cmd == "sis_payload_mode") reply = R"({"ok":true})";
             else reply = R"({"ok":false,"reason":"not a request the core sends"})";
         }
         reply += "\n";
@@ -327,8 +327,11 @@ struct FakeController {
         last.insert(last.begin(), e.str());
         // As the controller's SIS server: a copy of the U_PDU, its first 2048 bytes.
         const std::string part = r.p.data.substr(0, 2048);
-        const std::string out = confirm ? s5066::unidata_confirm(r.sap, s5066::kBroadcastAddress, part)
-                                        : s5066::unidata_rejected(reason, r.sap, s5066::kBroadcastAddress, part);
+        std::string out;
+        if (!confirm) out = s5066::unidata_rejected(reason, r.sap, s5066::kBroadcastAddress, part);
+        else if (r.p.service.tx_mode == s5066::kArq)
+            out = s5066::unidata_confirm(r.sap, s5066::kBroadcastAddress, part);
+        else out = s5066::local_sent(r.p.data);
         (void)::send(r.fd, out.data(), out.size(), MSG_NOSIGNAL);
         r.answered = true;
     }
@@ -672,26 +675,40 @@ int main() {
         }
 
         // ---- ARQ while the controller's status.linked says it for the message's station: mode 1, client
-        // confirm; the confirm is delivered, and the message is sent as before (the message engine is unchanged)
+        // The ARQ request is written until the SIS delivery confirmation arrives.
         {
             std::lock_guard<std::mutex> g(f.mu);
             f.linked = R"([{"radio":"ft897d","service":"amateur","to":"FARAM","role":"caller","arq":true},)"
                        R"({"radio":"ft897d","service":"amateur","to":"OTHER","role":"caller","arq":false}])";
         }
-        f.mode = "confirm";
+        f.mode = "hold";
         const size_t r0 = f.count_reqs();
         const std::string aq = s.written("FARAM", "ARQ ON THE LINK", "amateur");
         s.y(aq);
-        CHECK(wait_for([&] { return s.state(aq) == "sent"; }, 5000));
-        CHECK(f.count_reqs() == r0 + 1);
+        CHECK(wait_for([&] { return f.count_reqs() == r0 + 1; }, 5000));
+        const auto arq = f.req(r0);
+        const auto local = s5066::local_sent(arq.p.data);
+        CHECK(::send(arq.fd, local.data(), local.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(local.size()));
+        CHECK(wait_for([&] {
+            return has(s.events_text(), "an answer for no request waiting");
+        }, 5000));
+        CHECK(s.state(aq) == "written");
+        CHECK(f.answer_one(true));
+        CHECK(wait_for([&] { return s.state(aq) == "delivered"; }, 5000));
         CHECK(f.req(r0).p.service.tx_mode == s5066::kArq && f.req(r0).p.service.confirm == s5066::kClientConfirm);
         CHECK(has(s.events_text(), "goes with ARQ: the controller's 5066 node, on the ALE link to FARAM"));
         CHECK(has(s.events_text(), "5066 ARQ confirmed the link transfer"));
         // another station, or a link the controller does not say ARQ for: non-ARQ, as before
         const std::string nq = s.written("OTHER", "NOT ARQ", "amateur");
         s.y(nq);
+        CHECK(wait_for([&] { return f.count_reqs() == r0 + 2; }, 5000));
+        const auto plain = f.req(r0 + 1);
+        CHECK(plain.p.service.tx_mode == s5066::kNonArqBroadcast);
+        const auto confirm = s5066::unidata_confirm(plain.sap, s5066::kBroadcastAddress, plain.p.data);
+        CHECK(::send(plain.fd, confirm.data(), confirm.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(confirm.size()));
+        CHECK(s.state(nq) == "written");
+        CHECK(f.answer_one(true));
         CHECK(wait_for([&] { return s.state(nq) == "sent"; }, 5000));
-        CHECK(f.count_reqs() == r0 + 2 && f.req(r0 + 1).p.service.tx_mode == s5066::kNonArqBroadcast);
         {
             std::lock_guard<std::mutex> g(f.mu);
             f.linked = "[]";

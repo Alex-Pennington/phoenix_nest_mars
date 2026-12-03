@@ -167,6 +167,13 @@ void Core::stop() {
     modem_->stop();
 }
 
+std::string Core::transport_refusal(const std::string& transport) const {
+    if (transport.empty()) return {};
+    if (transport != "arq" && transport != "non-arq") return "transport must be arq or non-arq";
+    if (!sis_link()) return "transport selection requires the station controller";
+    return {};
+}
+
 std::string Core::payload_mode_refusal(const std::string& service, const std::string& mode) const {
     if (mode.empty()) return {};
     auto tables = std::atomic_load(&services_);
@@ -195,6 +202,7 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     // The one route function: the message's service, or the crossing refused.
     Route rt = route_for(o.service, to, o.channel, o.route_service);
     if (!rt.ok) return fail(rt.refusal);
+    if (const auto why = transport_refusal(o.transport); !why.empty()) return fail(why);
     if (const auto why = payload_mode_refusal(rt.service, o.payload_mode); !why.empty()) return fail(why);
     // The service's cipher lock: no enciphered traffic, and no format
     // enciphered by definition, in a service locked to plaintext. The format
@@ -218,6 +226,7 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     m.channel = o.channel;
     m.link = o.link;
     m.payload_mode = o.payload_mode;
+    m.transport = o.transport;
     m.id = cfg_.station + "-" + std::to_string(store_.next_seq());
     m.direction = "out";
     m.src = source;
@@ -1071,7 +1080,9 @@ void Core::set_gale_key(std::shared_ptr<GaleKey> g) {
     // link = controller: the SIS answer is the result (docs/api.md, Transmit).
     gk_->set_sis_result([this](const std::string& burst, SisOutcome outcome, const std::string& why) {
         if (outcome == SisOutcome::unknown) handle_key_unknown(burst, why);
-        else handle_key_result(burst, outcome == SisOutcome::keyed, why, "the station controller");
+        else handle_key_result(burst, outcome == SisOutcome::keyed || outcome == SisOutcome::delivered,
+                               why, "the station controller",
+                               outcome == SisOutcome::delivered, outcome == SisOutcome::undelivered);
     });
     // link = controller: received traffic comes up as S_UNIDATA_INDICATION
     // (docs/api.md, Keying), from the link's thread with no lock held.
@@ -1132,7 +1143,7 @@ bool Core::key_item(const std::string& msg_id, const std::string& burst, KeyItem
         return false;
     }
     if (!key_checks(*r, error)) return false;
-    it = KeyItem{r->id, r->burst, r->world, r->channel, r->dst, false, r->payload_mode};
+    it = KeyItem{r->id, r->burst, r->world, r->channel, r->dst, false, r->payload_mode, r->transport};
     if (const Services* sv = services())
         if (const Service* t = sv->find(r->world)) it.station_id = t->station_id;
     return true;
@@ -1312,7 +1323,7 @@ void Core::key_automatic() {
         }
         key_queued_.insert(r.id);
         gk_->key_standing(
-            KeyItem{r.id, r.burst, r.world, r.channel, r.dst, false, r.payload_mode}, r.mode,
+            KeyItem{r.id, r.burst, r.world, r.channel, r.dst, false, r.payload_mode, r.transport}, r.mode,
             [this, mode = r.mode](const KeyItem& it) {
                 std::lock_guard<std::mutex> g(mu_);
                 key_queued_.erase(it.msg_id);
@@ -1351,7 +1362,8 @@ void Core::no_grant_for(const std::string& service, const std::string& why) {
                     " any more; the operator's y turns it on again");
 }
 
-void Core::handle_key_result(const std::string& burst, bool keyed, const std::string& why, const std::string& by) {
+void Core::handle_key_result(const std::string& burst, bool keyed, const std::string& why, const std::string& by,
+                             bool delivered, bool undelivered) {
     std::lock_guard<std::mutex> g(mu_);
     auto id = store_.id_by_burst(burst);
     auto m = id ? store_.get(*id) : std::nullopt;
@@ -1369,7 +1381,8 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     // From the station controller a keyed result's why names the channel it keyed on.
     const bool sis = by != "gale-key";
     const std::string kd = "keyed by " + by + (sis && keyed && !why.empty() ? " on " + why : std::string());
-    const std::string said = keyed ? kd : "not keyed by " + by + ": " + (why.empty() ? "no reason given" : why);
+    const std::string failure = undelivered ? "ARQ delivery failed" : "not keyed";
+    const std::string said = keyed ? kd : failure + " by " + by + ": " + (why.empty() ? "no reason given" : why);
     // Every key the core is told of counts toward the hourly room (docs/api.md,
     // status `cap`, source `keyed`), whatever state its message is in now.
     if (keyed) {
@@ -1395,7 +1408,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     // A message failed as "result unknown" is still this burst's, and its
     // result was never known: an answer that comes late for it decides it.
     const bool unknown = m->state == "failed" && m->last_error == kSisResultUnknown;
-    if (m->state != "written" && !unknown) {
+    if (m->state != "written" && !(delivered && m->state == "acked") && !unknown) {
         log(m->id, burst + " " + said + " (it is " + m->state + " now, so nothing changes)");
         return;
     }
@@ -1411,16 +1424,17 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
                         " OFF: gale-key holds no grant for it any more; the operator's y turns it on again");
         }
         no_grant_for(m->world, why);
-        store_.set_state(m->id, "failed", "not keyed: " + (why.empty() ? by + " gave no reason" : why));
+        store_.set_state(m->id, "failed", failure + ": " + (why.empty() ? by + " gave no reason" : why));
         log(m->id, burst + " " + said + "; failed (requeue to try again)");
         return;
     }
     const bool plain = m->link == "plain" || (!is_broadcast(m->dst) && store_.link_format(m->dst) == "plain");
     const bool cp_chat = plain && m->body.compare(0, 5, "chat|") == 0;
-    const bool awaits = !is_broadcast(m->dst) && cfg_.send_acks && (!plain || cp_chat);
-    store_.mark_sent(m->id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0);
+    const bool awaits = !delivered && !is_broadcast(m->dst) && cfg_.send_acks && (!plain || cp_chat);
+    store_.mark_sent(m->id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0, delivered);
     // The Transport ack clock (QSL, resend) starts here, at the key's result.
-    if (is_broadcast(m->dst)) log(m->id, burst + " " + kd + ": sent to all stations, no ack expected");
+    if (delivered) log(m->id, burst + " delivered by 5066 ARQ");
+    else if (is_broadcast(m->dst)) log(m->id, burst + " " + kd + ": sent to all stations, no ack expected");
     else if (plain && !cp_chat) log(m->id, burst + " " + kd + ": sent as plain text; this link has no ack on the air");
     else log(m->id, burst + " " + kd + (awaits ? ": sent, waiting for ack" : ": sent"));
 }
@@ -1703,7 +1717,7 @@ void Core::handle_rx(const std::string& bytes) {
         if (f.type == FrameType::Ack) {
             auto m = store_.get(f.id);
             if (m && m->direction == "out" && m->dst == f.src) {
-                if (m->state != "acked") {
+                if (m->state != "acked" && m->state != "delivered") {
                     store_.set_state(f.id, "acked");
                     log(f.id, "acked by " + f.src);
                 }
@@ -2314,7 +2328,7 @@ void Core::plain_unit(const std::string& raw, bool complete) {
         }
         heard(m->dst);
         if (r.kind == acp201::CpReply::Kind::Ack) {
-            if (m->state != "acked") {
+            if (m->state != "acked" && m->state != "delivered") {
                 store_.set_state(m->id, "acked");
                 log(m->id, "acked by " + m->dst + (r.from.empty() ? "" : " via " + r.from));
             }

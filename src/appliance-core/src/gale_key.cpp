@@ -1273,7 +1273,12 @@ void GaleKey::set_sis(std::shared_ptr<SisControllerLink> sis) {
         [this](const SisSend& s, SisControllerLink::End end, uint8_t, const std::string& why, bool late) {
             // No answer in time, or a drop: it may have been keyed, so status.last decides.
             if (end == SisControllerLink::End::unanswered) unanswered(s.burst, s.msg_id, s.sha256, why);
-            else on_sis(s.burst, s.msg_id, s.sha256, end == SisControllerLink::End::confirmed, why, late);
+            else {
+                SisOutcome result = s.arq ? SisOutcome::undelivered : SisOutcome::refused;
+                if (end == SisControllerLink::End::confirmed) result = SisOutcome::delivered;
+                if (end == SisControllerLink::End::sent) result = SisOutcome::keyed;
+                on_sis(s.burst, s.msg_id, s.sha256, result, why, late);
+            }
         },
         [this](const std::string& text) { note("", text); },
         // Every bind, the first and each reconnect: what is unsettled is looked up now.
@@ -1454,12 +1459,11 @@ void GaleKey::settle_pass() {
                         break;
                     }
             const std::string result = e ? text_of(*e, "result") : std::string();
-            if (result == "keyed" || result == "delivered") {
-                // The controller's ARQ result applies to the linked station.
+            if (result == "keyed") {
                 decided = true;
                 v.outcome = SisOutcome::keyed;
                 v.why = no_frequency(text_of(*e, "channel"));
-                v.how = result == "delivered" ? "its 5066 ARQ status confirms the link transfer" : "its status says keyed";
+                v.how = "its status says keyed";
             } else if (result == "refused") {
                 decided = true;
                 v.outcome = SisOutcome::refused;
@@ -1636,13 +1640,14 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
         auto frames = fp.feed(bytes);
         s.priority = frames.size() == 1 ? s5066::priority_for(frames.front().prec) : 0;
     }
-    s.arq = linked_arq(it.service, it.to);
+    s.arq = it.transport == "arq" || (it.transport.empty() && linked_arq(it.service, it.to));
+    if (s.arq) s.arq_peer = it.to;
     std::string why;
     const auto metadata = [this, &s](uint8_t sap, std::string* error) {
         JsonWriter w;
         w.begin_object().field("cmd", "sis_payload_mode").field("service", s.service)
             .field("sap", static_cast<int>(sap)).field("sha256", s.sha256)
-            .field("payload_mode", s.payload_mode).end_object();
+            .field("payload_mode", s.payload_mode).field("arq_peer", s.arq_peer).end_object();
         const auto reply = ask_within(w.str(), 2000);
         if (!reply.ok && error)
             *error = reply.reason.empty() ? "the controller did not accept payload mode metadata" : reply.reason;
@@ -1658,8 +1663,9 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, bool automatic, const std::s
     return r;
 }
 
-void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const std::string& sha256, bool confirmed,
+void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const std::string& sha256, SisOutcome outcome,
                      const std::string& why, bool late) {
+    const bool success = outcome == SisOutcome::keyed || outcome == SisOutcome::delivered;
     if (late) {
         // Its own answer after all: nothing more is read from status for it.
         {
@@ -1669,19 +1675,17 @@ void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const 
                              unsettled_.end());
         }
         note(msg_id, burst + ": its SIS answer came late, after the core stopped waiting for it: " +
-                         (confirmed ? "a confirm" : "a reject") + ", for this frame and no later one of the same bytes");
+                         (success ? "a successful result" : "a reject") + ", for this frame and no later one of the same bytes");
     }
     // The controller's sentence is in status.last under the frame's sha256,
     // because SIS carries only a reason code (station-controller.md, part 3).
-    std::string said = confirmed ? std::string() : why, channel;
+    std::string said = success ? std::string() : why, channel;
     GaleKeyReply st = status();
     if (const JsonValue* last = member(st.body, "last"); st.answered && last && last->is_array())
         for (auto& e : last->arr)
             if (text_of(e, "sha256") == sha256) {
                 channel = no_frequency(text_of(e, "channel"));
-                if (!confirmed && !text_of(e, "why").empty()) said = no_frequency(text_of(e, "why"));
-                if (confirmed && text_of(e, "result") == "delivered")
-                    note(msg_id, burst + ": 5066 ARQ confirmed the link transfer");
+                if (!success && !text_of(e, "why").empty()) said = no_frequency(text_of(e, "why"));
                 break;
             }
     SisResult f;
@@ -1689,7 +1693,8 @@ void GaleKey::on_sis(const std::string& burst, const std::string& msg_id, const 
         std::lock_guard<std::mutex> g(mu_);
         f = sis_result_;
     }
-    if (f) f(burst, confirmed ? SisOutcome::keyed : SisOutcome::refused, confirmed ? channel : said);
+    if (outcome == SisOutcome::delivered) note(msg_id, burst + ": 5066 ARQ confirmed the link transfer");
+    if (f) f(burst, outcome, success ? channel : said);
 }
 
 }  // namespace pna

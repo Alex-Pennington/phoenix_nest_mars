@@ -256,6 +256,7 @@ Transport ("A receipt back: `receipted`", under `list, get`):
 
 - `receipted`: messages of ours whose QSL receipt came back, whatever their
   state.
+- `delivered` counts outgoing messages confirmed by 5066 ARQ. `sent` counts locally transmitted messages in that state.
 - `unacked_not_receipted`: `unacked` messages with no receipt back. This is
   the count an operator acts on. A next-hop receipt stops retries of that copy.
 
@@ -3117,12 +3118,14 @@ standing mode the core holds, it hands the frame down unopened over STANAG 5066 
 section). The controller builds the 110A burst, orders gale-key, and answers the frame on SIS.
 That answer is the result:
 
-- `S_UNIDATA_REQUEST_CONFIRM`: keyed, not delivered. Nothing below the core knows whether a
-  station heard it. The message becomes `sent`, and its Transport ack clock (QSL, the resend
-  queue) starts then. When it runs out, the operator's message becomes `unacked`, not written
-  again (see States). With ARQ (below, "ARQ on the ALE link"), the message still
-  becomes `sent`. When the controller reports its ARQ transfer result, the core
-  logs "5066 ARQ confirmed the link transfer".
+- `S_UNIDATA_REQUEST_CONFIRM` confirms ARQ delivery to the far SIS client
+  (STANAG 5066 Edition 3 Annex A §A.2.1.7, Figure A-43(a)). A matching
+  confirmation changes the message to `delivered`. An operator QSL receipt
+  is recorded separately.
+- The local non-ARQ transmission result is `S_MANAGEMENT_MSG_INDICATION`,
+  message type 1, with the complete U_PDU as its body on the bound socket
+  (Annex A §A.2.2.19, Figure A-19). This changes the message to `sent` and
+  starts the Transport ACK clock when applicable. It carries no delivery evidence.
 - `S_UNIDATA_REQUEST_REJECTED`: not keyed. The message becomes `failed`, shown to the operator as
   "not keyed: why". `why` is the controller's sentence, read from its `status.last` under the
   frame's sha256, because SIS carries only a reason code.
@@ -3209,17 +3212,16 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   is no limit, and the answer is then waited for until it comes or the connection drops. Stage 1 makes no link, and the frame's
   header names the addressee, as on every path. Priority comes from the precedence, as in that
   document, and the time to live is `s5066-ttl` (600 s).
-- **ARQ on the ALE link.** While the controller's `status.linked` has an entry for the message's
-  service whose `to` is the message's station and whose `arq` is true, the request asks for ARQ
-  instead: transmission mode ARQ (0001), client delivery confirmation (10), in order (Figure
-  A-29). `arq` is true only while the controller's STANAG 5066 node (greybeard-ale
-  docs/station-controller.md, "The 5066 node") would take the message to that station's node on the
-  link now. The destination address stays the all-stations address: the core holds no 5066 node
-  address, and the controller names the far node from the station its ALE link reaches. Its
-  confirm comes when the far station's client has the message (A.2.1.7), and its `status.last`
-  says `delivered`. A reject is a reject, as above. With no such entry, or a controller that does
-  not answer the status read, the request is non-ARQ, as above. The core reads `status.linked`
-  once per request, at the submit.
+- **ARQ on the ALE link.** Compose accepts an optional `transport` field in
+  `compose_check` and `compose_send`. `arq` requires ARQ for this message,
+  and `non-arq` requests the local transmission service. If omitted, the
+  existing selection uses ARQ while `status.linked` offers it for the recipient
+  and service. An explicit selection is kept with the message through keying.
+  An ARQ request uses ARQ (0001), client delivery confirmation (10), and
+  in-order delivery (Annex A Figure A-29). The controller resolves the remote
+  5066 node from the active ALE link, and checks the intended peer against that
+  link at submission. A missing or different link rejects the ARQ request.
+  Non-ARQ uses no delivery confirmation.
 - **At most the bound MTU.** The MTU comes from S_BIND_ACCEPTED on the message's service
   socket: Annex A A.2.1.3 (7) says 2048 bytes for a general-purpose node, but the controller
   may give a different value. The core never cuts a frame into pieces on this link, because

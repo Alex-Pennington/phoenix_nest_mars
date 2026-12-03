@@ -114,6 +114,7 @@ struct SendOpts {
     std::string route_service;  // the service of the routing rule it goes on ("" none)
     std::string format;         // its compose format (procedure id), checked against the service's cipher lock ("" not named)
     std::string resend_of;      // original outbound ID for a whole-message retransmit
+    std::string transport;
     std::string payload_mode;  // empty leaves the mode to the controller
     bool enciphered = false;    // codress: only in a service whose table allows encryption
     static SendOpts in(std::string service, std::string channel = "", std::string format = "") {
@@ -159,6 +160,7 @@ public:
     // Queues a message. Returns its id, or an empty string with *error set.
     // Its service comes from the one route function (route.h): the
     // destination's book entry, else o.service; a crossing is refused.
+    std::string transport_refusal(const std::string& transport) const;
     std::string payload_mode_refusal(const std::string& service, const std::string& mode) const;
     std::string submit(const std::string& to, char prec, const std::string& body, std::string* error,
                        const SendOpts& o = SendOpts());
@@ -424,7 +426,7 @@ private:
     // refused it (failed, with why).
     // by names who keyed it, for the log ("gale-key", "the station controller").
     void handle_key_result(const std::string& burst, bool keyed, const std::string& why,
-                           const std::string& by = "gale-key");
+                           const std::string& by = "gale-key", bool delivered = false, bool undelivered = false);
     // link = controller: a frame handed down whose result the controller's
     // status does not give (gale_key.h, settle). The message fails with why,
     // never as "not keyed": it may have been.
