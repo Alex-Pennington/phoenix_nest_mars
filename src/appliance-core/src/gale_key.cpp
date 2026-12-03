@@ -290,6 +290,15 @@ std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
         x.carrier_utc = label_only(text_of(e, "carrier_utc"));
         x.last_data_utc = label_only(text_of(e, "last_data_utc"));
         x.no_carrier_utc = label_only(text_of(e, "no_carrier_utc"));
+        if (const auto* voice = member(e, "voice"); voice && x.waveform == "110A" &&
+            num(*voice, "seconds", &v) && v > 0 && v <= 120) {
+            const auto profile = text_of(*voice, "profile");
+            if ((profile == "codec2-700c" && x.mode == "1200S") ||
+                (profile == "melpe-600" && x.mode == "600S") ||
+                (profile == "melpe-1200" && x.mode == "1200S") ||
+                (profile == "melpe-2400" && x.mode == "2400S"))
+                x.voice = VoiceReception{profile, x.boot, x.seq, v};
+        }
         out.push_back(std::move(x));
     }
     return out;
@@ -297,6 +306,7 @@ std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
 
 Reception reception_of(const HeardEntry& e) {
     Reception r;
+    r.voice = e.voice;
     r.report = "controller";
     r.service = e.service;
     r.channel = e.channel;
@@ -343,6 +353,10 @@ std::string reception_json(const Reception& r) {
     else w.field_null("quality_db").field("quality_note", kNoQuality);
     text("start_utc", r.start_utc);
     text("end_utc", r.end_utc);
+    if (r.voice) {
+        w.begin_object("voice").field("profile", r.voice->profile).field("boot", r.voice->boot)
+            .field("seq", r.voice->seq).raw("seconds", std::to_string(r.voice->seconds)).end_object();
+    }
     w.end_object();
     return w.str();
 }

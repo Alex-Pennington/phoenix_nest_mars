@@ -178,7 +178,11 @@ std::string Core::payload_mode_refusal(const std::string& service, const std::st
     if (mode.empty()) return {};
     auto tables = std::atomic_load(&services_);
     const Service* table = tables ? tables->find(service) : nullptr;
-    if (!table || std::find(table->payload_modes.begin(), table->payload_modes.end(), mode) == table->payload_modes.end())
+    const auto voice_rate = melpe_mode_rate(mode);
+    const bool offered = table && (voice_rate.empty()
+        ? std::find(table->payload_modes.begin(), table->payload_modes.end(), mode) != table->payload_modes.end()
+        : std::find(table->voice_modes.begin(), table->voice_modes.end(), "melpe-" + voice_rate) != table->voice_modes.end());
+    if (!offered)
         return "payload mode is not offered by the message's service";
     if (!sis_link()) return "a payload mode requires the station controller";
     return {};
@@ -203,6 +207,10 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     Route rt = route_for(o.service, to, o.channel, o.route_service);
     if (!rt.ok) return fail(rt.refusal);
     if (const auto why = transport_refusal(o.transport); !why.empty()) return fail(why);
+    const auto voice_rate = melpe_mode_rate(o.payload_mode);
+    if (!voice_rate.empty() && (o.transport != "non-arq" || o.link != "plain" ||
+                               melpe_clip_rate(body) != voice_rate))
+        return fail("a digital voice mode requires a matching MELPe clip sent without ARQ");
     if (const auto why = payload_mode_refusal(rt.service, o.payload_mode); !why.empty()) return fail(why);
     // The service's cipher lock: no enciphered traffic, and no format
     // enciphered by definition, in a service locked to plaintext. The format
@@ -1636,7 +1644,9 @@ void Core::sis_in(const SisIndication& in) {
     d.service = in.service;
     d.live = true;  // its reception report comes from the controller's status (GaleKey::set_sis_heard)
     guarded("decode", [&] { decode_in(d); });
-    guarded("receive", [&] { handle_rx(d.bytes); });
+    // A complete MELPe container is speech, not a stream of message frames.
+    if (melpe_clip_rate(d.bytes).empty())
+        guarded("receive", [&] { handle_rx(d.bytes); });
 }
 
 void Core::handle_rx(const std::string& bytes) {

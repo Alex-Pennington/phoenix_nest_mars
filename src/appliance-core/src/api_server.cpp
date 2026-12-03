@@ -96,6 +96,7 @@ void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
 }
 
 void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for_link = false) {
+    const auto voice_rate = m.direction == "out" ? melpe_clip_rate(m.body) : "";
     w.begin_object()
         .field("id", m.id)
         .field("direction", m.direction)
@@ -112,7 +113,8 @@ void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for
         .field("world", m.world)
         .field("created_at", static_cast<long long>(m.created_at))
         .field("updated_at", static_cast<long long>(m.updated_at))
-        .field("body", m.body);
+        .field("body", !voice_rate.empty() ? "MELPe " + voice_rate + " speech" :
+                       m.direction == "out" && codec2_700c_clip(m.body) ? "Codec2 700C speech" : m.body);
     if (!m.last_error.empty()) w.field("last_error", m.last_error);
     if (waiting_for_link) w.field("waiting_for_link", true);
     // The QSL receipt back (Transport, docs/api.md "A receipt back"): apart
@@ -3236,6 +3238,65 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         return w.str();
     }
 
+    if (cmd == "send_voice") {
+        const auto& service = req["service"];
+        const auto& profile = req["profile"];
+        const auto* services = core.services();
+        const auto* table = services ? services->find(service) : nullptr;
+        if (!table || std::find(table->voice_modes.begin(), table->voice_modes.end(), profile) == table->voice_modes.end())
+            return error_reply("voice profile is not offered by the message's service");
+        bool valid_base64 = false;
+        const auto clip = filemsg::base64_decode_or_empty(req["clip_b64"], &valid_base64);
+        const bool codec2 = profile == "codec2-700c";
+        const auto rate = codec2 ? std::string{} : melpe_clip_rate(clip);
+        if (!valid_base64 || (codec2 ? !codec2_700c_clip(clip) : rate.empty() || profile != "melpe-" + rate))
+            return error_reply("a complete clip matching the selected voice profile is required");
+        SendOpts opts = SendOpts::in(service);
+        opts.payload_mode = codec2 ? "1200S" : rate + "V";
+        opts.transport = "non-arq";
+        opts.link = "plain";
+        std::string err;
+        const auto id = core.submit(req["to"], 'R', clip, &err, opts);
+        if (id.empty()) return error_reply(err);
+        JsonWriter response;
+        return response.begin_object().field("ok", true).field("id", id).end_object().str();
+    }
+
+    if (cmd == "voice_audio") {
+        auto source = core.reception(req["id"]);
+        auto* controller = core.gale_key();
+        JsonValue report;
+        if (!controller || !source || !parse_json(source->block, report))
+            return error_reply("no live speech for this message");
+        const auto* voice = report.get("voice");
+        const auto* service = report.get("service");
+        const auto* boot = voice ? voice->get("boot") : nullptr;
+        const auto* seq = voice ? voice->get("seq") : nullptr;
+        if (!boot || boot->type != JsonValue::Type::String || !seq || seq->type != JsonValue::Type::Number ||
+            !service || service->type != JsonValue::Type::String)
+            return error_reply("no live speech for this message");
+        int start, count;
+        try {
+            size_t n;
+            start = std::stoi(req["from_sample"], &n);
+            if (n != req["from_sample"].size()) return error_reply("invalid speech sample range");
+            count = std::stoi(req["max_samples"], &n);
+            if (n != req["max_samples"].size() || start < 0 || count < 1 || count > 16000)
+                return error_reply("invalid speech sample range");
+        } catch (const std::exception&) {
+            return error_reply("invalid speech sample range");
+        }
+        JsonWriter request;
+        request.begin_object().field("cmd", "voice_audio").field("service", service->s).field("boot", boot->s)
+            .raw("seq", json_text(*seq)).field("from_sample", start).field("max_samples", count).end_object();
+        auto reply = controller->ask_within(request.str(), kControllerTimeoutMs);
+        if (!reply.ok) return error_reply(reply.reason.empty() ? "live speech could not be read" : no_frequency(reply.reason));
+        JsonWriter response;
+        response.begin_object().field("ok", true);
+        for (const char* key : {"pcm", "rate", "channels", "seconds", "next_sample", "done"})
+            if (auto value = reply.body.get(key)) response.raw(key, json_text(*value));
+        return response.end_object().str();
+    }
     if (cmd == "get") {
         auto m = core.get(req["id"]);
         if (!m) return error_reply("no message with that id");
@@ -3382,6 +3443,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 strs("automatic_modes", x->automatic_modes);
                 strs("waveforms", x->waveforms);
                 strs("payload_modes", x->payload_modes);
+                strs("voice_modes", x->voice_modes);
                 if (x->trim.empty()) w.field_null("trim");
                 else w.field("trim", x->trim);
                 if (x->park_channel.empty()) w.field_null("park_channel");

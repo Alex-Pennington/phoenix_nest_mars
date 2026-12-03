@@ -395,6 +395,7 @@ const std::map<std::string, std::string> kRefusedHere = {
     {"steps", "asks the station controller (gale-key), and a test station has none"},
     {"ale_calls", "asks the station controller, and a test station has none"},
     {"capture_audio", "plays one recording by its id, and a test station has no recordings directory"},
+    {"voice_audio", "asks the station controller for a heard clip's speech, and a test station has none"},
 };
 
 void reads_change_nothing(const Contract& c, const fs::path& dir) {

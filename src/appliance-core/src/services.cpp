@@ -24,7 +24,7 @@ namespace {
 // value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes };
+enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes, VoiceModes };
 
 struct Col {
     const char* key;
@@ -40,7 +40,7 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"default_mode", K::Str},
           {"passband_hz", K::Num},
           {"waveforms", K::StrList},
-          {"payload_modes", K::PayloadModes}}},
+          {"payload_modes", K::PayloadModes}, {"voice_modes", K::VoiceModes}}},
         {"keying",
          {{"station_id", K::StationId},
           {"identity_file", K::StrOrNull},
@@ -137,6 +137,15 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
         });
         break;
     }
+    case K::VoiceModes: {
+        if (!is_str_list(v)) break;
+        static const std::set<std::string> supported{"codec2-700c", "melpe-600", "melpe-1200", "melpe-2400"};
+        std::set<std::string> seen;
+        ok = std::all_of(v.arr.begin(), v.arr.end(), [&](const auto& item) {
+            return supported.count(item.s) && seen.insert(item.s).second;
+        });
+        break;
+    }
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
     case K::Ignored: return true;
@@ -155,7 +164,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::PayloadModes)) continue;
+        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::PayloadModes || c.kind == K::VoiceModes)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -271,6 +280,7 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     }
     s.waveforms = strs(*radio.get("waveforms"));
     if (const auto* modes = radio.get("payload_modes")) s.payload_modes = strs(*modes);
+    if (const auto* modes = radio.get("voice_modes")) s.voice_modes = strs(*modes);
     s.trim = str_or_empty(recv.get("trim"));
     s.park_channel = str_or_empty(recv.get("park_channel"));
     s.word_log = data.get("word_log")->s;

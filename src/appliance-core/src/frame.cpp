@@ -61,6 +61,34 @@ bool valid_id(const std::string& id) {
 }
 }  // namespace
 
+bool codec2_700c_clip(const std::string& bytes) {
+    constexpr size_t header = 7;
+    constexpr size_t frame = 4;
+    return bytes.size() > header && bytes.size() <= kMaxBody &&
+           bytes.compare(0, 3, "\xc0\xde\xc2") == 0 && bytes[5] == 8 && bytes[6] == 0 &&
+           (bytes.size() - header) % frame == 0;
+}
+
+std::string melpe_clip_rate(const std::string& bytes) {
+    constexpr size_t header = 6;
+    constexpr size_t frame_size[] = {7, 11, 7};
+    constexpr size_t samples[] = {720, 540, 180};
+    constexpr const char* rates[] = {"600", "1200", "2400"};
+    if (bytes.size() <= header || bytes.size() > kMaxBody || bytes.compare(0, 5, "MELP\x01") != 0)
+        return {};
+    const unsigned rate = static_cast<unsigned char>(bytes[5]);
+    if (rate >= 3 || (bytes.size() - header) % frame_size[rate] != 0 ||
+        (bytes.size() - header) / frame_size[rate] * samples[rate] > 120 * 8000)
+        return {};
+    return rates[rate];
+}
+
+std::string melpe_mode_rate(const std::string& mode) {
+    if (mode == "600V" || mode == "1200V" || mode == "2400V")
+        return mode.substr(0, mode.size() - 1);
+    return {};
+}
+
 uint32_t crc32(const void* data, size_t len, uint32_t seed) {
     if (!crc_ready) init_crc();
     uint32_t c = seed ^ 0xFFFFFFFFu;

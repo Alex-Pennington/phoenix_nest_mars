@@ -222,6 +222,12 @@ constexpr const char* kSisResultUnknown = "result unknown: check the log before 
 // that reads as one is dropped.
 
 // One entry of gale-rx's status.heard (greybeard-ale docs/station-controller.md).
+struct VoiceReception {
+    std::string profile, boot;
+    long long seq = 0;
+    double seconds = 0;
+};
+
 struct HeardEntry {
     long long seq = 0, bytes = -1, delivered = 0;
     std::string boot, sha256, service;
@@ -229,6 +235,7 @@ struct HeardEntry {
     std::string carrier_utc, last_data_utc, no_carrier_utc;  // "" for none
     bool has_rate = false, has_quality = false;
     double rate_bps = 0, quality_db = 0;
+    std::optional<VoiceReception> voice;
 };
 // status.heard as read, newest first: every entry with a seq, a boot and a
 // 64-hex sha256. *has_list: the reply carries a heard array at all.
@@ -241,6 +248,7 @@ struct Reception {
     std::string service, channel, radio, waveform, mode, interleave, start_utc, end_utc;  // "" is null
     bool has_rate = false, has_quality = false;
     double rate_bps = 0, quality_db = 0;
+    std::optional<VoiceReception> voice;
 };
 constexpr const char* kNoQuality = "the modem does not report quality";
 constexpr const char* kHeardWaiting = "no report yet: the controller's status is read at once and again 2 s later";
