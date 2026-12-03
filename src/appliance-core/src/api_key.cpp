@@ -73,6 +73,13 @@ void write_keying(JsonWriter& w, Core& core) {
     w.begin_array("standing");
     for (auto& m : gk->standing()) w.field("", m);
     w.end_array().field("held", static_cast<long long>(gk->held()));
+    const auto controller = gk->controller_status();
+    if (controller.grants_known) {
+        w.begin_array("grants");
+        for (const auto& [service, mode] : controller.grants)
+            w.begin_object().field("service", service).field("mode", mode).end_object();
+        w.end_array();
+    }
     // ACK and orderwire bursts in the outbox with no result yet (keyed under machine only).
     w.field("answers_written", static_cast<long long>(core.answer_bursts())).end_object();
 }

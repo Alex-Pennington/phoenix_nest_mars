@@ -356,7 +356,7 @@ Settings Engine::settings() {
 }
 
 bool Engine::set(const std::map<std::string, std::string>& kv, std::string* error) {
-    std::lock_guard<std::recursive_mutex> g(mu_);
+    std::unique_lock<std::recursive_mutex> g(mu_);
     Settings before = load();
     std::map<std::string, std::string> put;
     for (auto& [k, v0] : kv) {
@@ -425,6 +425,9 @@ bool Engine::set(const std::map<std::string, std::string>& kv, std::string* erro
     if (after.routing != before.routing)
         core_.note(after.routing ? "BBS routing ON: matching traffic is sent on by the rules (needs machine mode on)"
                                  : "BBS routing OFF: rules kept, nothing routed");
+    // Revocation runs through the controller and gale-key. The keyer can
+    // be polling the core status, which reads BBS settings on that call.
+    g.unlock();
     // A mode turned off takes its standing grant with it (gale_key.h). Turning
     // one on grants nothing: that is the operator's y (standing_prepare).
     if (before.machine_mode && !after.machine_mode) core_.standing_off("machine", "BBS machine mode turned off");
