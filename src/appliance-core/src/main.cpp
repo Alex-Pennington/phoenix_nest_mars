@@ -72,6 +72,7 @@ void usage() {
         "  --config FILE         read settings from FILE first (key = value, the long\n"
         "                        options below without the dashes); options given\n"
         "                        on the command line win\n"
+        "  --check-services DIR  validate every service table in DIR and stop\n"
         "  --check               check the settings, say what would run, and stop\n\n"
         "One station, greybeard-ale as the modem (separate programs, files only):\n"
         "  --station NAME        this station's call (A-Z 0-9 -)\n"
@@ -404,6 +405,23 @@ std::string find_program(const std::string& prog) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--check-services") {
+        const bool unlocked = argc == 4 && std::string(argv[3]) == "--services-unlocked";
+        if ((argc != 3 && !unlocked) || argv[2][0] == '\0' || argv[2][0] == '-') {
+            std::cerr << "usage: appliance-core --check-services DIR [--services-unlocked]\n";
+            return 2;
+        }
+        Services::Options opt;
+        opt.require_root = !unlocked;
+        std::vector<std::string> refused;
+        auto tables = Services::load(argv[2], opt, &refused);
+        for (const auto& reason : refused) std::cerr << "services: " << reason << "\n";
+        if (tables->all().empty()) {
+            std::cerr << "services: no valid tables\n";
+            return 1;
+        }
+        return refused.empty() ? 0 : 1;
+    }
     std::string pair, db_dir = ".", station, tx_mode, captures, captures_fallback, outbox;
     std::string tx_prog = "gale-tx";
     std::vector<std::string> tx_args;
