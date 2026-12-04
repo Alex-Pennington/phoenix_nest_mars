@@ -44,6 +44,7 @@ struct Service {
     bool listen_only_without_call = false;     // keying.listen_only_without_call
     double id_interval_s = 0, id_margin_s = 0, id_wpm = 0;  // keying.station_id, when set
     int keys_per_hour = 0;                     // keying.keys_per_hour: the controller's hourly key cap
+    double max_key_s = 0;                      // keying.max_key_s: the longest one key may run
     std::string id_form;
     std::string acks;                          // messages.acks: "none", or how the core ACKs
     long long reference_old_s = 0;             // messages.reference_old_s
