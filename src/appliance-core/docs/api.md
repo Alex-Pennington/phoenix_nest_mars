@@ -3597,7 +3597,8 @@ The core asks the controller on its local socket (`--controller-socket`), from i
 controller takes `step_prepare`, `step` and `step_cancel` only from the core's unit, by the peer
 check of its SIS sockets. No call and no frequency crosses: any member named for a frequency, a
 dial or a call is left out of every reply, and any text that names a frequency or this station's
-call is replaced. The step's audio tone ("a 1000 Hz tone") is not a radio frequency and is shown.
+call is replaced. The step's audio tone ("a 1000 Hz tone") is not a radio frequency and is shown, nor
+is the bench item's audio (`item_f0_hz`, `item_f1_hz`, `item_tone_hz`, "a 300-3000 Hz sweep").
 Nor is an ISO 8601 date-time ("2026-11-29T16:52:07.123Z", with or without a fraction, with Z or
 an offset): times are shown as the controller gives them.
 Every step call answers the controller in one shape, as channels_reload does:
@@ -3672,6 +3673,39 @@ channel, and `confirm.channel` names it. `service`, `channel`, `ptt`, `tone_hz` 
 there only when the controller gives them. The core holds gale-key's one-shot token against
 `prepare_id`. The token never leaves the core: not in a reply, not in the log.
 
+**The bench item.** `bench` takes an optional item, the audio gale-key keys into the dummy load in
+place of the 1000 Hz tone: a swept tone (the transmit passband check) or a level staircase (the
+drive level). It comes as flat fields beside the step, because a request is one flat object.
+`item_shape` names it, and each shape has its own fields; a field left out takes its default:
+
+| `item_shape` | fields (default) | checked in the core |
+|---|---|---|
+| `tone` | none | today's bench tone: nothing of an item is sent |
+| `sweep` | `item_f0_hz` (300), `item_f1_hz` (3000), `item_s` (20), `item_level_dbfs` (-10) | 300 to 3000 Hz each, `item_f0_hz` below `item_f1_hz`; level -30 to -6 dBFS; `item_s` more than 0 |
+| `stairs` | `item_tone_hz` (1000), `item_from_dbfs` (-30), `item_to_dbfs` (-6), `item_step_db` (2), `item_stair_s` (1) | 300 to 3000 Hz; each level -30 to -6 dBFS, from at most to; step and stair time more than 0 |
+
+    {"cmd":"step_prepare","step":"bench","service":"S","item_shape":"sweep","item_s":20}
+
+A field may be a number or a quoted number. The `*_hz` fields are audio, not radio frequencies. The
+item's key time is `item_s` for a sweep. For stairs it is `item_stair_s` times the number of stairs:
+one at `item_from_dbfs`, then one each `item_step_db` up, to `item_to_dbfs` at most (13 for the
+defaults). It is held within the step's 160 s and the service table's `keying.max_key_s`.
+gale-key adds its own lead and tail and makes its own checks as well.
+
+With an item of `sweep` or `stairs` the core sends `item_shape` and every field of that shape, each
+default filled in, after `service` and `channel`:
+
+    {"cmd":"step_prepare","step":"bench","service":"S","item_shape":"sweep",
+     "item_f0_hz":300,"item_f1_hz":3000,"item_s":20,"item_level_dbfs":-10}
+
+The controller's summary (`confirm`) echoes `item_shape` and each field as it was sent, and the
+core's `confirm` carries them beside `tone_hz` and `tone_s`. A summary that does not echo the item
+asked for is not held, as one naming another channel is not. The question names the item in plain
+words, for example "a 300-3000 Hz sweep, 20 s" or "a 1000 Hz tone in 2 dB steps from -30 to -6
+dBFS". The core shows "N-M Hz sweep" as it shows "N Hz tone" (each number of at most four digits).
+Any other frequency in the question hides it whole. With no `item_*` field, or with `item_shape`
+`tone` alone, the prepare, the request sent and the reply are exactly as without an item.
+
 The token is held as a y dialog's is (key_prepare, above): it belongs to the connection that
 prepared it, is confirmed only there and is dropped when that connection closes. Its life is the
 controller's `expires_s`, at most gale-key's 120 s, counted from when the core sent the prepare, so
@@ -3681,7 +3715,10 @@ the other's, and neither's typed answer confirms the other.
 
 Refused, with nothing sent: a step not one of the six (`dummy_load`, `dummy_load_clear`, `bench`,
 `ptt_line`, `first_on_air`, `ale_answer`); `bench`, `first_on_air` or `ale_answer` with no
-`service`; a step that keys, or `ale_answer`, under EMCON; no controller socket set. Refused by the controller, as
+`service`; a step that keys, or `ale_answer`, under EMCON; any `item_*` field on a step other than
+`bench`; item fields with no `item_shape`, an `item_shape` not `tone`, `sweep` or `stairs`, a field
+the shape does not have, a field that is not a number or is out of its range, and an item that keys
+longer than the step's 160 s or the service's `max_key_s`; no controller socket set. Refused by the controller, as
 "the station controller: <reason>": "a step is under way", "the radio is not free (...)", a table's refusal, and every
 gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
 reply with no token or no typed answer, or a prepare that went unanswered is not held, and the core
