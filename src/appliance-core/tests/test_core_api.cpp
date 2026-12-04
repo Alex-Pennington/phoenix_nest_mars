@@ -728,7 +728,15 @@ int main() {
     sample(b, "{\"cmd\":\"queue\"}");
     CHECK(b.cancel(held, &e));
     b.set_emcon(false);
-    sample(a, "{\"cmd\":\"status\"}");
+    auto full_status = sample(a, "{\"cmd\":\"status\"}");
+    JsonValue gate_status;
+    CHECK(parse_json(ApiServer::handle(a, R"({"cmd":"status","view":"key_gate"})"), gate_status));
+    CHECK(gate_status.get("ok") && gate_status.get("ok")->b);
+    CHECK(gate_status.get("emcon") && gate_status.get("emcon")->b == full_status.get("emcon")->b);
+    CHECK(gate_status.get("cap") && gate_status.get("cap")->get("room")
+          && full_status.get("cap")->get("room")
+          && gate_status.get("cap")->get("room")->n == full_status.get("cap")->get("room")->n);
+    CHECK(!gate_status.get("keying") && !gate_status.get("radio_channel"));
     sample(a, "{\"cmd\":\"services_list\"}");
     sample(a, "{\"cmd\":\"roundtrip_status\"}");
     sample(a, R"({"cmd":"word_feed"})");

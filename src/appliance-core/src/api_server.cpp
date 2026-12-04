@@ -3009,34 +3009,39 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (auto r = sv::handle(core, cmd, req)) return *r;
 
     if (cmd == "status") {
-        CoreStatus s = core.status();
+        const bool key_gate = req["view"] == "key_gate";
         JsonWriter w;
-        w.begin_object()
-            .field("ok", true)
-            .field("station", s.station)
-            .field("modem", s.modem)
-            .field("modem_ready", s.modem_ready)
-            .field("modem_busy", s.modem_busy)
-            .field("sending", s.sending)
-            .field("queued", s.counts.queued)
-            .field("sent", s.counts.sent)
-            .field("delivered", s.counts.delivered)
-            .field("acked", s.counts.acked)
-            .field("failed", s.counts.failed)
-            .field("received", s.counts.received)
-            .field("unacked", s.counts.unacked)
-            .field("held", s.counts.held)
-            .field("cancelled", s.counts.cancelled)
-            .field("overheard", s.counts.overheard)
-            .field("garbled", s.counts.garbled)
-            .field("unverified", s.counts.unverified)
-            .field("written", s.counts.written)
-            // Transport: unacked stays the Data link count (docs/api.md, status).
-            .field("receipted", s.counts.receipted)
-            .field("unacked_not_receipted", s.counts.unacked_not_receipted)
-            .field("emcon", s.emcon)
-            .field("acks_waiting", s.acks_waiting)
-            .field("frames_dropped", static_cast<long long>(s.frames_dropped));
+        w.begin_object().field("ok", true);
+        CoreStatus s;
+        if (key_gate) {
+            w.field("emcon", core.emcon());
+        } else {
+            s = core.status();
+            w.field("emcon", s.emcon)
+                .field("station", s.station)
+                .field("modem", s.modem)
+                .field("modem_ready", s.modem_ready)
+                .field("modem_busy", s.modem_busy)
+                .field("sending", s.sending)
+                .field("queued", s.counts.queued)
+                .field("sent", s.counts.sent)
+                .field("delivered", s.counts.delivered)
+                .field("acked", s.counts.acked)
+                .field("failed", s.counts.failed)
+                .field("received", s.counts.received)
+                .field("unacked", s.counts.unacked)
+                .field("held", s.counts.held)
+                .field("cancelled", s.counts.cancelled)
+                .field("overheard", s.counts.overheard)
+                .field("garbled", s.counts.garbled)
+                .field("unverified", s.counts.unverified)
+                .field("written", s.counts.written)
+                // Transport: unacked stays the Data link count (docs/api.md, status).
+                .field("receipted", s.counts.receipted)
+                .field("unacked_not_receipted", s.counts.unacked_not_receipted)
+                .field("acks_waiting", s.acks_waiting)
+                .field("frames_dropped", static_cast<long long>(s.frames_dropped));
+        }
         // The per-hour airtime cap, for the status strip: every source of
         // transmissions the operator didn't press for one by one, in one
         // number. Each source keeps its own rolling hour:
@@ -3138,6 +3143,12 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                     .field("resets_at", static_cast<long long>(x.used > 0 && x.oldest > 0 ? x.oldest + 3600 : 0))
                     .end_object();
             w.end_array().end_object();
+        }
+        // The keyer needs EMCON and the same airtime cap as the operator view. It
+        // must be able to read them while the controller handles a key request.
+        if (key_gate) {
+            w.end_object();
+            return w.str();
         }
         auto adv = compose::advisor();
         w.field("advisor", adv ? adv->name() : std::string());

@@ -238,6 +238,11 @@ practice", and nothing is written.
 
 ## status
 
+The keyer uses `{"cmd":"status","view":"key_gate"}` for the local gating check.
+This view returns `ok`, `emcon`, and the same `cap` object as the full status,
+without consulting the controller or tuner for display state.
+
+
 `{"cmd":"status"}` →
 `{"ok":true,"station":"AAR4XX","modem":"...","modem_ready":true,"modem_busy":false,"sending":"",
 "queued":0,"sent":0,"acked":0,"failed":0,"received":0,"unacked":0,"held":0,"cancelled":0,
