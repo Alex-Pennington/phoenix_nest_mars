@@ -553,13 +553,22 @@ int main() {
                  {"Key a 300-30000 Hz sweep.", false},
                  {"Key a 300-3000 Hz sweep on 7.0715 MHz.", false},
                  {"Key a 300-3000 Hz chirp.", false},
-                 {"Key a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS, 1 s each.", true}}) {
+                 {"Key a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS, 1 s each.", true},
+                 // gale-key's own bench item questions, exactly as it words them.
+                 {"This keys the radio into the dummy load: a 300-3000 Hz sweep for 20 s at -10 dBFS on CH 3 "
+                  "(amateur), PTT rts.",
+                  true},
+                 {"This keys the radio into the dummy load: a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS, 1 s a "
+                  "step on CH 3 (amateur), PTT rts.",
+                  true}}) {
             ctl->replies["step_prepare"] =
                 R"({"ok":true,"token":")" + kToken + R"(","question":")" + q +
                 R"(","phrase":"y","confirm":{"step":"bench","service":"amateur","channel":"PRAC-SEND"}})";
             v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
             const std::string got = str(sub(v, "confirm"), "question");
-            CHECK(okv(v) && (shows ? got == q : got == "(gale-key's text named a frequency; not shown)"));
+            const bool fine = okv(v) && (shows ? got == q : got == "(gale-key's text named a frequency; not shown)");
+            if (!fine) std::printf("question: %s -> %s\n", q.c_str(), got.c_str());
+            CHECK(fine);
             if (okv(v)) api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})");
         }
         ctl->replies.erase("step_prepare");
