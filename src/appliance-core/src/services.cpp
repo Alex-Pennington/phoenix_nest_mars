@@ -24,7 +24,7 @@ namespace {
 // value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes, VoiceModes };
+enum class K { Bool, OptBool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes, VoiceModes };
 
 struct Col {
     const char* key;
@@ -47,7 +47,8 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"call_pattern", K::StrOrNull},
           {"listen_only_without_call", K::Bool},
           {"max_key_s", K::Num},
-          {"keys_per_hour", K::Num}}},
+          {"keys_per_hour", K::Num},
+          {"step0_bench", K::OptBool}}},
         {"priority", {{"radio", K::Num}, {"operator", K::Num}, {"automatic", K::Num}}},
         {"messages",
          // messages.formats is ignored: a format's eligibility comes from the
@@ -121,7 +122,8 @@ std::string key_text(const std::string& k) {
 bool check_one(const JsonValue& v, K kind, const std::string& name, std::string* why) {
     bool ok = false;
     switch (kind) {
-    case K::Bool: ok = v.type == JsonValue::Type::Bool; break;
+    case K::Bool:
+    case K::OptBool: ok = v.type == JsonValue::Type::Bool; break;
     case K::Num: ok = v.type == JsonValue::Type::Number; break;
     case K::PosInt: ok = v.type == JsonValue::Type::Number && v.n == std::floor(v.n) && v.n > 0; break;
     case K::Str: ok = v.type == JsonValue::Type::String; break;
@@ -164,7 +166,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::PayloadModes || c.kind == K::VoiceModes)) continue;
+        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::OptBool || c.kind == K::PayloadModes || c.kind == K::VoiceModes)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
