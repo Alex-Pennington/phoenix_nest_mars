@@ -13,7 +13,6 @@
 #include "radio_calls_fixture.h"
 
 #include <atomic>
-#include <fstream>
 #include <chrono>
 #include <thread>
 
@@ -427,8 +426,9 @@ int main() {
     }
 
     // ---- The bench item: a sweep or a level staircase in place of the tone,
-    // as flat item_* fields. Checked in the core, each default filled in, all
-    // sent with the prepare; the summary echoes it, and the question names it.
+    // as flat item_* fields. The core checks the shape and that each field is
+    // a number, fills each default and sends them all with the prepare; the
+    // ranges are gale-key's. The summary echoes it, and the question names it.
     ctl->clear();
     {
         // A sweep, every field its default.
@@ -476,7 +476,7 @@ int main() {
         CHECK(!contains(plain, "item_") && !contains(tone, "item_"));
         CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(parsed(tone), "prepare_id") + R"("})"))));
 
-        // Refused in the core, nothing sent.
+        // Refused in the core, nothing sent: a malformed request only.
         ctl->clear();
         const std::string head = R"({"cmd":"step_prepare","step":"bench","service":"amateur",)";
         const std::vector<std::pair<std::string, std::string>> refusals = {
@@ -487,20 +487,6 @@ int main() {
             {head + R"("item_shape":"sweep","item_tone_hz":1000})", "no field item_tone_hz"},
             {head + R"("item_shape":"tone","item_s":3})", "no field item_s"},
             {head + R"("item_shape":"sweep","item_f0_hz":"low"})", "item_f0_hz is a number"},
-            {head + R"("item_shape":"sweep","item_f0_hz":299})", "item_f0_hz is 300 to 3000"},
-            {head + R"("item_shape":"sweep","item_f1_hz":3001})", "item_f1_hz is 300 to 3000"},
-            {head + R"("item_shape":"sweep","item_f0_hz":2000,"item_f1_hz":2000})", "below item_f1_hz"},
-            {head + R"("item_shape":"sweep","item_level_dbfs":-5})", "never above -6"},
-            {head + R"("item_shape":"sweep","item_level_dbfs":-31})", "item_level_dbfs is -30 to -6"},
-            {head + R"("item_shape":"sweep","item_s":0})", "item_s is more than 0"},
-            {head + R"("item_shape":"stairs","item_tone_hz":3500})", "item_tone_hz is 300 to 3000"},
-            {head + R"("item_shape":"stairs","item_to_dbfs":-5.9})", "item_to_dbfs is -30 to -6"},
-            {head + R"("item_shape":"stairs","item_from_dbfs":-10,"item_to_dbfs":-20})", "at most item_to_dbfs"},
-            {head + R"("item_shape":"stairs","item_step_db":0})", "item_step_db is more than 0"},
-            {head + R"("item_shape":"stairs","item_stair_s":-1})", "item_stair_s is more than 0"},
-            // The service's longest key (the fixture's amateur table: 30 s).
-            {head + R"("item_shape":"sweep","item_s":30.5})", "over amateur's longest key (30 s)"},
-            {head + R"("item_shape":"stairs","item_stair_s":3})", "keys for 39 s, over amateur's longest key"},
         };
         for (auto& [q, want] : refusals) {
             v = parsed(api(*core, q));
@@ -509,30 +495,16 @@ int main() {
             CHECK(fine);
         }
         CHECK(ctl->step_calls() == 0);
-        // A table whose longest key is over the step's own 160 s: the step's cap holds.
-        {
-            std::ifstream f(test_services_source_dir() + "/amateur.json");
-            std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            const std::string was = "\"max_key_s\": 30,";
-            const size_t at = t.find(was);
-            CHECK(at != std::string::npos);
-            if (at != std::string::npos) t.replace(at, was.size(), "\"max_key_s\": 600,");
-            std::vector<std::string> refused;
-            core->set_services(pna::Services::from_texts({{"amateur", t}}, &refused));
-            CHECK(refused.empty());
-            v = parsed(api(*core, head + R"("item_shape":"sweep","item_s":161})"));
-            CHECK(!okv(v) && contains(err_of(v), "keys for 161 s, over the step's 160 s") &&
-                  contains(err_of(v), "nothing sent"));
-            v = parsed(api(*core, head + R"("item_shape":"sweep","item_s":160})"));
-            CHECK(okv(v) && ctl->count("step_prepare") == 1);
-            CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})"))));
-            core->set_services(test_services());
-            ctl->clear();
-        }
-        // At the service's longest key exactly: sent.
-        v = parsed(api(*core, head + R"("item_shape":"sweep","item_s":30})"));
-        CHECK(okv(v) && ctl->count("step_prepare") == 1);
-        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})"))));
+        // Pass-through: an out-of-range level goes to the controller unchanged,
+        // and the controller's refusal is what stops it.
+        ctl->clear();
+        ctl->replies["step_prepare"] = R"({"ok":false,"exit":2,"reason":"item_level_dbfs is above -6 dBFS"})";
+        v = parsed(api(*core, head + R"("item_shape":"sweep","item_level_dbfs":-5,"item_s":600})"));
+        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"sweep",)"
+                                 R"("item_f0_hz":300,"item_f1_hz":3000,"item_s":600,"item_level_dbfs":-5})");
+        CHECK(!okv(v) && contains(err_of(v), "the station controller: item_level_dbfs is above -6 dBFS"));
+        CHECK(ctl->count("step_prepare") == 1 && ctl->step_calls() == 1);  // nothing keyed, nothing to cancel
+        ctl->replies.erase("step_prepare");
 
         // A summary that does not echo the item asked for is not held; the claim is released.
         ctl->clear();
