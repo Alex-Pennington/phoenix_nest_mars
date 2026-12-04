@@ -56,6 +56,13 @@ constexpr const char* kGaleKeySocket = kControllerSocket;  // the old name, one 
 constexpr int kGaleKeyTimeoutMs = kControllerTimeoutMs;
 constexpr double kGaleKeyTokenS = 120.0;  // gale-key's token life, at most
 constexpr double kGaleKeySoonestS = 0.5;  // gale-key refuses a key sooner than this after the prompt
+// While gale-key keys, the controller answers every request but status
+// "busy: keyed" (greybeard-ale tools/gale_key.py, one()). A standing prepare,
+// grant or revoke answered so is asked again (#27):
+constexpr int kBusyRetryMs = 200;          // this often, while the answer is busy
+constexpr double kBusyInlineS = 3.0;       // the request waits this long for it, under the kiosk's 5 s reply wait
+constexpr double kGrantMarginS = 1.0;      // a grant is not asked again this close to its token's end
+constexpr double kRevokeBusyShowS = 30.0;  // a revoke refused this long (gale-key's max_key_s) is shown
 
 // One reply from the controller.
 struct GaleKeyReply {
@@ -66,6 +73,7 @@ struct GaleKeyReply {
     int exit = -1;          // gale-key's exit code, when the controller passes one on; -1 none
     std::string reason;     // the controller's reason, or ours when it wasn't reached or didn't answer
     JsonValue body;         // the whole reply, when answered
+    bool pending = false;   // a grant or revoke answered busy: the core goes on asking it by itself
 };
 
 // The controller's report of where the radio is: a label and its service,
@@ -148,6 +156,11 @@ const std::vector<std::string>& core_standing_modes();
 // its own for this: it is exit 2, as every refusal is, so the reason's
 // wording is read here and nowhere else.
 bool gale_key_holds_no_grant(const GaleKeyReply& r, const std::string& mode);
+
+// The controller answered busy: gale-key is keying and takes no request but
+// status until the key is down ("busy: keyed", exit 2). Read from the
+// reason's wording, as above.
+bool controller_busy(const GaleKeyReply& r);
 
 // s with every ISO 8601 date-time in it ("2026-11-29T16:52:07.123Z": a date,
 // T, hh:mm, optional :ss with an optional fraction, an optional Z or offset,
@@ -412,9 +425,33 @@ public:
     // `key` with a taken token (control local).
     GaleKeyReply key(const Held& h);
     // `grant` with a taken standing token; on gale-key's ok the mode is on here.
+    // Answered busy, it is asked again every kBusyRetryMs: here for up to
+    // kBusyInlineS, then on this object's retry thread (the reply is pending),
+    // never later than kGrantMarginS before the token's end. When the token
+    // runs out first the grant fails, in the log and in standing_failed().
+    // A grant waits behind a revoke of its mode still being asked.
     GaleKeyReply grant(const Held& h);
     // The mode ("all" for every one) goes off here first, then `revoke` is sent.
+    // A grant of it still being asked is dropped. Answered busy, it is asked
+    // again as a grant is, with no end: EMCON's revoke of every grant depends
+    // on it. One refused for kRevokeBusyShowS is told in the log, once, and
+    // standing_waiting() marks it overdue.
     GaleKeyReply revoke(const std::string& mode, const std::string& why);
+
+    // A grant or revoke the controller answered busy, still being asked.
+    struct StandingWait {
+        std::string what;      // "grant" or "revoke"
+        std::string mode, service;  // service: a grant's ("" for a revoke)
+        int busy = 0;          // busy answers so far
+        double for_s = 0;      // since the first busy answer
+        double left_s = -1;    // a grant: its token's life left; -1 for a revoke
+        bool overdue = false;  // a revoke refused for kRevokeBusyShowS or more
+    };
+    std::vector<StandingWait> standing_waiting();
+    // The last grant of each mode that failed while the controller was busy
+    // (its token ran out, or the controller refused it when asked again):
+    // mode -> why. Cleared by a later grant or revoke of the mode.
+    std::map<std::string, std::pair<std::string, std::string>> standing_failed();  // mode -> (service, why)
     // The mode goes off here only (gale-key already dropped it); nothing is sent.
     void forget(const std::string& mode);
     // Every mode granted for this service goes off here only; nothing is sent.
@@ -611,6 +648,39 @@ private:
     std::condition_variable cv_;
     std::thread thread_;
     bool stop_ = false;
+
+    // Standing grants and revokes answered busy, in the order asked (#27).
+    struct Busy {
+        unsigned long long id = 0;
+        std::string cmd;      // "grant" or "revoke"
+        Held h;               // a grant's taken token (mode, service, until)
+        std::string mode, why;  // a revoke's
+        double since = 0;     // clock_() at the first busy answer
+        int busy = 0;
+        bool shown = false;   // a revoke told overdue
+        bool waiter = false;  // the request that queued it still waits for its answer
+    };
+    std::deque<Busy> busy_;
+    std::map<unsigned long long, GaleKeyReply> busy_done_;  // answers for a waiting request
+    unsigned long long busy_n_ = 0;
+    std::map<std::string, std::pair<std::string, std::string>> failed_;  // mode -> (service, why)
+    std::condition_variable busy_cv_;
+    std::thread busy_thread_;
+    // Held around each grant and revoke request, so one asked again on the
+    // retry thread and one asked by a caller reach the controller in order.
+    // Taken before mu_, never while holding it.
+    std::mutex order_mu_;
+    static std::string grant_request(const Held& h);
+    static std::string revoke_request(const std::string& mode);
+    // Queues b and waits up to the rest of kBusyInlineS (from t0) for its
+    // answer; the pending reply when it is still being asked.
+    GaleKeyReply busy_wait(Busy b, std::chrono::steady_clock::time_point t0, const GaleKeyReply& last);
+    // One pass over busy_: each one asked once, in order. On the retry thread.
+    void busy_pass();
+    void busy_worker();
+    // The effects of a grant's or revoke's answer, and its log line.
+    void granted(const Held& h, const GaleKeyReply& r, int busy);
+    void revoked(const std::string& mode, const std::string& why, const GaleKeyReply& r, int busy);
 };
 
 }  // namespace pna

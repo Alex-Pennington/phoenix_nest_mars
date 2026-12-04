@@ -180,13 +180,18 @@ int main() {
         r.link->set_always("grant", true);
         GaleKeyReply g = r.gk->grant(h);
         CHECK(!g.ok && !r.gk->standing_on("auto_qsl"));
-        CHECK(has(g.reason, "busy: keyed"));
+        CHECK(has(g.reason, "busy: keyed") && g.pending);
         const int asked = r.link->asked("grant");
         CHECK(asked > 2);
+        // Shown while it is asked: the mode, its service, and the token's life left.
+        auto w = r.gk->standing_waiting();
+        CHECK(w.size() == 1 && w[0].what == "grant" && w[0].mode == "auto_qsl" && w[0].service == "mars" &&
+              w[0].busy >= asked && w[0].left_s > 0);
         r.link->set_always("grant", false);
         CHECK(wait_for([&] { return r.gk->standing_on("auto_qsl"); }, 3000));
         CHECK(r.link->granted("auto_qsl") && r.link->acked("grant") == 1);
         CHECK(has(r.log(), "standing auto_qsl ON"));
+        CHECK(r.gk->standing_waiting().empty() && r.gk->standing_failed().empty());
     }
 
     // ---- a grant never outlives its y: the token's life ends while the
@@ -201,6 +206,10 @@ int main() {
         CHECK(!g.ok && !r.gk->standing_on("machine") && !r.link->granted("machine"));
         CHECK(wait_for([&] { return has(r.log(), "standing machine not granted"); }, 3000));
         CHECK(has(r.log(), "token ran out") && has(r.log(), "the operator's y"));
+        auto failed = r.gk->standing_failed();
+        CHECK(failed.count("machine") && failed["machine"].first == "mars" &&
+              has(failed["machine"].second, "token ran out"));
+        CHECK(r.gk->standing_waiting().empty());
         const int asked = r.link->asked("grant");
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         CHECK(r.link->asked("grant") == asked);  // given up: no grant after the token
@@ -246,11 +255,15 @@ int main() {
         r.link->on_busy = [&r] { r.now = r.now + 5; };
         GaleKeyReply v = r.gk->revoke("all", "EMCON on");
         CHECK(!v.ok && r.gk->standing().empty() && r.link->granted("machine"));
+        CHECK(v.pending && has(v.reason, "busy: keyed"));
         CHECK(wait_for([&] { return has(r.log(), "standing all still not revoked"); }, 5000));
+        auto w = r.gk->standing_waiting();
+        CHECK(w.size() == 1 && w[0].what == "revoke" && w[0].mode == "all" && w[0].overdue && w[0].left_s < 0);
         r.link->set_always("revoke", false);
         CHECK(wait_for([&] { return !r.link->granted("machine"); }, 3000));
         CHECK(r.link->acked("revoke") == 1);
         CHECK(wait_for([&] { return has(r.log(), "the controller revoked it"); }, 2000));
+        CHECK(r.gk->standing_waiting().empty());
     }
 
     // ---- a grant still waiting is dropped by a revoke of its mode: it never lands
@@ -264,7 +277,8 @@ int main() {
         r.link->set_always("grant", false);
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         CHECK(!r.gk->standing_on("routing") && !r.link->granted("routing"));
-        CHECK(r.link->acked("grant") == 0);
+        CHECK(r.link->acked("grant") == 0 && r.gk->standing_waiting().empty());
+        CHECK(has(r.log(), "the grant still being asked is dropped"));
     }
 
     return check::report("test_standing_busy");

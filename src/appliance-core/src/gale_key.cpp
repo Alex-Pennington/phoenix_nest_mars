@@ -187,6 +187,13 @@ bool gale_key_holds_no_grant(const GaleKeyReply& r, const std::string& mode) {
     return r.answered && !r.ok && r.exit == kRefused && r.reason.rfind("no standing grant for " + mode, 0) == 0;
 }
 
+bool controller_busy(const GaleKeyReply& r) {
+    // greybeard-ale tools/gale_key.py one(), while keyed: every cmd but status
+    // is answered {"ok": false, "exit": EXIT_REFUSED, "reason": "busy: keyed"},
+    // and the controller passes gale-key's reply on unchanged.
+    return r.answered && !r.ok && r.reason.rfind("busy:", 0) == 0;
+}
+
 std::string without_iso_times(const std::string& s) {
     static const std::regex iso(
         R"((^|[^0-9A-Za-z.])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?![0-9A-Za-z]|\.\d))");
@@ -456,6 +463,7 @@ GaleKey::GaleKey(std::shared_ptr<GaleKeyLink> link, std::string outbox_dir)
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     thread_ = std::thread([this] { worker(); });
+    busy_thread_ = std::thread([this] { busy_worker(); });
     std::lock_guard<std::mutex> g(g_reg_mu);
     registry().insert(this);
 }
@@ -477,7 +485,10 @@ void GaleKey::halt() {
         sis_rx_ = nullptr;      // nor received traffic
     }
     cv_.notify_all();
+    busy_cv_.notify_all();
     if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+    // A grant or revoke still answered busy is not asked again: the core is going away.
+    if (busy_thread_.joinable() && busy_thread_.get_id() != std::this_thread::get_id()) busy_thread_.join();
     if (sis_) sis_->stop();
 }
 
@@ -723,8 +734,25 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
     JsonWriter w0;
     w0.begin_object().field("cmd", "prepare").field("kind", "standing:" + mode).field("service", service).end_object();
     GaleKeyReply r = ask(w0.str());
+    // While gale-key keys it answers busy (#27): asked again, for as long as
+    // the kiosk waits for this reply. No token is taken, so none can be lost.
+    const auto t0 = std::chrono::steady_clock::now();
+    int busy = 0;
+    while (controller_busy(r) &&
+           std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(kBusyInlineS)) {
+        ++busy;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kBusyRetryMs));
+        r = ask(w0.str());
+    }
     if (!r.answered) {
         p.error = "not prepared: " + no_frequency(r.reason);
+        return p;
+    }
+    if (controller_busy(r)) {
+        p.error = "the controller refused: " + no_frequency(r.reason) + " (asked " + std::to_string(busy + 1) +
+                  " times: gale-key is keying): ask again once the key is down";
+        note("", "standing " + mode + " (" + service + ") not prepared: the controller answered " +
+                     no_frequency(r.reason) + " for " + std::to_string(static_cast<int>(kBusyInlineS)) + " s");
         return p;
     }
     if (!r.ok) {
@@ -974,7 +1002,7 @@ GaleKeyReply GaleKey::key(const Held& h) {
     return r;
 }
 
-GaleKeyReply GaleKey::grant(const Held& h) {
+std::string GaleKey::grant_request(const Held& h) {
     JsonWriter w;
     w.begin_object()
         .field("cmd", "grant")
@@ -982,35 +1010,293 @@ GaleKeyReply GaleKey::grant(const Held& h) {
         .field("service", h.service);
     if (!h.token.empty()) w.field("token", h.token);
     w.end_object();
-    GaleKeyReply r = ask(w.str());
-    if (r.answered && r.ok) {
+    return w.str();
+}
+
+std::string GaleKey::revoke_request(const std::string& mode) {
+    JsonWriter w;
+    w.begin_object().field("cmd", "revoke").field("mode", mode).end_object();
+    return w.str();
+}
+
+namespace {
+std::string n_times(int n) { return std::to_string(n) + (n == 1 ? " time" : " times"); }
+std::string n_secs(double s) { return std::to_string(static_cast<long long>(s + 0.5)) + " s"; }
+}  // namespace
+
+void GaleKey::granted(const Held& h, const GaleKeyReply& r, int busy) {
+    const bool on = r.answered && r.ok;
+    const std::string after = busy ? " (after " + n_times(busy) + " busy: keyed)" : std::string();
+    {
         std::lock_guard<std::mutex> g(mu_);
-        standing_[h.mode] = true;
-        standing_service_[h.mode] = h.service;
+        if (on) {
+            standing_[h.mode] = true;
+            standing_service_[h.mode] = h.service;
+            failed_.erase(h.mode);
+        } else if (busy) {
+            failed_[h.mode] = {h.service, "the controller refused it when asked again: " + no_frequency(r.reason)};
+        }
     }
-    note("", r.answered && r.ok ? "standing " + h.mode + " ON: the controller granted it on the operator's y"
-                                : "standing " + h.mode + " not granted: " + no_frequency(r.reason));
-    return r;
+    note("", on ? "standing " + h.mode + " ON: the controller granted it on the operator's y" + after
+                : "standing " + h.mode + " not granted: " + no_frequency(r.reason) + after);
+}
+
+void GaleKey::revoked(const std::string& mode, const std::string& why, const GaleKeyReply& r, int busy) {
+    note("", "standing " + mode + " OFF (" + why + "); the controller " +
+                 (r.answered ? (r.ok ? std::string("revoked it") : "answered " + no_frequency(r.reason))
+                             : no_frequency(r.reason)) +
+                 (busy ? " (after " + n_times(busy) + " busy: keyed)" : std::string()));
+}
+
+GaleKeyReply GaleKey::grant(const Held& h) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> ol(order_mu_);
+    bool behind = false;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        for (auto& b : busy_)
+            if (b.cmd == "revoke" && (b.mode == "all" || b.mode == h.mode)) behind = true;
+    }
+    Busy b;
+    b.cmd = "grant";
+    b.h = h;
+    b.since = now();
+    if (behind) {
+        // A revoke of this mode is still answered busy: it goes first.
+        ol.unlock();
+        GaleKeyReply r;
+        r.reached = r.answered = true;
+        r.reason = "busy: keyed: a revoke of " + h.mode + " is still being asked";
+        return busy_wait(std::move(b), t0, r);
+    }
+    GaleKeyReply r = ask(grant_request(h));
+    ol.unlock();
+    if (!controller_busy(r)) {
+        granted(h, r, 0);
+        return r;
+    }
+    b.busy = 1;
+    return busy_wait(std::move(b), t0, r);
 }
 
 GaleKeyReply GaleKey::revoke(const std::string& mode, const std::string& why) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> ol(order_mu_);
+    std::vector<std::string> dropped;
     {
         std::lock_guard<std::mutex> g(mu_);
         if (mode == "all") {
             standing_.clear();
             standing_service_.clear();
+            failed_.clear();
         } else {
             standing_.erase(mode);
             standing_service_.erase(mode);
+            failed_.erase(mode);
+        }
+        // A grant still asked never lands after its revoke; an older revoke
+        // this one covers is asked no more.
+        for (auto it = busy_.begin(); it != busy_.end();) {
+            const std::string m = it->cmd == "grant" ? it->h.mode : it->mode;
+            if (mode == "all" || m == mode) {
+                GaleKeyReply d;
+                d.reached = d.answered = true;
+                if (it->cmd == "grant") {
+                    d.reason = "not granted: revoked (" + why + ") while the controller was busy";
+                    dropped.push_back(m);
+                } else {
+                    d.pending = true;
+                    d.reason = "busy: keyed: asked again as the revoke of " + mode;
+                }
+                if (it->waiter) busy_done_[it->id] = d;
+                it = busy_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
-    JsonWriter w;
-    w.begin_object().field("cmd", "revoke").field("mode", mode).end_object();
-    GaleKeyReply r = ask(w.str());
-    note("", "standing " + mode + " OFF (" + why + "); the controller " +
-                 (r.answered ? (r.ok ? std::string("revoked it") : "answered " + no_frequency(r.reason))
-                             : no_frequency(r.reason)));
+    busy_cv_.notify_all();
+    GaleKeyReply r = ask(revoke_request(mode));
+    ol.unlock();
+    for (auto& m : dropped)
+        note("", "standing " + m + ": the grant still being asked is dropped (" + why + "): it never lands");
+    if (!controller_busy(r)) {
+        revoked(mode, why, r, 0);
+        return r;
+    }
+    Busy b;
+    b.cmd = "revoke";
+    b.mode = mode;
+    b.why = why;
+    b.since = now();
+    b.busy = 1;
+    return busy_wait(std::move(b), t0, r);
+}
+
+GaleKeyReply GaleKey::busy_wait(Busy b, std::chrono::steady_clock::time_point t0, const GaleKeyReply& last) {
+    const std::string what = b.cmd == "grant" ? "standing " + b.h.mode + " not granted yet"
+                                              : "standing " + b.mode + " OFF (" + b.why + ") here, not revoked yet";
+    const std::string until =
+        b.cmd == "grant" ? "until it grants it or the y's token runs out" : "until it revokes it, with no end";
+    unsigned long long id = 0;
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        if (!stop_) {
+            id = b.id = ++busy_n_;
+            b.waiter = true;
+            busy_.push_back(std::move(b));
+        }
+    }
+    if (!id) {
+        GaleKeyReply r = last;
+        r.reason = no_frequency(last.reason) + ": not asked again (the core is stopping)";
+        return r;
+    }
+    note("", what + ": the controller answered " + no_frequency(last.reason) + "; asked again every " +
+                 std::to_string(kBusyRetryMs) + " ms " + until);
+    busy_cv_.notify_all();
+    std::unique_lock<std::mutex> lk(mu_);
+    const auto deadline = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                   std::chrono::duration<double>(kBusyInlineS));
+    busy_cv_.wait_until(lk, deadline, [&] { return stop_ || busy_done_.count(id) > 0; });
+    if (auto it = busy_done_.find(id); it != busy_done_.end()) {
+        GaleKeyReply r = it->second;
+        busy_done_.erase(it);
+        return r;
+    }
+    for (auto& x : busy_)
+        if (x.id == id) x.waiter = false;  // answered from now on in the log and the status only
+    GaleKeyReply r = last;
+    r.pending = true;
+    r.reason = no_frequency(last.reason) + ": the core asks again " + until;
     return r;
+}
+
+void GaleKey::busy_worker() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(mu_);
+            busy_cv_.wait(lk, [this] { return stop_ || !busy_.empty(); });
+            if (stop_) return;
+            busy_cv_.wait_for(lk, std::chrono::milliseconds(kBusyRetryMs), [this] { return stop_; });
+            if (stop_) return;
+        }
+        busy_pass();
+    }
+}
+
+void GaleKey::busy_pass() {
+    std::vector<unsigned long long> ids;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        for (auto& b : busy_) ids.push_back(b.id);
+    }
+    std::set<std::string> revoking;  // modes with a revoke still asked ahead ("all" for every one)
+    for (unsigned long long id : ids) {
+        std::unique_lock<std::mutex> ol(order_mu_);
+        Busy b;
+        double t = 0;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (stop_) return;
+            auto it = std::find_if(busy_.begin(), busy_.end(), [&](const Busy& x) { return x.id == id; });
+            if (it == busy_.end()) continue;  // a revoke dropped it meanwhile
+            b = *it;
+            t = clock_();
+        }
+        auto settle = [&](const GaleKeyReply& r) {  // answered: out of the queue, its waiter told
+            std::lock_guard<std::mutex> g(mu_);
+            auto it = std::find_if(busy_.begin(), busy_.end(), [&](const Busy& x) { return x.id == id; });
+            if (it == busy_.end()) return false;
+            if (it->waiter) busy_done_[id] = r;
+            busy_.erase(it);
+            return true;
+        };
+        if (b.cmd == "grant") {
+            if (revoking.count("all") || revoking.count(b.h.mode)) continue;  // its revoke goes first
+            if (t >= b.h.until - kGrantMarginS) {
+                // The y's token is spent: the grant is not asked again.
+                GaleKeyReply r;
+                r.reached = r.answered = true;
+                r.reason = "the controller answered busy: keyed " + n_times(b.busy) + " over " + n_secs(t - b.since) +
+                           ", and the y's token ran out (" + n_secs(b.h.until - b.h.at) +
+                           "): the operator's y turns it on again";
+                if (!settle(r)) continue;
+                {
+                    std::lock_guard<std::mutex> g(mu_);
+                    failed_[b.h.mode] = {b.h.service, r.reason};
+                }
+                ol.unlock();
+                note("", "standing " + b.h.mode + " not granted: " + r.reason);
+                busy_cv_.notify_all();
+                continue;
+            }
+            GaleKeyReply r = ask(grant_request(b.h));
+            if (controller_busy(r)) {
+                std::lock_guard<std::mutex> g(mu_);
+                for (auto& x : busy_)
+                    if (x.id == id) ++x.busy;
+                continue;
+            }
+            if (!settle(r)) continue;
+            ol.unlock();
+            granted(b.h, r, b.busy);
+            busy_cv_.notify_all();
+            continue;
+        }
+        GaleKeyReply r = ask(revoke_request(b.mode));
+        if (controller_busy(r)) {
+            bool show = false;
+            int n = 0;
+            {
+                std::lock_guard<std::mutex> g(mu_);
+                for (auto& x : busy_)
+                    if (x.id == id) {
+                        n = ++x.busy;
+                        if (!x.shown && clock_() - x.since >= kRevokeBusyShowS) show = x.shown = true;
+                    }
+            }
+            revoking.insert(b.mode);
+            ol.unlock();
+            if (show)
+                note("", "standing " + b.mode + " still not revoked (" + b.why + "): the controller has answered " +
+                             no_frequency(r.reason) + " " + n_times(n) + " over " + n_secs(now() - b.since) +
+                             ", longer than gale-key's longest key (" + n_secs(kRevokeBusyShowS) +
+                             "); the core goes on asking");
+            continue;
+        }
+        if (!settle(r)) continue;
+        ol.unlock();
+        revoked(b.mode, b.why, r, b.busy);
+        busy_cv_.notify_all();
+    }
+}
+
+std::vector<GaleKey::StandingWait> GaleKey::standing_waiting() {
+    std::lock_guard<std::mutex> g(mu_);
+    const double t = clock_();
+    std::vector<StandingWait> out;
+    for (auto& b : busy_) {
+        StandingWait w;
+        w.what = b.cmd;
+        w.busy = b.busy;
+        w.for_s = t - b.since;
+        if (b.cmd == "grant") {
+            w.mode = b.h.mode;
+            w.service = b.h.service;
+            w.left_s = std::max(0.0, b.h.until - t);
+        } else {
+            w.mode = b.mode;
+            w.overdue = w.for_s >= kRevokeBusyShowS;
+        }
+        out.push_back(w);
+    }
+    return out;
+}
+
+std::map<std::string, std::pair<std::string, std::string>> GaleKey::standing_failed() {
+    std::lock_guard<std::mutex> g(mu_);
+    return failed_;
 }
 
 void GaleKey::forget(const std::string& mode) {
