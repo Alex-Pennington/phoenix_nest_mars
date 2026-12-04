@@ -348,6 +348,12 @@ int main() {
         CHECK(m && m->state == "sent");
     };
 
+    // Stop retries once a fixture has served its purpose. A receive assertion
+    // can succeed before the sender's completion callback, so wait for cancel.
+    auto retire = [&](Core& sender, const std::string& id) {
+        CHECK(wait_for([&] { return sender.cancel(id, nullptr); }));
+    };
+
     // ---- framed (PNA1): A's message, B's K, the receipt back in a frame ----
     const std::string f1 = a->submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0011", "FRAMED FOR A RECEIPT"), &e,
                                      SendOpts::in("amateur"));
@@ -357,7 +363,7 @@ int main() {
           msg(*a, f1).get("receipt")->type == JsonValue::Type::Null);
     // The ack timer sends it again while no receipt has come.
     CHECK(wait_for([&] { return sends_of(f1) >= 2; }));
-    k_at_b(f1);
+    const std::string first_receipt = k_at_b(f1);
     const std::string rf1 = receipted_by_b(f1);
     resends_stopped(f1);
     // B's receipt is unacked too, so B sends it again: heard twice, one match.
@@ -367,6 +373,7 @@ int main() {
         for (auto& ev : a->events(0, 100000)) matches += ev.msg_id == f1 && has(ev.text, "receipted by ");
         CHECK(matches == 1);
     }
+    retire(b, first_receipt);
     // Queue view carries the same fields.
     a->set_emcon(true);
     const std::string waiting = a->submit("TEST-RXB", 'R', "WAITS IN THE QUEUE", &e, SendOpts::in("amateur"));
@@ -381,6 +388,7 @@ int main() {
     sql(adb, "UPDATE messages SET state = 'unacked', next_try_at = 0 WHERE id = '" + f1 + "'");
     const std::string ping = b.submit("TEST-RXA", 'R', "JUST A LINE", &e, SendOpts::in("amateur"));
     CHECK(wait_for([&] { auto m = a->get(ping); return m && m->state == "received"; }));
+    retire(b, ping);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(a->get(f1) && a->get(f1)->state == "unacked");
     // Status: unacked stays the link count; the receipt is counted apart.
@@ -405,6 +413,7 @@ int main() {
     CHECK(!again.empty());
     CHECK(wait_for([&] { return logged(*a, again, "a second receipt for " + f1); }));
     CHECK(receipt_id_of(msg(*a, f1)) == rf1 && str(msg(*a, again), "receipt_for").empty());
+    retire(b, again);
 
     // ---- a third station's receipt is not taken, whatever it names ----
     const std::string f3 = a->submit("TEST-RXB", 'R', acp127("TEST-RXB", "TEST-RXA", "0013", "NOT FOR C TO RECEIPT"), &e,
@@ -415,16 +424,27 @@ int main() {
                                             &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
         CHECK(!forged.empty());
         CHECK(wait_for([&] { return logged(*a, forged, "a receipt for no message of ours"); }));
+        retire(c, forged);
     }
     CHECK(!flag(msg(*a, f3), "receipted"));
 
     // ---- a serial A never sent: no match ----
     const std::string unknown = b.submit("TEST-RXA", 'R', receipt_line("TEST-RXA", "TEST-RXB", "TEST-RXA", "9999", "TEST-RXB"),
                                          &e, SendOpts::in("amateur", "", "ACP201_CHAT"));
-    CHECK(wait_for([&] { return logged(*a, unknown, "a receipt for no message of ours"); }));
+    const bool rejected = wait_for([&] { return logged(*a, unknown, "a receipt for no message of ours"); });
+    if (!rejected) {
+        for (const auto& row : b.list(100))
+            if (row.direction == "out")
+                std::cerr << "  sender row " << row.id << ": " << row.state << ", sends " << row.sends << '\n';
+        for (const auto& event : a->events(0, 100000))
+            if (event.msg_id == unknown)
+                std::cerr << "  receiver: " << event.text << '\n';
+    }
+    CHECK(rejected);
     // The miss names the condition each message of ours failed.
     CHECK(logged(*a, unknown, f1 + ": serial 0011, not 9999"));
     CHECK(!flag(msg(*a, f3), "receipted") && str(msg(*a, unknown), "receipt_for").empty());
+    retire(b, unknown);
     // ---- plain: the message and its receipt as bare text ----
     CHECK(a->set_link_format("TEST-RXB", "plain", &e) && b.set_link_format("TEST-RXA", "plain", &e));
     // Two plain lines back to back are two messages: each burst ends its line,
