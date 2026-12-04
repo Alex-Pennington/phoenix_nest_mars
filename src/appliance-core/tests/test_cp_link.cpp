@@ -39,6 +39,7 @@ public:
         if (on_air_) return false;
         on_air_ = true;
         sent_.push_back(bytes);
+        last_send_at_ = std::chrono::steady_clock::now();
         return true;
     }
     std::string describe() const override { return "script"; }
@@ -65,6 +66,10 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         return sent_.empty() ? "" : sent_.back();
     }
+    std::chrono::steady_clock::time_point last_send_at() const {
+        std::lock_guard<std::mutex> g(mu_);
+        return last_send_at_;
+    }
     bool on_air() const { return busy(); }
 
 private:
@@ -72,6 +77,7 @@ private:
     mutable std::mutex mu_;
     bool on_air_ = false;
     std::vector<std::string> sent_;
+    std::chrono::steady_clock::time_point last_send_at_;
 };
 
 static bool wait_for(const std::function<bool()>& cond, int ms = 5000) {
@@ -290,18 +296,20 @@ static void tx_gap(const fs::path& dir) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     c->submit("STA-B", 'R', "ONE", &err, SendOpts::in("mars"));
     CHECK(wait_for([&] { return m->count() == 1; }));
+    // The core starts the gap inside the callback. Timestamp its entry so
+    // a pause after the callback cannot shorten the measured gap.
+    const auto done = std::chrono::steady_clock::now();
     m->finish();
-    auto done = std::chrono::steady_clock::now();
     c->submit("STA-B", 'R', "TWO", &err, SendOpts::in("mars"));
     CHECK(wait_for([&] { return m->count() == 2; }, 5000));
-    CHECK(std::chrono::steady_clock::now() - done >= std::chrono::milliseconds(1900));
+    CHECK(m->last_send_at() - done >= std::chrono::milliseconds(1900));
     m->finish();
     // A byte heard restarts the gap.
+    const auto heard = std::chrono::steady_clock::now();
     m->rx("noise");
-    auto heard = std::chrono::steady_clock::now();
     c->submit("STA-B", 'R', "THREE", &err, SendOpts::in("mars"));
     CHECK(wait_for([&] { return m->count() == 3; }, 5000));
-    CHECK(std::chrono::steady_clock::now() - heard >= std::chrono::milliseconds(1900));
+    CHECK(m->last_send_at() - heard >= std::chrono::milliseconds(1900));
     m->finish();
     c->stop();
 }
@@ -338,17 +346,17 @@ static void late_decode(const fs::path& dir) {
     auto t0 = std::chrono::steady_clock::now();
     c->submit("STA-B", 'R', "TWO", &err, SendOpts::in("mars"));
     CHECK(wait_for([&] { return m->count() == 2; }, 5000));
-    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500));
+    CHECK(m->last_send_at() - t0 < std::chrono::milliseconds(1500));
     m->finish();
     // Let the previous capture timestamp age past the late-decode threshold.
     // The next decode still represents audio that just ended.
     std::this_thread::sleep_for(std::chrono::duration<double>(kLateDecodeS));
     // Its burst ended a moment ago: the gap starts over from it, as for any byte heard.
+    const auto heard = std::chrono::steady_clock::now();
     m->decode(burst(0.5, "live"));
-    auto heard = std::chrono::steady_clock::now();
     c->submit("STA-B", 'R', "THREE", &err, SendOpts::in("mars"));
     CHECK(wait_for([&] { return m->count() == 3; }, 6000));
-    CHECK(std::chrono::steady_clock::now() - heard >= std::chrono::milliseconds(2900));
+    CHECK(m->last_send_at() - heard >= std::chrono::milliseconds(2900));
     m->finish();
     c->stop();
 }
