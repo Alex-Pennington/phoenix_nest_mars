@@ -408,6 +408,7 @@ public:
     // ACK and orderwire bursts written to the outbox and not yet answered by
     // gale-key's result: keyed under standing "machine" only, MARS only.
     size_t answer_bursts();
+    size_t automatic_written(const std::vector<std::string>& standing);
 
     // For tests: run one scheduler pass now.
     void tick();

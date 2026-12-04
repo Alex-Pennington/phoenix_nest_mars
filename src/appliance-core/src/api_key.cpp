@@ -49,6 +49,7 @@ void write_keying(JsonWriter& w, Core& core) {
             .field("gale_key_why", sv::gale_key_fitted(core).why)
             .field("why", "no station controller is set up for this station: nothing is keyed");
         w.begin_array("standing").end_array().field("held", 0);
+        w.field("automatic_written", 0);
         w.field("answers_written", static_cast<long long>(core.answer_bursts())).end_object();
         return;
     }
@@ -70,9 +71,11 @@ void write_keying(JsonWriter& w, Core& core) {
     w.field("gale_key_fitted", gf.fitted).field("fitted", gf.fitted);
     if (!gf.fitted) w.field("gale_key_why", gf.why);
     w.field("socket", where).field("why", no_frequency(why));
+    const auto standing = gk->standing();
     w.begin_array("standing");
-    for (auto& m : gk->standing()) w.field("", m);
+    for (const auto& mode : standing) w.field("", mode);
     w.end_array().field("held", static_cast<long long>(gk->held()));
+    w.field("automatic_written", static_cast<long long>(core.automatic_written(standing)));
     // Grants and revokes the controller answered busy, still asked (#27), and
     // the grants that ran out while it was: never silent.
     w.begin_array("standing_waiting");

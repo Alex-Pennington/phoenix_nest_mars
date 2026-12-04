@@ -816,6 +816,13 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
         CHECK(f.count("key") == keys_now && s.state(m1) == "written");
 
+        // The remaining written rows either need an operator, have no grant,
+        // or fail the same service checks as the automatic sender.
+        const auto keying = sub(parsed(call(*s.core, {{"cmd", "status"}})), "keying");
+        const auto* automatic = keying.get("automatic_written");
+        CHECK(automatic && automatic->type == JsonValue::Type::Number && automatic->n == 0);
+        CHECK(s.core->automatic_written({"machine"}) == 1);
+
         // Off: revoked at the controller, and the next routing burst is not asked.
         rep = call(*s.core, {{"cmd", "standing_off"}, {"mode", "routing"}});
         CHECK(ok(rep) && !flag(parsed(rep), "on"));
