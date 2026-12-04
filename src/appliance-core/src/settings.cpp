@@ -155,7 +155,7 @@ std::vector<Row> make_table() {
     }
     // ---- Host plumbing: locked ----
     for (auto k : {"db-dir", "outbox", "captures", "captures-fallback", "gale-dir", "words", "scan-log", "wwv-dir",
-                   "gps-status", "health-file", "engine-status", "lqa-db", "favourites", "own-address", "scan-plan",
+                   "gps-status", "health-file", "idle-cpu-file", "engine-status", "lqa-db", "favourites", "own-address", "scan-plan",
                    "radio-file", "radio-recordings", "radio-table", "store-root", "terminal-dir", "modem-rx", "modem-rx-fallback",
                    "keying-file", "web-root",
                    "rx-schedule-dir", "services-dir", "roundtrip-dir", "roundtrip-trigger"})

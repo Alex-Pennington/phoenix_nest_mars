@@ -23,6 +23,7 @@
 //                  (default GALE/wwv)
 //   gps-status     gps_pps.py's status.json (default GALE/gps/status.json)
 //   health-file    ale_health.py's health.json (default GALE/health.json)
+//   idle-cpu-file  minute sampler notice (default GALE/idle-cpu.json)
 //   engine-status  ale-engine --status (default GALE/engine_status.json)
 //   lqa-db         lqa_db.py's database, read only (default GALE/lqa.sqlite);
 //                  each service's own is its table's data.store/lqa/lqa.sqlite
@@ -65,7 +66,7 @@ namespace sv {
 
 struct Paths {
     std::string gale_dir;
-    std::string words, scan_log, wwv_dir, gps, health, engine_status, lqa_db, favourites, own, scan_plan, radio,
+    std::string words, scan_log, wwv_dir, gps, health, idle_cpu, engine_status, lqa_db, favourites, own, scan_plan, radio,
         captures, captures_fallback, store_root;
     // Each service's identity file and word log come from its table
     // (keying.identity_file under gale_dir; data.word_log, "<terminal>/" under

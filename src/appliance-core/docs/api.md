@@ -1923,6 +1923,9 @@ doesn't edit it.
   no scanner hears WWV and no GPS is read", on a station with no scanner and
   neither clock file; `set_by` is then `none` and is no fault.
 - `health {available, state, age_s, stale (15 min), problems[]}`.
+- `idle_cpu {sampled_at, process?}` reports a fresh sample from `--idle-cpu-file`
+  (default `GALE/idle-cpu.json`). `process` names the process while a notice is active.
+  The block is omitted when there is no current sample (over 2 min old or unavailable).
 - `engine {available, age_s, stale (60 s), connected, last_frame_age_s?,
   overloads_total?, gap_visits?, local_visits?}`.
 - `scanner_log {available, state: running|stopped|stale (2 min), age_s, since,
