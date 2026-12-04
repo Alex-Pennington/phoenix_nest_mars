@@ -42,6 +42,28 @@
 // with no cipher line is for our own pna-aes. A station loads only tapes for
 // the cipher in its slot, and sends only with keys for that cipher.
 //
+// CNSA 2.0 label. Every key a station holds is either "CNSA 2.0 compliant" or
+// "not CNSA 2.0 compliant". A key is compliant only when it is our own
+// AES-256 (pna-aes) and reached this box with no public-key step: a plain
+// key tape loaded by hand. A key that came through a tape sealed with X25519
+// (over the air, on a stick, in a handout), a key made here for sealing
+// (net_tape), a key for another cipher in the slot, and a key held before the
+// label existed are all not compliant, because a sealed copy recorded now can
+// be opened later by whoever breaks X25519 (record now, decrypt later). The
+// label blocks nothing; it only tells the operator which keys are exposed.
+//
+// The keymaster writes its view on the tape as a note line, so a tape made
+// here still loads on a box built before the label:
+//
+//   # COMPLIANCE:CNSA 2.0 COMPLIANT          (or NOT CNSA 2.0 COMPLIANT)
+//
+// The station never takes the tape's word for more than its route allows:
+// the line can lower the label, never raise it (earned_compliance). A tape
+// with no line, or a line that says anything else, is not compliant. The
+// keyring keeps the label the same way, as a note per compliant key
+// ("# COMPLIANCE:QXR01 CNSA 2.0 COMPLIANT"); a key with no note, which is
+// every key held before this, is not compliant.
+//
 // Real keys never go in a repository. Tests make throwaway tapes.
 #pragma once
 
@@ -68,6 +90,7 @@ struct Key {
     int64_t until = 0;      // ...to here (exclusive)
     std::string secret;     // 32 bytes for pna-aes; the cipher's key size otherwise
     std::string cipher;     // the module name, "" for our own pna-aes
+    bool cnsa2 = false;     // CNSA 2.0 compliant: earned by the route it came in by, never defaulted
 };
 
 struct Tape {
@@ -77,7 +100,25 @@ struct Tape {
     int period_hours = 24;
     std::string cipher;     // "" for our own pna-aes
     std::vector<Key> keys;
+    bool cnsa2 = false;     // the tape's COMPLIANCE line says compliant (format_tape writes it, parse_tape reads it)
 };
+
+// The two labels, in the words the kiosk shows as they are.
+constexpr const char* kCompliant = "CNSA 2.0 compliant";
+constexpr const char* kNotCompliant = "not CNSA 2.0 compliant";
+inline const char* compliance_text(bool cnsa2) { return cnsa2 ? kCompliant : kNotCompliant; }
+
+// How a tape's keys reached the keyring.
+enum class Route {
+    Plain,     // a plain key tape file loaded by hand (key_import): no public-key step
+    Sealed,    // opened from a tape sealed with X25519 (key_open, a handout): any medium
+    MadeHere,  // made on this box by net_tape, to be sealed to the net's members
+    Unproven,  // a route the station can't vouch for
+};
+// The label a key from tape `t` is stored with when it arrives by `route`:
+// compliant only for a Plain route, a pna-aes tape, and a tape whose own line
+// says compliant. The line can lower the label, never raise it.
+bool earned_compliance(Route route, const Tape& t);
 
 // "202611231040Z" and back (UTC, to the minute).
 std::string time_text(int64_t t);
@@ -126,11 +167,15 @@ struct Info {
     std::string check;  // the slot's key check (key_check() for pna-aes)
     std::string cipher; // "pna-aes" or the module's name
     bool usable = true; // false when the key is for a cipher not in the slot
+    bool cnsa2 = false; // CNSA 2.0 compliant (keys.h, CNSA 2.0 label); never stops a key's use
+    std::string compliance() const { return compliance_text(cnsa2); }
 };
 
 struct ImportResult {
     std::string net, tape;
     int added = 0, already = 0, expired = 0;
+    bool cnsa2 = false;  // the label this route gave the tape's keys
+    int lowered = 0;     // keys already held compliant, now marked not compliant
 };
 
 // The station's keys, kept in one file (mode 0600) beside its database. Every
@@ -147,8 +192,19 @@ public:
 
     // Adds a tape's keys. Keys already past their receive hold are skipped
     // (counted as expired); a key already held is skipped; an indicator held
-    // with a different key refuses the whole tape.
-    bool import_tape(const std::string& text, ImportResult& r, std::string* error);
+    // with a different key refuses the whole tape. `route` is how the tape
+    // reached this box; it sets the CNSA 2.0 label (earned_compliance). A key
+    // already held that now arrives by a route that isn't compliant is
+    // lowered to not compliant; a held key is never raised.
+    bool import_tape(const std::string& text, Route route, ImportResult& r, std::string* error);
+    // The same, from a route the station can't vouch for: never compliant.
+    bool import_tape(const std::string& text, ImportResult& r, std::string* error) {
+        return import_tape(text, Route::Unproven, r, error);
+    }
+    // Marks every held key of tape `t` (same indicator and key) not
+    // compliant: the tape was sealed with X25519 from this box. Returns how
+    // many were lowered, or -1 with *error when the file can't be rewritten.
+    int mark_exposed(const Tape& t, std::string* error);
 
     std::vector<Info> list();
     std::vector<Info> for_sending();  // the keys current now

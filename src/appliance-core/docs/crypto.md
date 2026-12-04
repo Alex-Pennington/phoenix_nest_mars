@@ -124,6 +124,54 @@ loads the tape with `appliance-cli keys import FILE`.
 The tape and its cipher are ours; only the file's framing and labels follow
 MSC's. The December 2025 Intel HEX loader idea is not used.
 
+## CNSA 2.0 label
+
+Every key tape and every key a station holds is marked **CNSA 2.0
+compliant** or **not CNSA 2.0 compliant**. The mark follows the cryptography
+the key actually passed through, not the medium it travelled on. CNSA 2.0
+allows AES-256 for keys and no pre-quantum public-key step; X25519, which
+seals tapes, is one. Someone who records a sealed tape today could open it
+once X25519 is broken, and read every message sent with its keys (record
+now, decrypt later).
+
+| Route into the keyring | Label |
+|---|---|
+| A plain key tape file from `pna-keymaster`, carried by hand and loaded with `keys import` (`key_import`), including a packet's `tape.ekt` | compliant |
+| A sealed tape opened with `keys open` (`key_open`): over the air, in parts, or a `tape_seal` copy written to a stick | not compliant |
+| A member handout's tape (`handout import`): it is sealed to the member | not compliant |
+| The keymaster's own copy from `net_tape`: made here to be sealed to members | not compliant |
+| A version 2 tape, for another cipher in the slot: not AES-256 pna-aes | not compliant |
+| A tape with no `COMPLIANCE` line (made before the label), or a key held before it | not compliant |
+
+- **The keymaster sets it when it issues the tape.** `pna-keymaster` writes a
+  note line after `period-hours`: `# COMPLIANCE:CNSA 2.0 COMPLIANT` on a
+  pna-aes tape, `# COMPLIANCE:NOT CNSA 2.0 COMPLIANT` on another cipher's.
+  `net_tape` writes the second. It is a note so a box built before the label
+  still loads the tape; the end check covers it, so the tape's version is
+  unchanged. A tape with no such line, a line that says anything else, or two
+  that disagree, is not compliant.
+- **The station keeps it with the key.** The keyring file keeps a note
+  `# COMPLIANCE:QXR01 CNSA 2.0 COMPLIANT` before each compliant key. A key with
+  no note, which is every key held before the label, is not compliant; no
+  file is rewritten for it. A core built before the label skips the notes, and
+  drops them if it rewrites the file, which lowers the mark, never raises it.
+- **The station can't be fooled.** The label it stores comes from the route it
+  saw. A tape's own line can lower the mark, never raise it: a sealed tape
+  whose inner text says compliant is still stored not compliant.
+- **Only ever lowered.** A key held compliant that arrives again by a route
+  that isn't (the same tape sealed and opened) becomes not compliant. When a
+  keymaster seals a tape with `tape_seal`, any of its keys held on the
+  keymaster's own box become not compliant too. A key is never raised.
+- **The label blocks nothing.** No send, import, open or key use depends on
+  it. It tells the operator which keys are exposed to record now, decrypt
+  later. `keys_list` gives `compliance` in plain words for the kiosk to show
+  beside each key, and `cnsa2_compliant` as a bool (docs/api.md, Net keys).
+
+`test_key_cnsa` holds the core to this: sealed tapes over the air, on a stick
+and with a forged line are stored not compliant; a plain stick tape is
+compliant; legacy tapes and keyrings, and another cipher's tape, are not; and
+not-compliant keys still send and read.
+
 ## Station keys and cards
 
 Each appliance makes its own keypair the first time it starts (`NAME.id`,

@@ -127,6 +127,35 @@ bool check_end(const std::string& text, const std::vector<Line>& L, std::string*
 
 std::string with_end(const std::string& body) { return body + "end " + crypto::sha256_hex(body) + "\n"; }
 
+// The CNSA 2.0 note (keys.h): "# COMPLIANCE:..." lines before the end line,
+// which the end check covers. Each gives the text after "COMPLIANCE:".
+const char* const kComplianceNote = "COMPLIANCE:";
+const char* const kCompliantWords = "CNSA 2.0 COMPLIANT";
+const char* const kNotCompliantWords = "NOT CNSA 2.0 COMPLIANT";
+
+std::vector<std::string> compliance_notes(const std::string& text, size_t end_start) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < end_start) {
+        size_t e = text.find('\n', i);
+        if (e == std::string::npos || e > end_start) e = end_start;
+        std::string l = text.substr(i, e - i);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        size_t a = l.find_first_not_of(' ');
+        if (a != std::string::npos && l[a] == '#') {
+            size_t b = l.find_first_not_of(' ', a + 1);
+            const size_t n = std::strlen(kComplianceNote);
+            if (b != std::string::npos && l.compare(b, n, kComplianceNote) == 0) {
+                std::string v = l.substr(b + n);
+                while (!v.empty() && v.back() == ' ') v.pop_back();
+                out.push_back(v);
+            }
+        }
+        i = e + 1;
+    }
+    return out;
+}
+
 bool write_all(int fd, const std::string& s) {
     size_t off = 0;
     while (off < s.size()) {
@@ -165,6 +194,14 @@ bool parse_keyring(const std::string& text, std::vector<Key>& out, std::string* 
         Key k;
         if (!read_key_line(w, k, true, true, error)) return false;
         out.push_back(std::move(k));
+    }
+    // A key is compliant only when its own note says so; a key held before
+    // the label has none, so it reads not compliant. A pna-aes key only.
+    for (auto& v : compliance_notes(text, L.back().start)) {
+        auto w = split_ws(v);
+        if (w.size() < 2 || v.substr(v.find(' ') + 1) != kCompliantWords) continue;
+        for (auto& k : out)
+            if (k.indicator == w[0] && k.cipher.empty()) k.cnsa2 = true;
     }
     return true;
 }
@@ -242,6 +279,10 @@ std::string format_tape(const Tape& t) {
     if (!t.cipher.empty()) b += "cipher " + t.cipher + "\n";
     b += "made " + time_text(t.made) + "\n";
     b += "period-hours " + std::to_string(t.period_hours) + "\n";
+    // The keymaster's CNSA 2.0 word, as a note so older boxes still load the
+    // tape. Only a pna-aes tape can say compliant.
+    b += std::string("# ") + kComplianceNote + (t.cnsa2 && t.cipher.empty() ? kCompliantWords : kNotCompliantWords) +
+         "\n";
     for (size_t i = 0; i < t.keys.size(); ++i) {
         for (auto& l : label_lines(key_labels(t, i))) b += "# " + l + "\n";
         b += key_line(t.keys[i], false) + "\n";
@@ -397,6 +438,14 @@ bool parse_tape(const std::string& bytes, Tape& out, std::string* error) {
         }
     }
     if (v2 && out.cipher.empty()) return fail(error, "a version 2 tape must have a cipher line");
+    // The tape's CNSA 2.0 word: compliant only when it has the line, every
+    // such line says compliant, and the tape is pna-aes. No line (an older
+    // tape) or any other word is not compliant.
+    {
+        auto notes = compliance_notes(text, L.back().start);
+        out.cnsa2 = !notes.empty() && out.cipher.empty();
+        for (auto& v : notes) out.cnsa2 = out.cnsa2 && v == kCompliantWords;
+    }
     if (!valid_net(out.net)) return fail(error, "the tape's net name is missing or not allowed");
     if (!valid_tape_id(out.tape)) return fail(error, "the tape's id must be three letters");
     if (out.keys.empty() || out.keys.size() > static_cast<size_t>(kMaxKeys)) return fail(error, "a tape holds 1 to 99 keys");
@@ -468,9 +517,22 @@ bool Keyring::load(std::string* error) {
     return fail(error, path_ + ": " + err);
 }
 
+bool earned_compliance(Route route, const Tape& t) {
+    // The route sets the ceiling: only a plain tape loaded by hand passed no
+    // public-key step. The tape's own line can only lower it.
+    const bool route_allows = route == Route::Plain && t.cipher.empty();
+    return route_allows && t.cnsa2;
+}
+
 bool Keyring::save_locked(std::string* error) {
     std::string body = std::string(kKeyringHead) + "\n";
-    for (auto& k : keys_) body += key_line(k, true) + "\n";
+    for (auto& k : keys_) {
+        // A compliant key's note goes before its line (keys.h); an older core
+        // skips notes, and drops them when it rewrites, which lowers, never raises.
+        if (k.cnsa2 && k.cipher.empty())
+            body += std::string("# ") + kComplianceNote + k.indicator + " " + kCompliantWords + "\n";
+        body += key_line(k, true) + "\n";
+    }
     std::string text = with_end(body);
     crypto::wipe(body);
     std::string tmp = path_ + ".new";
@@ -506,7 +568,7 @@ bool Keyring::save_locked(std::string* error) {
     return true;
 }
 
-bool Keyring::import_tape(const std::string& text, ImportResult& r, std::string* error) {
+bool Keyring::import_tape(const std::string& text, Route route, ImportResult& r, std::string* error) {
     Tape t;
     if (!parse_tape(text, t, error)) {
         wipe_keys(t.keys);
@@ -515,6 +577,8 @@ bool Keyring::import_tape(const std::string& text, ImportResult& r, std::string*
     r = ImportResult{};
     r.net = t.net;
     r.tape = t.tape;
+    r.cnsa2 = earned_compliance(route, t);
+    for (auto& k : t.keys) k.cnsa2 = r.cnsa2;
     const int64_t n = now();
     std::lock_guard<std::mutex> g(mu_);
     if (t.cipher != cipher_) {
@@ -545,7 +609,17 @@ bool Keyring::import_tape(const std::string& text, ImportResult& r, std::string*
             continue;
         }
         bool held = false;
-        for (auto& h : keys_) held = held || h.indicator == k.indicator;
+        for (auto& h : keys_)
+            if (h.indicator == k.indicator) {
+                held = true;
+                // The same key by a route that isn't compliant: it is exposed now.
+                if (h.cnsa2 && !k.cnsa2) {
+                    h.cnsa2 = false;
+                    ++r.lowered;
+                }
+                // Never raised: the reply says not compliant if any held copy isn't.
+                if (!h.cnsa2) r.cnsa2 = false;
+            }
         if (held) {
             ++r.already;
             continue;
@@ -557,7 +631,7 @@ bool Keyring::import_tape(const std::string& text, ImportResult& r, std::string*
     std::sort(keys_.begin(), keys_.end(), [](const Key& a, const Key& b) {
         return a.from != b.from ? a.from < b.from : a.indicator < b.indicator;
     });
-    if (r.added && !save_locked(error)) {
+    if ((r.added || r.lowered) && !save_locked(error)) {
         wipe_keys(keys_);
         keys_ = before;
         wipe_keys(before);
@@ -587,9 +661,23 @@ std::vector<Info> Keyring::list() {
                k.cipher == cipher_};
         if (i.usable) i.check = check_ ? check_(k.indicator, k.secret) : key_check(k.indicator, k.secret);
         i.state = n < k.from ? "next" : n < k.until ? "current" : "receive only";
+        i.cnsa2 = k.cnsa2 && k.cipher.empty();
         out.push_back(i);
     }
     return out;
+}
+
+int Keyring::mark_exposed(const Tape& t, std::string* error) {
+    std::lock_guard<std::mutex> g(mu_);
+    int n = 0;
+    for (auto& h : keys_)
+        for (auto& k : t.keys)
+            if (h.cnsa2 && h.indicator == k.indicator && h.secret == k.secret) {
+                h.cnsa2 = false;
+                ++n;
+            }
+    if (n && !save_locked(error)) return -1;
+    return n;
 }
 
 std::vector<Info> Keyring::for_sending() {

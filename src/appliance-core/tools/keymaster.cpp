@@ -15,6 +15,11 @@
 // for that module: its name goes on the tape, and each key is as long as
 // the module's keys.
 //
+// The tape carries its CNSA 2.0 label as a note line (keys.h): "CNSA 2.0
+// COMPLIANT" for a pna-aes tape, "NOT CNSA 2.0 COMPLIANT" for another
+// cipher's. The station that loads it decides from its own route and never
+// stores more than the line says.
+//
 //   pna-keymaster packet --handout FILE [--tape FILE] [--cipher FOLDER] --out FOLDER
 //
 // builds a member's handout packet (docs/cipher-slot.md): handout.txt, the
@@ -205,6 +210,10 @@ int main(int argc, char** argv) {
         std::cerr << "pna-keymaster: " << err << "\n";
         return 2;
     }
+    // CNSA 2.0 (keys.h): a pna-aes tape carried by hand passes no public-key
+    // step, so this tape says compliant; a tape for another cipher says not.
+    // A station that opens it from a sealed copy stores not compliant anyway.
+    tape.cnsa2 = tape.cipher.empty();
     std::string text = keys::format_tape(tape);
     if (!plain) {
         std::string framed = keys::tape_file(text);
@@ -242,6 +251,10 @@ int main(int argc, char** argv) {
               << tape.tape << "01 from " << keys::time_text(tape.keys.front().from) << " to "
               << tape.tape << (tape.keys.size() < 10 ? "0" : "") << tape.keys.size() << " ending "
               << keys::time_text(tape.keys.back().until) << ", written to " << out << "\n"
+              << "Marked " << keys::compliance_text(tape.cnsa2)
+              << (tape.cnsa2 ? " when it is carried by hand and loaded as it is; sealing it (tape_seal) makes it not"
+                             : ": its keys are for another cipher, not AES-256 pna-aes")
+              << "\n"
               << "Copy it to each station of the net and load it there with: appliance-cli keys import FILE\n";
     return 0;
 }
