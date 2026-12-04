@@ -367,6 +367,48 @@ pass "draws-send with its go file gone: go? answered stop, exit 4, never keyed, 
 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" >/dev/null 2>&1
 ! grep -q DRAWS_TXWAV_GO "$SSH_LOG" || fail "send without a go file asked for go?: $(cat "$SSH_LOG")"
 pass "draws-send without DRAWS_SEND_GO: no go? asked, as before"
+
+# 9c. The timed go (greybeard-ale: a radio head's prepared RLSU reply): with DRAWS_SEND_GO_WAIT=1 as well, draws-send
+# holds its answer to go? until the go file's first line is go. A stop line, the file gone, or GO_HOLD_S (1.5 s,
+# under draws-txwav's GO_WAIT_S of 2 s) without a go is stop: exit 4, never keyed.
+ms_now() { date +%s%3N; }
+timed() {  # timed CONTENT [after_ms ACTION]: the go file holds CONTENT; ACTION (go, stop or gone) after_ms later
+    printf '%s\n' "$1" > "$T/go"
+    if [[ -n "${2:-}" ]]; then
+        ( sleep "$(awk -v m="$2" 'BEGIN { printf "%.3f", m / 1000 }')"
+          case "$3" in
+              gone) rm -f "$T/go" ;;
+              *) printf '%s\n' "$3" > "$T/go.new"; mv -f "$T/go.new" "$T/go" ;;
+          esac ) &
+    fi
+    t0="$(ms_now)"; rc=0
+    out="$(DRAWS_SEND_GO="$T/go" DRAWS_SEND_GO_WAIT=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" \
+        "$HERE/bin/draws-send" --ale-answer "$T/burst.wav" 2>&1)" || rc=$?
+    took=$(( $(ms_now) - t0 ))
+    wait
+}
+timed wait 600 go
+[[ $rc == 0 && "$out" == *"op dh"* ]] || fail "timed go: not keyed: rc=$rc $out"
+(( took >= 600 )) || fail "timed go: keyed $took ms after the order, before the go line was written at 600 ms"
+! grep -q "go?" <<<"$out" || fail "timed go: the go? line was passed on: $out"
+[[ -z "$(ls -A "$T/tx")" ]] || fail "timed go: spool not empty"
+pass "draws-send timed go: go? held while the file said wait, keyed once it said go ($took ms)"
+timed wait 600 stop
+[[ $rc == 4 && "$out" != *"op dh"* && "$out" == *"no go before PTT on (stop)"* ]] || fail "timed stop: rc=$rc $out"
+(( took >= 600 )) || fail "timed stop: answered at $took ms, before the stop line was written at 600 ms"
+pass "draws-send timed go: a stop line is stop, exit 4, never keyed"
+timed wait 600 gone
+[[ $rc == 4 && "$out" != *"op dh"* && "$out" == *"no go before PTT on (stop)"* ]] || fail "timed gone: rc=$rc $out"
+pass "draws-send timed go: the go file removed while held is stop, exit 4, never keyed"
+timed wait
+[[ $rc == 4 && "$out" != *"op dh"* && "$out" == *"no go before PTT on (stop)"* ]] || fail "timed hold: rc=$rc $out"
+[[ -z "$(ls -A "$T/tx")" ]] || fail "timed hold: spool not empty: $(ls -A "$T/tx")"
+pass "draws-send timed go: no go within GO_HOLD_S is draws-send's own stop ($took ms), exit 4, never keyed"
+: > "$SSH_LOG"; rc=0
+DRAWS_SEND_GO_WAIT=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" >/dev/null 2>&1 || rc=$?
+[[ $rc == 2 && ! -s "$SSH_LOG" ]] || fail "timed go without a go file: rc=$rc, ssh: $(cat "$SSH_LOG")"
+pass "draws-send: DRAWS_SEND_GO_WAIT without DRAWS_SEND_GO is exit 2, nothing sent"
+rm -f "$T/go"
 rm -f "$T/tx-enabled"
 
 # 10. draws-pull.
