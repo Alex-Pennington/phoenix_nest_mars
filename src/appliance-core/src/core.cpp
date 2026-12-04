@@ -1259,6 +1259,19 @@ size_t Core::answer_bursts() {
     return answer_bursts_.size();
 }
 
+size_t Core::automatic_written(const std::vector<std::string>& standing) {
+    std::lock_guard<std::mutex> g(mu_);
+    size_t count = 0;
+    for (const auto& row : store_.written_asked())
+        if (!row.mode.empty()) ++count;
+    if (emcon_ || standing.empty()) return count;
+    for (const auto& row : store_.written_automatic(-1))
+        if (std::find(standing.begin(), standing.end(), row.mode) != standing.end() &&
+            key_checks(row, nullptr))
+            ++count;
+    return count;
+}
+
 // Caller holds mu_. ACK and orderwire bursts: keyed under standing machine
 // only, MARS only, on the channel they were written on (ask 40).
 void Core::key_answers(bool machine_on) {

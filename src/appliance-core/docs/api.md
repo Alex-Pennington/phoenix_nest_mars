@@ -398,6 +398,9 @@ its state; `gale_key` carries the same value for one release:
 - `standing_failed`: `{mode, service, why}` for each mode whose last grant
   failed while the controller was busy (its y token ran out, or the controller
   refused it when asked again). A later grant or revoke of the mode clears it.
+- `automatic_written`: written automatic messages already handed to the
+  controller or eligible for handoff under the current standing modes and
+  send checks. Written messages waiting for an operator's confirmation are excluded.
 - `answers_written`: ACK and orderwire bursts in the outbox with no result
   yet. They key only under the standing mode `machine`.
 
