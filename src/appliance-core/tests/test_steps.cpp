@@ -14,6 +14,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 using namespace rc;
@@ -889,15 +891,22 @@ int main() {
         CHECK(ctl->count("step") == 0);
     }
 
-    // ---- A controller socket with nothing on it: ok false with the why.
+    // ---- Use a short, private directory so a deep TMPDIR does not turn
+    // the absent controller into an overlong Unix socket address.
     {
+        char socket_dir[] = "/tmp/pna-steps-XXXXXX";
+        if (!::mkdtemp(socket_dir)) {
+            std::perror("mkdtemp for controller socket");
+            return 1;
+        }
         auto gone = std::make_shared<pna::GaleKey>(
-            std::make_shared<pna::GaleKeySocket>((s.dir / "no-controller.sock").string(), 500),
+            std::make_shared<pna::GaleKeySocket>(std::string(socket_dir) + "/missing", 500),
             (s.dir / "outbox").string());
         core->set_gale_key(gone);
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
         CHECK(!okv(v) && contains(str(v, "why"), "isn't running"));
         core->set_gale_key(gk);
+        CHECK(std::filesystem::remove(socket_dir));
     }
 
     // ---- While a bench key runs (step_confirm waiting on the controller),
