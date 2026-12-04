@@ -44,11 +44,12 @@ std::string third_table(const std::string& name, bool worked) {
     t = replace_all(t, "amateur/", name + "/");
     t = replace_all(t, "\"reference_old_s\": 259200", "\"reference_old_s\": 3600");
     t = replace_all(t, "\"names_private\": false", "\"names_private\": true");
-    t = replace_all(t, "\"park_channel\": null", "\"park_channel\": \"DRILL-1\"");
-    // Its own call pattern.
-    const size_t a = t.find("\"call_pattern\": \""), b = t.find("\",\n", a);
-    t.replace(a, b - a + 1, "\"call_pattern\": \"^TEST[A-Z0-9]+$\"");
-    return t;
+    const size_t park = t.find("\"park_channel\": "), park_end = t.find_first_of(",\n", park);
+    t.replace(park, park_end - park, "\"park_channel\": \"DRILL-1\"");
+    // Start with a serial-modem-only service, without optional modes.
+    const auto radio_modes = t.find("\"waveforms\": ");
+    t.replace(radio_modes, t.find("\n  },", radio_modes) - radio_modes, R"("waveforms": ["110a"])");
+    return test_identity_pattern(test_amateur_key_policy(t));
 }
 
 const pna::JsonValue* entry(const pna::JsonValue& list, const std::string& service) {
@@ -94,7 +95,8 @@ int main() {
     const fs::path tables = s.dir / "tables", gale = s.dir / "gale";
     fs::create_directories(tables);
     fs::create_directories(gale);
-    for (const char* n : {"amateur", "mars"}) put_table(tables, n, slurp(test_services_source_dir() + "/" + n + ".json"));
+    put_table(tables, "amateur", test_identity_pattern(slurp(test_services_source_dir() + "/amateur.json")));
+    put_table(tables, "mars", slurp(test_services_source_dir() + "/mars.json"));
     // The third service, and one whose table is not worked: table files only.
     put_table(tables, "drill", with_identity(third_table("drill", true), "DRILL NET", "DRL"));
     put_table(tables, "spare", third_table("spare", false));
