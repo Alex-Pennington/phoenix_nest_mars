@@ -34,6 +34,11 @@ void write_reply(JsonWriter& w, const GaleKeyReply& r) {
             .end_object();
 }
 
+void write_grant_rows(JsonWriter& w, const ControllerStatus& controller) {
+    for (const auto& [service, mode] : controller.grants)
+        w.begin_object().field("service", no_frequency(service)).field("mode", mode).end_object();
+}
+
 bool is_y(const std::string& v) { return v == "Y" || v == "y"; }
 
 }  // namespace
@@ -92,8 +97,7 @@ void write_keying(JsonWriter& w, Core& core) {
     const auto controller = gk->controller_status();
     if (controller.grants_known) {
         w.begin_array("grants");
-        for (const auto& [service, mode] : controller.grants)
-            w.begin_object().field("service", service).field("mode", mode).end_object();
+        write_grant_rows(w, controller);
         w.end_array();
     }
     // ACK and orderwire bursts in the outbox with no result yet (keyed under machine only).
@@ -308,6 +312,7 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
                 if (e.type == JsonValue::Type::String) w.field("", no_frequency(e.s));
         w.end_array();
         w.begin_array("grants");
+        write_grant_rows(w, gk->controller_status());
         if (const JsonValue* x = r.body.get("grants"); x && x->is_object())
             for (auto& [m, v] : x->obj)
                 if (core_standing_mode(m)) w.field("", m);
