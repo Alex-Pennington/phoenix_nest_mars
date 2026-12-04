@@ -327,7 +327,7 @@ struct Station {
             plan << "PNA CHANNEL PLAN 1\nP1|5000000|USB|PRIMARY|card|1|1|mars|\n";
         }
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
-        core->set_services(test_services());
+        core->set_services(test_services_with_amateur_key_policy());
         core->set_ops(std::make_shared<Ops>(name, cc.db_path));
         // The channel plan's labels, in their services (made-up dials).
         for (auto& [label, khz, svc] : std::vector<std::tuple<std::string, std::string, std::string>>{

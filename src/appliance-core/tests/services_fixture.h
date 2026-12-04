@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +23,37 @@
 // a checkout made under umask 0002 has them group-writable, and the loader
 // refuses such a file. The tests load a copy instead.
 inline std::string test_services_source_dir() { return std::string(PNA_SOURCE_DIR) + "/tests/fixtures/services"; }
+
+// Some routing cases use synthetic identities outside the shipped call pattern.
+inline std::string test_identity_pattern(std::string table) {
+    const auto start = table.find("\"call_pattern\": \"");
+    const auto end = table.find("\",\n", start);
+    table.replace(start, end - start + 1, "\"call_pattern\": \"^TEST[A-Z0-9]+$\"");
+    return table;
+}
+
+// An explicit test policy for cases that exercise an ID-bearing service with
+// a low cap and no automatic data sends.
+inline std::string test_amateur_key_policy(std::string table) {
+    const auto modes = table.find("[", table.find("\"automatic_modes\""));
+    table.replace(modes, table.find("]", modes) - modes + 1, R"(["ale"])");
+    const auto id = table.find("null", table.find("\"station_id\""));
+    table.replace(id, 4, R"({"interval_s":600,"margin_s":30,"form":"cw","wpm":20,"tone_hz":1000,
+                            "level_dbfs":-10,"gap_s":0.3,"counts":["air","first"]})");
+    const auto cap = table.find_first_of("0123456789", table.find("\"keys_per_hour\""));
+    table.replace(cap, table.find_first_not_of("0123456789", cap) - cap, "12");
+    return table;
+}
+
+inline std::shared_ptr<const pna::Services> test_services_with_amateur_key_policy(bool synthetic_identity = false) {
+    const auto read = [](const std::string& service) {
+        std::ifstream in(test_services_source_dir() + "/" + service + ".json");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto amateur = test_amateur_key_policy(read("amateur"));
+    if (synthetic_identity) amateur = test_identity_pattern(std::move(amateur));
+    return pna::Services::from_texts({{"amateur", amateur}, {"mars", read("mars")}}, nullptr);
+}
 
 // A copy of the fixture tables, mode 0644, in this process's own temp
 // directory: the tests never depend on the checkout's umask. The loader stays
