@@ -3381,6 +3381,17 @@ it in memory only, until its result comes. It is keyed under the standing mode
   `keying.answers_written`;
 - its result is logged only (see "Transmit: written, then sent").
 
+A later `machine` grant can release an ACK held before the grant. The core
+rechecks the service and route when it hands the ACK down. A `routing` or
+`auto_qsl` grant does not release these ACKs. A held ACK stays in memory with no separate expiry timer.
+
+This is the local authorization policy for the PNA1 frame ACK. An operator
+QSL is a separate receipt (see `qsl` above). STANAG 5066 Annex A §A.2
+defines `S_UNIDATA_REQUEST_CONFIRM` as the subnetwork's report of successful
+delivery when the client requested confirmation. That primitive does not
+go through this queue. The standard gives no rule for a later operator grant
+to release a held PNA1 ACK; the policy above belongs to this application.
+
 ### key_prepare, key_confirm, key_cancel: the operator's y
 
 `{"cmd":"key_prepare","msg_id":"ID"}` (or `"burst":"BURST.wav"`), sent when
