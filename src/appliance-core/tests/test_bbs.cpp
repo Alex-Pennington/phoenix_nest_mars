@@ -327,8 +327,23 @@ int main() {
 
     // Multi-message ZEE off (the default): the first only, and it says so.
     // The ZEE answer is paged to the size limit.
-    CHECK(!c.submit("AAM499", 'R', traffic("AAR9AA AAM499", "AAR7ZZ", 13, std::string(700, 'X')), &e, SendOpts::in("mars")).empty());
-    CHECK(wait_for([&] { return got(a, "AAR7ZZ").size() == 3; }));
+    const std::string bulletin(700, 'X');
+    const std::string bulletin_id = c.submit("AAM499", 'R', traffic("AAR9AA AAM499", "AAR7ZZ", 13, bulletin), &e, SendOpts::in("mars"));
+    CHECK(!bulletin_id.empty());
+    CHECK(wait_for([&] {
+        const auto outgoing = c.get(bulletin_id);
+        return outgoing && outgoing->state == "sent";
+    }));
+    const bool bulletin_received = wait_for([&] {
+        return any_has(got(a, "AAR7ZZ"), bulletin);
+    });
+    if (!bulletin_received) {
+        const auto outgoing = c.get(bulletin_id);
+        std::cerr << "  bulletin sender state: " << (outgoing ? outgoing->state : "missing")
+                  << "; receiver rows: " << got(a, "AAR7ZZ").size() << '\n';
+    }
+    CHECK(bulletin_received);
+    CHECK(got(a, "AAR7ZZ").size() == 3);
     CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"zee_max_bytes", "300"}, {"ack", "off"}})));
     CHECK(!b.submit("AAM499", 'R', chat("AAM499-CM", "AAR9AA", "QRU"), &e, SendOpts::in("mars")).empty());
     CHECK(pump_until([&] { return a_answers() == 10; }));
