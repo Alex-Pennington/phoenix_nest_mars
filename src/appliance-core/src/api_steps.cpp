@@ -47,6 +47,9 @@ std::string lower(std::string s) {
 // gale-key keys into the dummy load in place of the 1000 Hz tone. It comes as
 // flat fields beside the step, item_shape and one set per shape; each field
 // left out takes its default here, and every field goes to the controller.
+// The core checks only the shape and that each field is a number; the
+// limits (audio range, levels, key time) are gale-key's, and the core
+// forwards the fields as given.
 struct ItemField {
     const char* key;
     double def;
@@ -59,8 +62,6 @@ const std::vector<ItemField>& item_fields(const std::string& shape) {
     static const std::vector<ItemField> none;
     return shape == "sweep" ? sweep : shape == "stairs" ? stairs : none;
 }
-constexpr double kItemLowHz = 300, kItemHighHz = 3000;  // the item's audio, Hz
-constexpr double kItemLowDbfs = -30, kItemHighDbfs = -6;  // its level: never above -6 dBFS
 
 // The item's audio tones are not radio frequencies, as tone_hz is not.
 bool item_audio_key(const std::string& k) { return k == "item_f0_hz" || k == "item_f1_hz" || k == "item_tone_hz"; }
@@ -232,7 +233,6 @@ std::string steps_reply(Core& core, GaleKey& gk) {
 struct BenchItem {
     std::string shape;
     std::vector<std::pair<std::string, double>> fields;  // in item_fields order, defaults filled in
-    double key_s = 0;                                     // how long its audio keys
     bool sent() const { return !fields.empty(); }
 };
 
@@ -251,10 +251,10 @@ std::string num_text(double n) {
     return text(v);
 }
 
-// Reads and checks the item fields of req into *out. "" when they are fine
-// (or there are none), else why, and nothing is sent.
-std::string read_item(Core& core, const std::string& step, const std::string& service,
-                      const std::map<std::string, std::string>& req, BenchItem& out) {
+// Reads the item fields of req into *out. "" when they are well formed (or
+// there are none), else why, and nothing is sent. No range is checked here:
+// gale-key holds the item's limits and refuses an item outside them.
+std::string read_item(const std::string& step, const std::map<std::string, std::string>& req, BenchItem& out) {
     bool any = false;
     for (auto& [k, v] : req)
         if (k.rfind("item_", 0) == 0) any = true;
@@ -273,48 +273,13 @@ std::string read_item(Core& core, const std::string& step, const std::string& se
         for (auto& f : fields) known = known || k == f.key;
         if (!known) return "a " + out.shape + " item has no field " + k + "; nothing sent";
     }
-    std::map<std::string, double> x;
     for (auto& f : fields) {
         double n = f.def;
         if (auto at = req.find(f.key); at != req.end() && !number_of(at->second, n))
             return std::string(f.key) + " is a number; nothing sent";
-        x[f.key] = n;
         out.fields.emplace_back(f.key, n);
     }
-    auto audio_ok = [](double hz) { return hz >= kItemLowHz && hz <= kItemHighHz; };
-    auto level_ok = [](double db) { return db >= kItemLowDbfs && db <= kItemHighDbfs; };
-    const std::string hz_range = " is 300 to 3000 (Hz of audio); nothing sent";
-    const std::string db_range = " is -30 to -6 (dBFS, never above -6); nothing sent";
-    if (out.shape == "sweep") {
-        if (!audio_ok(x["item_f0_hz"])) return "item_f0_hz" + hz_range;
-        if (!audio_ok(x["item_f1_hz"])) return "item_f1_hz" + hz_range;
-        if (!(x["item_f0_hz"] < x["item_f1_hz"])) return "item_f0_hz is below item_f1_hz; nothing sent";
-        if (!level_ok(x["item_level_dbfs"])) return "item_level_dbfs" + db_range;
-        if (!(x["item_s"] > 0)) return "item_s is more than 0 (seconds); nothing sent";
-        out.key_s = x["item_s"];
-    } else if (out.shape == "stairs") {
-        if (!audio_ok(x["item_tone_hz"])) return "item_tone_hz" + hz_range;
-        if (!level_ok(x["item_from_dbfs"])) return "item_from_dbfs" + db_range;
-        if (!level_ok(x["item_to_dbfs"])) return "item_to_dbfs" + db_range;
-        if (!(x["item_from_dbfs"] <= x["item_to_dbfs"])) return "item_from_dbfs is at most item_to_dbfs; nothing sent";
-        if (!(x["item_step_db"] > 0)) return "item_step_db is more than 0 (dB); nothing sent";
-        if (!(x["item_stair_s"] > 0)) return "item_stair_s is more than 0 (seconds); nothing sent";
-        // One stair at from, then one each step_db up to to at most.
-        const double stairs = std::floor((x["item_to_dbfs"] - x["item_from_dbfs"]) / x["item_step_db"] + 1e-9) + 1;
-        out.key_s = stairs * x["item_stair_s"];
-    }
-    if (!out.sent()) {  // tone: today's bench tone, nothing of an item sent
-        out.shape.clear();
-        return "";
-    }
-    const double step_cap_s = kStepKeyMs / 1000.0;
-    if (out.key_s > step_cap_s)
-        return "the item keys for " + num_text(out.key_s) + " s, over the step's " + num_text(step_cap_s) +
-               " s; nothing sent";
-    const Service* sv = core.services() ? core.services()->find(service) : nullptr;
-    if (sv && sv->max_key_s > 0 && out.key_s > sv->max_key_s)
-        return "the item keys for " + num_text(out.key_s) + " s, over " + service + "'s longest key (" +
-               num_text(sv->max_key_s) + " s); nothing sent";
+    if (!out.sent()) out.shape.clear();  // tone: today's bench tone, nothing of an item sent
     return "";
 }
 
@@ -339,7 +304,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (ale_answer(step) && core.emcon())
         return err("EMCON is on: the ALE answer is not granted until it is off; nothing sent");
     BenchItem item;
-    if (const std::string why = read_item(core, step, service, req, item); !why.empty()) return err(why);
+    if (const std::string why = read_item(step, req, item); !why.empty()) return err(why);
 
     JsonWriter q;
     q.begin_object().field("cmd", "step_prepare").field("step", step);

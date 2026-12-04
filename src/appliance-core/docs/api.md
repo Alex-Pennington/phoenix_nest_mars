@@ -3714,19 +3714,19 @@ place of the 1000 Hz tone: a swept tone (the transmit passband check) or a level
 drive level). It comes as flat fields beside the step, because a request is one flat object.
 `item_shape` names it, and each shape has its own fields; a field left out takes its default:
 
-| `item_shape` | fields (default) | checked in the core |
-|---|---|---|
-| `tone` | none | today's bench tone: nothing of an item is sent |
-| `sweep` | `item_f0_hz` (300), `item_f1_hz` (3000), `item_s` (20), `item_level_dbfs` (-10) | 300 to 3000 Hz each, `item_f0_hz` below `item_f1_hz`; level -30 to -6 dBFS; `item_s` more than 0 |
-| `stairs` | `item_tone_hz` (1000), `item_from_dbfs` (-30), `item_to_dbfs` (-6), `item_step_db` (2), `item_stair_s` (1) | 300 to 3000 Hz; each level -30 to -6 dBFS, from at most to; step and stair time more than 0 |
+| `item_shape` | fields (default) |
+|---|---|
+| `tone` | none: today's bench tone, and nothing of an item is sent |
+| `sweep` | `item_f0_hz` (300), `item_f1_hz` (3000), `item_s` (20), `item_level_dbfs` (-10) |
+| `stairs` | `item_tone_hz` (1000), `item_from_dbfs` (-30), `item_to_dbfs` (-6), `item_step_db` (2), `item_stair_s` (1) |
 
     {"cmd":"step_prepare","step":"bench","service":"S","item_shape":"sweep","item_s":20}
 
 A field may be a number or a quoted number. The `*_hz` fields are audio, not radio frequencies. The
-item's key time is `item_s` for a sweep. For stairs it is `item_stair_s` times the number of stairs:
-one at `item_from_dbfs`, then one each `item_step_db` up, to `item_to_dbfs` at most (13 for the
-defaults). It is held within the step's 160 s and the service table's `keying.max_key_s`.
-gale-key adds its own lead and tail and makes its own checks as well.
+core checks only the form: the shape, that each field belongs to it, and that each is a number. It
+checks no range and no key time. It forwards every field as given, and gale-key holds the item's
+limits (its audio range, its levels, its key time against the step and the service): an item outside
+them is refused by the controller, as "the station controller: <reason>".
 
 With an item of `sweep` or `stairs` the core sends `item_shape` and every field of that shape, each
 default filled in, after `service` and `channel`:
@@ -3753,8 +3753,7 @@ Refused, with nothing sent: a step not one of the six (`dummy_load`, `dummy_load
 `ptt_line`, `first_on_air`, `ale_answer`); `bench`, `first_on_air` or `ale_answer` with no
 `service`; a step that keys, or `ale_answer`, under EMCON; any `item_*` field on a step other than
 `bench`; item fields with no `item_shape`, an `item_shape` not `tone`, `sweep` or `stairs`, a field
-the shape does not have, a field that is not a number or is out of its range, and an item that keys
-longer than the step's 160 s or the service's `max_key_s`; no controller socket set. Refused by the controller, as
+the shape does not have, and a field that is not a number; no controller socket set. Refused by the controller, as
 "the station controller: <reason>": "a step is under way", "the radio is not free (...)", a table's refusal, and every
 gate gale-key runs. A summary naming another step, service or channel than the one asked for, a
 reply with no token or no typed answer, or a prepare that went unanswered is not held, and the core
