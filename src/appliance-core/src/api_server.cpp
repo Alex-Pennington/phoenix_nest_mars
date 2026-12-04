@@ -1073,7 +1073,7 @@ void handout_reply(JsonWriter& w, Core& core, const station::Identity& me, const
                         "(card_send) for a new tape"
                       : err;
         } else {
-            opened = core.keyring()->import_tape(tape, r, &err);
+            opened = core.keyring()->import_tape(tape, keys::Route::Sealed, r, &err);
             crypto::wipe(tape);
             if (!opened) why = err;
             else
@@ -1095,7 +1095,9 @@ void handout_reply(JsonWriter& w, Core& core, const station::Identity& me, const
         core.remove_pending_handout(key);
     }
     w.field("tape_opened", opened);
-    if (opened) w.field("added", r.added).field("already", r.already).field("expired", r.expired);
+    if (opened)
+        w.field("added", r.added).field("already", r.already).field("expired", r.expired)
+            .field("compliance", keys::compliance_text(r.cnsa2)).field("cnsa2_compliant", r.cnsa2);
     if (opened && r.added == 0) why = "every key on this tape has ended: ask a keymaster for a new tape";
     if (!why.empty()) w.field("next", why);
     w.begin_array("refused");
@@ -2258,7 +2260,8 @@ std::string rally_status(Core& core, const station::Identity& me) {
     if (core.keyring())
         for (auto& k : core.keyring()->for_sending()) {
             if (current.empty()) current = k.indicator;
-            w.begin_object().field("indicator", k.indicator).field("net", k.net).field("check", k.check).end_object();
+            w.begin_object().field("indicator", k.indicator).field("net", k.net).field("check", k.check)
+                .field("compliance", k.compliance()).field("cnsa2_compliant", k.cnsa2).end_object();
         }
     w.end_array();
     std::vector<std::pair<std::string, std::string>> ask;
@@ -2530,7 +2533,7 @@ std::optional<std::string> station_cmd(Core& core, const std::string& cmd, std::
         for (auto& k : t.keys) crypto::wipe(k.secret);
         tape_id = t.tape;
         keys::ImportResult ir;
-        if (!kr->import_tape(tape_text, ir, &err)) {
+        if (!kr->import_tape(tape_text, keys::Route::MadeHere, ir, &err)) {
             crypto::wipe(tape_text);
             return error_reply("the new tape did not load here: " + err);
         }
@@ -2595,6 +2598,14 @@ std::optional<std::string> station_cmd(Core& core, const std::string& cmd, std::
             if (ids.empty()) w.field("error", e);
         }
         w.end_object();
+    }
+    if (cmd == "tape_seal" && !sealed_for.empty() && core.keyring()) {
+        // Sealed with X25519 from here: any of its keys held here compliant are not now (keys.h).
+        keys::Tape st;
+        std::string e;
+        if (keys::parse_tape(tape_text, st, &e) && core.keyring()->mark_exposed(st, &e) > 0)
+            core.note("key tape " + tape_id + " sealed here: its keys held here are now not CNSA 2.0 compliant");
+        for (auto& k : st.keys) crypto::wipe(k.secret);
     }
     crypto::wipe(tape_text);
     w.end_array().begin_array("no_card");
@@ -3596,7 +3607,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         std::string err;
         if (cmd == "key_import") {
             keys::ImportResult r;
-            bool ok = kr->import_tape(req["text"], r, &err);
+            bool ok = kr->import_tape(req["text"], keys::Route::Plain, r, &err);
             crypto::wipe(req["text"]);
             if (!ok) return error_reply("key tape not loaded: " + err);
             core.note("key tape " + r.tape + " for " + r.net + " loaded: " + std::to_string(r.added) + " key(s) added, " +
@@ -3609,6 +3620,8 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 .field("added", r.added)
                 .field("already", r.already)
                 .field("expired", r.expired)
+                .field("compliance", keys::compliance_text(r.cnsa2))
+                .field("cnsa2_compliant", r.cnsa2)
                 .end_object();
             return w.str();
         }
@@ -3639,7 +3652,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                                     h, &err))
                 return error_reply("sealed key tape not opened: " + err);
             keys::ImportResult r;
-            bool ok = kr->import_tape(tape, r, &err);
+            bool ok = kr->import_tape(tape, keys::Route::Sealed, r, &err);
             crypto::wipe(tape);
             if (!ok) return error_reply("the sealed tape opened but did not load: " + err);
             bool checked = core.card_verified(h.from);
@@ -3655,6 +3668,8 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 .field("added", r.added)
                 .field("already", r.already)
                 .field("expired", r.expired)
+                .field("compliance", keys::compliance_text(r.cnsa2))
+                .field("cnsa2_compliant", r.cnsa2)
                 .end_object();
             return w.str();
         }
@@ -3679,6 +3694,8 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
                 .field("check", k.check)
                 .field("cipher", k.cipher)
                 .field("usable", k.usable)
+                .field("compliance", k.compliance())
+                .field("cnsa2_compliant", k.cnsa2)
                 .end_object();
         w.end_array().end_object();
         return w.str();
