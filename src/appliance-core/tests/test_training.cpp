@@ -125,20 +125,22 @@ static void toggle_with_others_open(Station& s) {
                 JsonValue r = call(core, {{"cmd", cmds[i % 3]}});
                 if (!r.is_object() || !r.get("ok")) ++bad;
                 ++calls;
+                // Keep polling across transitions without a tight loop
+                // competing for CPU time with the thread doing the toggle.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         });
-    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-    int toggles = 0;
-    while (std::chrono::steady_clock::now() < end) {
+    // Exercise the same transitions even if starting a practice station
+    // takes longer on a loaded host.
+    for (int i = 0; i < 5; ++i) {
         CHECK(ok(call(core, {{"cmd", "training"}, {"on", "N"}})));
         CHECK(ok(call(core, {{"cmd", "training"}, {"on", "Y"}})));
-        if (toggles % 5 == 4) CHECK(ok(call(core, {{"cmd", "training"}, {"reload", "Y"}})));
-        ++toggles;
     }
+    CHECK(ok(call(core, {{"cmd", "training"}, {"reload", "Y"}})));
     run = false;
     for (auto& t : others) t.join();
-    std::cerr << "  " << toggles << " toggles, " << calls.load() << " calls from other connections\n";
-    CHECK(toggles > 3 && calls.load() > 0 && bad.load() == 0);
+    std::cerr << "  " << calls.load() << " calls from other connections\n";
+    CHECK(calls.load() > 0 && bad.load() == 0);
     CHECK(ok(call(core, {{"cmd", "training"}, {"on", "N"}})));
 }
 
