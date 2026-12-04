@@ -21,9 +21,10 @@
 # "go", then go. A first line "stop", the file gone, or GO_HOLD_S without a
 # go is "stop": draws-txwav exits 4 and nothing is keyed. GO_HOLD_S is under
 # draws-txwav's own GO_WAIT_S, so the stop always gets there. Any other first
-# line (gale-rx writes "wait") keeps it held. The writer replaces the file
-# whole (rename), so a half-written line is never read. Unset: the go? is
-# answered at once, as above. DRAWS_SEND_GO_WAIT without DRAWS_SEND_GO is
+# line (gale-rx writes "wait") keeps it held, and so does an empty file. The
+# writer puts each line in whole, in one write (gale-rx writes go or stop
+# over wait in place, so a file this has removed is never made again).
+# Unset: the go? is answered at once, as above. DRAWS_SEND_GO_WAIT without DRAWS_SEND_GO is
 # exit 2, and nothing is sent.
 #
 # One order, one file:
