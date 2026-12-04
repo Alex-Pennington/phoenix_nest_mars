@@ -24,6 +24,11 @@ room this hour: how many more automatic sends may go. With a station
 controller, every key it tells the box of uses up that room, your own sends
 included. Keys the controller makes on its own are not counted there.
 
+Received marks decoded bursts MODEM and says when there is no content
+check. Click a decode, or focus it and press Enter, to open Message View.
+The Properties tab shows how the burst was heard when the core has that
+information.
+
 Forms (setup, cards, keymasters, channels, schedules, tapes and bundles)
 and training are on the main menu. Getting started (START) walks you
 through the first steps in order.

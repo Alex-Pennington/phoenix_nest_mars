@@ -16,6 +16,11 @@ BEGIN_TEXT
 Every message that came in, newest first. Columns: number, date-time
 group, precedence, from, to, message id and state.
 
+A MODEM row holds the bytes of a decoded burst. No content check means
+nothing compared those bytes with what was sent. Open the row to see its
+byte count and the received bytes. The Properties tab shows any reception
+details the core recorded.
+
 States: NEW (not opened), READ, QSL (receipt sent), PROC (processed),
 DISC (discarded), DELIV (delivered on to its addressee).
 
