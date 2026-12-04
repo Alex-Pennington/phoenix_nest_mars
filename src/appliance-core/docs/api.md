@@ -66,7 +66,8 @@ refuses it.
 
 `send`, `send_acp127`, `send_acp126`, `send_chat`, `parse_acp127` and
 `parse_traffic` stay as they were for tools that build the envelope
-themselves.
+themselves. The sends among them take `payload_mode` and `transport` as
+`compose_send` does: see "Payload mode and transport".
 
 ## First start: setup_status, setup_station
 
@@ -424,7 +425,8 @@ data bearer in the service's payload modes. The `melpe-600`,
 `melpe-1200` and `melpe-2400` profiles set the corresponding digital
 voice bearer. The key goes through the normal operator confirmation
 and controller checks. Voice clips use non-ARQ and `sent` indicates a
-local key result.
+local key result. A `payload_mode` or `transport` other than the
+profile's is refused (see "Payload mode and transport").
 
 `voice_audio {id, from_sample, max_samples}` reads decoded speech for
 a received message with a controller voice reception. The core resolves
@@ -887,6 +889,39 @@ each copy. Codress (`ACP127_CODRESS`) takes `key`, one of the indicators
 `compose_form` offers, and each copy is enciphered under it; `codress_key` in
 the reply names the key used. `"hold":"Y"` queues it held, to go when it is
 released (as the resend queue does for a net slot).
+
+## Payload mode and transport
+
+Two optional request fields choose how a message goes over the station
+controller. Both are kept with the message through keying.
+
+- `payload_mode`: the data mode, one of the service table's `payload_modes`
+  (`services_list` lists them), for example `75S` or `1200S`. Left out, or
+  `""`, the controller sends at its default.
+- `transport`: `arq` or `non-arq` (see "ARQ on the ALE link"). Left out, or
+  `""`, the core picks as it always has.
+
+Every command that takes them checks them the same way, and refuses before a
+serial number is used up or any copy is queued:
+
+1. A `transport` other than `arq` or `non-arq`: "transport must be arq or
+   non-arq". Either value without a station controller: "transport selection
+   requires the station controller".
+2. A `payload_mode` the message's service does not list: "payload mode is not
+   offered by the message's service". Any mode without a station controller:
+   "a payload mode requires the station controller". A crossing is refused in
+   the route's own words first.
+
+| Command | `payload_mode` and `transport` |
+|---|---|
+| `compose_check` | Checked as above. Nothing is queued. |
+| `compose_send` | Checked as above and kept on every copy. |
+| `send` | Checked against the one service of all its stations, and kept on every copy. |
+| `send_acp127`, `send_file` | Checked as above and kept on the message. |
+| `send_acp126` | Checked as above and kept on the message. |
+| `send_chat` | Checked as above and kept on the message. |
+| `send_voice` | Set by the voice profile (see "Voice clips"). The same values may be named. Any other value is refused: "send_voice sends in the voice profile's payload mode (M): leave payload_mode out", or "send_voice sends without ARQ (non-arq): leave transport out". |
+| `qsl`, `retransmit`, `net_callup`, `card_send`, `bundle_send`, `parts_request`, `parts_resend`, `parts_queue_send`, `net_tape`, `tape_seal`, `orderwire`, `requeue`, `release` | Refused when either is named and not empty: "C takes no payload_mode or transport: send the text with send or compose_send to choose them". `requeue` and `release` send a message with the mode it was queued with. |
 
 ## compose_advise
 
@@ -3271,7 +3306,8 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   header names the addressee, as on every path. Priority comes from the precedence, as in that
   document, and the time to live is `s5066-ttl` (600 s).
 - **ARQ on the ALE link.** Compose accepts an optional `transport` field in
-  `compose_check` and `compose_send`. `arq` requires ARQ for this message,
+  `compose_check` and `compose_send`, and the other sends take it too (see
+  "Payload mode and transport"). `arq` requires ARQ for this message,
   and `non-arq` requests the local transmission service. If omitted, the
   existing selection uses ARQ while `status.linked` offers it for the recipient
   and service. An explicit selection is kept with the message through keying.
