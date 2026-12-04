@@ -2280,16 +2280,34 @@ memory after use and never written to the log.
 ### Net keys
 
 - `key_import {text}`: loads a key tape. Returns `net`, `tape`, `added`,
-  `already` and `expired`.
+  `already`, `expired`, `compliance` and `cnsa2_compliant` (the CNSA 2.0
+  label below).
 - `key_open {id | text}`: opens a sealed key tape (from a stored message or
   pasted text) and loads it, if its sender is named a keymaster here. Returns
   the same as `key_import`, plus `from` (the keymaster) and `from_checked`.
+  Its `compliance` is always `not CNSA 2.0 compliant`.
   Given the id of one part of a long tape, it gathers the set; with parts
   missing it returns `ok` false, `error`, `tag`, `from`, `parts`, `have`,
   `missing_parts` and `id`.
 - `keys_list`: `keys`, each with `indicator`, `net`, `tape`, `from`, `until`,
-  `state`, `check` (to read by voice), `cipher` (the module the key is for) and
-  `usable` (false when that module isn't in the slot).
+  `state`, `check` (to read by voice), `cipher` (the module the key is for),
+  `usable` (false when that module isn't in the slot), `compliance` and
+  `cnsa2_compliant`.
+
+**CNSA 2.0 label.** Every key reply carries `compliance`, in plain words to
+show beside the key as it is, and `cnsa2_compliant`, the same as a bool:
+
+| `compliance` | When |
+|---|---|
+| `CNSA 2.0 compliant` | A pna-aes (AES-256) key from a plain key tape loaded by hand (`key_import`, `keys import FILE`), whose `COMPLIANCE` line says compliant. No public-key step. |
+| `not CNSA 2.0 compliant` | Anything else: a tape opened from a sealed copy (`key_open`, a handout's tape), over the air or on a stick; the keymaster's own copy from `net_tape`; a key on a tape for another cipher; a tape with no `COMPLIANCE` line; a key held before the label. |
+
+The label comes from the route the station saw; a tape's own line can lower
+it, never raise it. A key held compliant that arrives again by another route,
+or whose tape this station seals with `tape_seal`, becomes not compliant.
+Nothing is blocked by the label: every key sends and reads as before. It
+only shows which keys a recording of today's sealed traffic could expose
+later (record now, decrypt later). docs/crypto.md has the rule.
 - `key_zeroize {which}`: wipes one key (`QXR01`) or a whole tape (`QXR`).
   Returns `zeroized`, the count.
 
@@ -2313,7 +2331,8 @@ runs (see Services).
   (for dated backups) and `refused`.
 - `rally_status`: for a box coming back on a bad day. `station`,
   `fingerprint`, `keymasters` (each `station`, `fingerprint`), `cards`,
-  `keys_now` (each `indicator`, `net`, `check`), `undecided` (keymasters
+  `keys_now` (each `indicator`, `net`, `check`, `compliance`,
+  `cnsa2_compliant`), `undecided` (keymasters
   waiting on the member's answer, each `station`, `fingerprint`, `question`)
   and `next`, the step to take. When a keymaster is waiting, `next` asks about
   it first.
@@ -2348,8 +2367,9 @@ runs (see Services).
   was refused, nothing from it is kept. The keymasters' cards are held checked
   once the member accepts. Returns `net`, `by`, `issued`, `cards`, `stale`,
   `keymasters`, `keymaster_choices`, `waiting_on_member`, `tape_opened` (with
-  `added`, `already`, `expired` when it opened), `next` when there's a step
-  to take, and `refused`.
+  `added`, `already`, `expired`, `compliance` and `cnsa2_compliant` when it
+  opened: a handout's tape is sealed, so not CNSA 2.0 compliant), `next` when
+  there's a step to take, and `refused`.
 - `card_send {to}`: sends this station's card as a plain message. Returns `id`.
 
 ### Choosing keymasters

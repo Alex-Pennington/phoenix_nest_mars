@@ -13,7 +13,9 @@
 //   4. Every reply the file declares is checked against a real reply, on two
 //      cores joined by the loopback modem: B sends A an ACP 127 message, A
 //      reads it (get, list), A QSLs it with a receipt back, B reads its out
-//      list and queue. A field the reply has and the file does not declare
+//      list and queue; and the key calls (key_import, key_open,
+//      handout_import, keys_list, rally_status) on a station of their own
+//      with a keyring. A field the reply has and the file does not declare
 //      fails, and so does a required field it lacks or a field of the wrong
 //      type. Each declared reply must be seen ok at least once.
 //   5. Every command it classes read changes nothing: each is asked, in its
@@ -26,6 +28,7 @@
 // is refused. Every call here is made up.
 #include "../src/api_server.h"
 #include "../src/core.h"
+#include "../src/crypto.h"
 #include "../src/json.h"
 #include "../src/keys.h"
 #include "../src/loopback_modem.h"
@@ -741,6 +744,75 @@ int main() {
     sample(a, R"({"cmd":"net_callup","net":"NET-1","service":"amateur"})");
     sample(a, R"({"cmd":"net_checkout","net":"NET-1","station":"STA-C"})");
     sample(a, R"({"cmd":"net_close","net":"NET-1"})");
+    // The key calls, on a station of their own with a keyring and station
+    // keys: a plain tape by hand, a keymaster's sealed tape, its handout.
+    // Every tape is a throwaway made here.
+    {
+        const fs::path kd = dir / "keys";
+        fs::create_directories(kd);
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        Core k(CoreConfig{"TEST-APK", (kd / "k.db").string(), 3, 1, true}, std::make_unique<LoopbackModem>(0));
+        k.set_services(test_services());
+        auto kr = std::make_shared<keys::Keyring>((kd / "k.keys").string());
+        kr->load(&e);
+        k.set_keyring(kr);
+        auto kid = std::make_shared<station::Identity>();
+        CHECK(station::make_identity("TEST-APK", now, *kid, &e));
+        CHECK(station::save_identity((kd / "k.id").string(), *kid, &e));
+        k.set_identity(kid, (kd / "k.id").string());
+        k.start();
+        station::Identity km;
+        CHECK(station::make_identity("TEST-KM", now, km, &e));
+        const std::string kmfp = station::fingerprint(station::card_of(km));
+        auto line = [](std::initializer_list<std::pair<const char*, std::string>> kv) {
+            JsonWriter w;
+            w.begin_object();
+            for (auto& [f, v] : kv) w.field(f, v);
+            w.end_object();
+            return w.str();
+        };
+        auto tape = [&](const std::string& net, keys::Tape& t) {
+            CHECK(keys::make_tape(net, now - now % 86400, 2, 24, now, t, &e));
+            t.cnsa2 = true;
+            return keys::format_tape(t);
+        };
+        keys::Tape t1, t2, t3;
+        const std::string plain = tape("HAND NET", t1);
+        sample(k, line({{"cmd", "key_import"}, {"text", plain}}));
+        // The keymaster's card, checked and named keymaster (replies not declared here).
+        auto okay = [&](const std::string& l) {
+            JsonValue v;
+            CHECK(parse_json(ApiServer::handle(k, l), v) && v.get("ok") && v.get("ok")->b);
+        };
+        okay(line({{"cmd", "card_import"}, {"text", station::format_card(km)}}));
+        okay(line({{"cmd", "card_check"}, {"station", "TEST-KM"}, {"fingerprint", kmfp}, {"keymaster", "Y"}}));
+        std::string sealed;
+        CHECK(station::seal_tape(tape("AIR NET", t2), "AIR NET", t2.tape, km, station::card_of(*kid), sealed, &e));
+        sample(k, line({{"cmd", "key_open"}, {"text", sealed}}));
+        station::Handout h;
+        h.net = "STICK NET";
+        h.for_station = "TEST-APK";
+        h.by = "TEST-KM";
+        const std::string t3text = tape("STICK NET", t3);
+        h.tape = t3.tape;
+        h.issued = now;
+        h.valid_from = t3.keys.front().from;
+        h.valid_until = t3.keys.back().until;
+        h.first_key = t3.keys.front().indicator;
+        h.first_check = keys::key_check(t3.keys.front().indicator, t3.keys.front().secret);
+        h.keymasters.push_back({"TEST-KM", kmfp});
+        h.cards.push_back(station::format_card(km));
+        CHECK(station::seal_tape(t3text, h.net, h.tape, km, station::card_of(*kid), h.sealed, &e));
+        const JsonValue ho = sample(k, line({{"cmd", "handout_import"}, {"text", station::format_handout(h, km)}}));
+        CHECK(ho.get("compliance") && ho.get("compliance")->s == "not CNSA 2.0 compliant");
+        const JsonValue kl = sample(k, R"({"cmd":"keys_list"})");
+        CHECK(kl.get("keys") && kl.get("keys")->arr.size() == 6);
+        sample(k, R"({"cmd":"rally_status"})");
+        for (auto* t : {&t1, &t2, &t3})
+            for (auto& x : t->keys) crypto::wipe(x.secret);
+        km.wipe();
+        k.stop();
+    }
     for (auto& [name, entry] : c.commands->obj) {
         if (!entry.get("reply")) continue;
         if (!seen_ok.count(name)) std::printf("core-api.json declares %s's reply, and no ok reply was checked\n", name.c_str());
