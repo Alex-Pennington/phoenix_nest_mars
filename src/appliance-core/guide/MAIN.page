@@ -24,6 +24,10 @@ room this hour: how many more automatic sends may go. With a station
 controller, every key it tells the box of uses up that room, your own sends
 included. Keys the controller makes on its own are not counted there.
 
+Received lists recent messages and modem decodes. A decode marked no
+content check has not been compared with what was sent. Click its row
+button or move focus to it and press Enter to read it in Message View.
+
 Forms (setup, cards, keymasters, channels, schedules, tapes and bundles)
 and training are on the main menu. Getting started (START) walks you
 through the first steps in order.
