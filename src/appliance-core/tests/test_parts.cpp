@@ -693,16 +693,46 @@ static void rally(const fs::path& dir) {
         if (m.direction == "out" && m.dst == "ALL") ++bcast;
     CHECK(bcast == 2);
 
+    auto stop_rally = [&] {
+        for (auto& m : M) m.core->stop();
+        A.core->stop();
+    };
+
     // A member that keeps asking is flagged, not served a third time.
     Box& X = M[20];  // STA-21
     radio_a->hold(true);
     r = form(*A.core, "NET_TAPE", {{"net", "flag net"}, {"members", "STA-21"}, {"days", "31"}});
+    const JsonValue sealed = first(arr(sub(r, "result"), "sealed"));
     std::vector<std::string> xids;
-    ids_of(first(arr(sub(r, "result"), "sealed")), "ids", xids);
+    ids_of(sealed, "ids", xids);
+    const double expected_parts = num(sealed, "parts");
+    const bool queued = ok(r) && xids.size() >= 2 && static_cast<double>(xids.size()) == expected_parts;
+    if (!queued)
+        std::cerr << "  flagging fixture: tape did not queue all parts; expected "
+                  << expected_parts << ", queued " << xids.size()
+                  << "; form error: " << str(r, "error")
+                  << "; enqueue error: " << str(sealed, "error") << '\n';
+    CHECK(queued);
     std::string err;
-    CHECK(xids.size() >= 2 && A.core->cancel(xids.back(), &err));
+    const bool dropped_last = queued && A.core->cancel(xids.back(), &err);
+    if (queued && !dropped_last) std::cerr << "  flagging fixture: cancel: " << err << '\n';
+    CHECK(!queued || dropped_last);
+    if (!dropped_last) {
+        stop_rally();
+        return;
+    }
     radio_a->hold(false);
-    CHECK(wait_for([&] { return num(waiting(*X.core), "have") == static_cast<double>(xids.size() - 1); }));
+    const auto tag = parts::tag_of(str(sealed, "text"));
+    const bool has_incomplete_tape = wait_for([&] {
+        const JsonValue set = waiting(*X.core);
+        return str(set, "tag") == tag && str(set, "state") == "waiting" &&
+               num(set, "have") == static_cast<double>(xids.size() - 1);
+    });
+    CHECK(has_incomplete_tape);
+    if (!has_incomplete_tape) {
+        stop_rally();
+        return;
+    }
     for (int round = 1; round <= 2; ++round) {
         ask(X, A, "tape");
         radio_a->hold(true);
@@ -751,8 +781,7 @@ static void rally(const fs::path& dir) {
     CHECK(wait_for([&] { return arr(call(*X.core, {{"cmd", "parts_list"}}), "sets").empty(); }));
     CHECK(arr(call(*A.core, {{"cmd", "parts_queue"}}), "flagged").empty());
 
-    for (auto& m : M) m.core->stop();
-    A.core->stop();
+    stop_rally();
 }
 
 // Random cipher groups can look like a number and a unit ("KC" after a
