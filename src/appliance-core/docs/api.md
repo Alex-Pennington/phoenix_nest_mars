@@ -366,6 +366,11 @@ its state; `gale_key` carries the same value for one release:
       "why":"the station controller isn't running (no socket at /run/gale-rx/control.sock): nothing is keyed, bursts stay written",
       "standing":[],"held":0,"answers_written":0}
 
+When the controller reports the key budget, `keying.key_cap` has
+`per_hour`, `used`, `room` and `resets_at` (Unix seconds or zero when no
+opening time is known). This counts controller keys. The top-level `cap`
+still tracks the core's automatic-send budget.
+
 - `controller`: `answering` (the last request had its reply), `busy` (the
   controller took the last request and hadn't answered within the timeout;
   with `why`), `not answering` (with `why`), `not asked yet`, or `none` (no
