@@ -15,6 +15,18 @@
 # the ALE link the frame was ordered for ends, so a frame held here then is
 # not keyed (draws-txwav exit 4). Unset: no go? is asked, as before.
 #
+# DRAWS_SEND_GO_WAIT=1, with DRAWS_SEND_GO (greybeard-ale: a radio head's
+# prepared RLSU reply, sent while the channel is still being listened to):
+# the timed go. The answer to go? is held until the go file's first line is
+# "go", then go. A first line "stop", the file gone, or GO_HOLD_S without a
+# go is "stop": draws-txwav exits 4 and nothing is keyed. GO_HOLD_S is under
+# draws-txwav's own GO_WAIT_S, so the stop always gets there. Any other first
+# line (gale-rx writes "wait") keeps it held, and so does an empty file. The
+# writer puts each line in whole, in one write (gale-rx writes go or stop
+# over wait in place, so a file this has removed is never made again).
+# Unset: the go? is answered at once, as above. DRAWS_SEND_GO_WAIT without DRAWS_SEND_GO is
+# exit 2, and nothing is sent.
+#
 # One order, one file:
 #   1. copies the file whole over ssh into the Pi's TX spool, under a hidden
 #      .part name;
@@ -63,6 +75,16 @@ fi
 [[ $# -eq 1 && "$1" != -* ]] || die "usage: draws-send [--ale-answer] BURST.wav" 2
 IN="$1"
 [[ -f "$IN" && -r "$IN" ]] || die "no such file: $IN" 2
+GO_TIMED=0
+case "${DRAWS_SEND_GO_WAIT:-}" in
+    "") ;;
+    1) [[ -n "${DRAWS_SEND_GO:-}" ]] || die "DRAWS_SEND_GO_WAIT=1 needs DRAWS_SEND_GO, the go file" 2
+       GO_TIMED=1 ;;
+    *) die "DRAWS_SEND_GO_WAIT must be 1 or unset" 2 ;;
+esac
+# The timed go's longest hold, in ms: under draws-txwav's GO_WAIT_S (2 s), with room for the answer to cross ssh.
+GO_HOLD_MS=1500
+GO_POLL_S=0.002
 
 SSH="${DRAWS_SSH:-ssh}"
 SSH_OPTS=(-T -o BatchMode=yes -o ConnectTimeout=10)
@@ -93,6 +115,27 @@ fi
 
 drop() { "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_DROP" </dev/null >/dev/null 2>&1 || true; }
 
+# The timed go's answer (DRAWS_SEND_GO_WAIT=1): go once the go file's first line is go; stop on a stop line, the
+# file gone, or GO_HOLD_MS without a go. Times are EPOCHREALTIME in microseconds: no fork while it waits.
+go_answer() {
+    local first now deadline
+    now="${EPOCHREALTIME//[!0-9]/}"
+    deadline=$(( 10#$now + GO_HOLD_MS * 1000 ))
+    while :; do
+        first=""
+        if ! IFS= read -r first 2>/dev/null <"$DRAWS_SEND_GO"; then
+            [[ -e "$DRAWS_SEND_GO" ]] || { echo stop; return; }
+        fi
+        case "$first" in
+            go) echo go; return ;;
+            stop) echo stop; return ;;
+        esac
+        now="${EPOCHREALTIME//[!0-9]/}"
+        (( 10#$now < deadline )) || { echo stop; return; }
+        read -r -t "$GO_POLL_S" -u "$NAP" _ || true
+    done
+}
+
 if ! got="$("$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_COPY" < "$IN")"; then
     drop
     die "the copy to $DRAWS_PI_HOST failed; nothing was keyed" 10
@@ -112,9 +155,13 @@ if [[ -n "${DRAWS_SEND_GO:-}" ]]; then
     coproc SENDER { exec "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "export DRAWS_TXWAV_GO=1 && $REMOTE_SEND"; }
     SENDER_CHILD="$SENDER_PID"
     exec {GO_OUT}<&"${SENDER[0]}" {GO_IN}>&"${SENDER[1]}"
+    # The timed go's wait between reads of the go file: a read with a timeout on a pipe nobody writes (no fork).
+    (( ! GO_TIMED )) || exec {NAP}<> <(:)
     while IFS= read -r line <&"$GO_OUT"; do
         if [[ "$line" == "draws-txwav: go?" ]]; then
-            if [[ -e "$DRAWS_SEND_GO" ]]; then echo go >&"$GO_IN"; else echo stop >&"$GO_IN"; fi
+            if (( GO_TIMED )); then
+                go_answer >&"$GO_IN"
+            elif [[ -e "$DRAWS_SEND_GO" ]]; then echo go >&"$GO_IN"; else echo stop >&"$GO_IN"; fi
         else
             printf '%s\n' "$line"
         fi
