@@ -146,7 +146,7 @@ int main() {
     ca.ack_retries = 0;
     ca.rx_service = "mars";  // a loopback link: the network it belongs to
     Core a(ca, std::move(ma));
-    a.set_services(test_services());
+    a.set_services(test_services_with_amateur_key_policy());
     Core b(on_mars_link(CoreConfig{"AAR9AA", (dir / "b.db").string(), 3, 1, true}), std::move(mb));
     b.set_services(test_services());
     Core c(on_mars_link(CoreConfig{"AAR7ZZ", (dir / "c.db").string(), 3, 1, true}), std::move(mc));

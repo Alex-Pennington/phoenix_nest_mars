@@ -505,7 +505,8 @@ struct Station {
         std::ofstream(dir / "amateur-own.txt") << "QQ0QQ\n";
         cc.own_address_files["amateur"] = (dir / "amateur-own.txt").string();
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
-        core->set_services(test_services());
+        const auto services = test_services_with_amateur_key_policy();
+        core->set_services(services);
         core->set_ops(std::make_shared<Ops>("AAA", cc.db_path));
         // The channel plan's labels, in their services (made-up dials).
         for (auto& [label, khz, svc] : std::vector<std::tuple<std::string, std::string, std::string>>{
@@ -520,7 +521,7 @@ struct Station {
         link = std::make_shared<SisControllerLink>(sc);
         // As main.cpp: each service that transmits; SAP 14 where its table lists a
         // mode the core sends (MARS only until stage 5; amateur lists only ale).
-        for (const Service* x : test_services()->all())
+        for (const Service* x : services->all())
             if (x->transmit) {
                 link->add(x->name, false);
                 if (x->core_sends_automatic()) link->add(x->name, true);
