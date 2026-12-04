@@ -73,6 +73,22 @@ void write_keying(JsonWriter& w, Core& core) {
     w.begin_array("standing");
     for (auto& m : gk->standing()) w.field("", m);
     w.end_array().field("held", static_cast<long long>(gk->held()));
+    // Grants and revokes the controller answered busy, still asked (#27), and
+    // the grants that ran out while it was: never silent.
+    w.begin_array("standing_waiting");
+    for (const auto& x : gk->standing_waiting()) {
+        w.begin_object().field("what", x.what).field("mode", x.mode);
+        if (!x.service.empty()) w.field("service", x.service);
+        w.field("busy", x.busy).field("for_s", static_cast<long long>(x.for_s));
+        if (x.left_s >= 0) w.field("left_s", static_cast<long long>(x.left_s));
+        else w.field("overdue", x.overdue);
+        w.end_object();
+    }
+    w.end_array();
+    w.begin_array("standing_failed");
+    for (const auto& [mode, f] : gk->standing_failed())
+        w.begin_object().field("mode", mode).field("service", f.first).field("why", no_frequency(f.second)).end_object();
+    w.end_array();
     const auto controller = gk->controller_status();
     if (controller.grants_known) {
         w.begin_array("grants");
@@ -178,6 +194,22 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
         if (h.kind == "standing") {
             if (core.emcon()) return err("EMCON is on: standing " + h.mode + " not granted");
             GaleKeyReply r = gk->grant(h);
+            if (r.pending) {
+                // The controller is keying (#27): the core goes on asking while
+                // the y's token lasts; keying.standing_waiting and the standing
+                // line say how it ends. Not granted yet, so not ok.
+                JsonWriter p;
+                p.begin_object()
+                    .field("ok", false)
+                    .field("pending", true)
+                    .field("kind", "standing")
+                    .field("mode", h.mode)
+                    .field("service", h.service)
+                    .field("error", no_frequency("standing " + h.mode + " not granted yet: " + r.reason +
+                                                 "; the standing grants line names it once it is on"))
+                    .end_object();
+                return p.str();
+            }
             if (!(r.answered && r.ok))
                 return err("standing " + h.mode + " not granted: " + (r.reason.empty() ? "no reason given" : r.reason));
             w.begin_object()
@@ -251,6 +283,8 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
         GaleKeyReply r = gk->revoke(mode, "turned off by the operator");
         JsonWriter w;
         w.begin_object().field("ok", true).field("mode", mode).field("on", false);
+        // Answered busy: off here, and the core goes on asking the controller (#27).
+        if (r.pending) w.field("pending", true);
         write_reply(w, r);
         w.end_object();
         return w.str();

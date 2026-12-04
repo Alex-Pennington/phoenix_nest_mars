@@ -390,6 +390,14 @@ its state; `gale_key` carries the same value for one release:
   array means the controller reports no active grants. The field is
   omitted if the controller does not report it or the status is unavailable.
 - `held`: y dialogs holding a token now.
+- `standing_waiting`: standing grants and revokes the controller answered
+  `busy: keyed` (gale-key is keying) that the core is still asking, in order:
+  `{what: "grant"|"revoke", mode, service (a grant's), busy (answers so far),
+  for_s, left_s (a grant: its y token's life left) | overdue (a revoke refused
+  30 s or more)}`. See "Busy: asked again" under standing_prepare.
+- `standing_failed`: `{mode, service, why}` for each mode whose last grant
+  failed while the controller was busy (its y token ran out, or the controller
+  refused it when asked again). A later grant or revoke of the mode clears it.
 - `answers_written`: ACK and orderwire bursts in the outbox with no result
   yet. They key only under the standing mode `machine`.
 
@@ -3510,6 +3518,31 @@ for this (it is exit 2, as every refusal is), so the core reads its wording:
 a reason starting "no standing grant for MODE", for the mode it asked under. The core holds its modes in memory
 only, as gale-key does: after a restart every mode is off until the operator
 gives the y again.
+
+#### Busy: asked again
+
+While gale-key keys, the controller answers every request but `status` with
+`busy: keyed` (greybeard-ale `tools/gale_key.py`). The core never drops a
+standing request for that (#27). It asks again every 0.2 s:
+
+- `standing_prepare`: for up to 3 s (inside the kiosk's 5 s reply wait). Still
+  busy, it is refused with the controller's words, `busy: keyed`, and no
+  token is held: the operator asks again once the key is down.
+- `key_confirm` of a standing grant: for up to 3 s while the reply waits, then
+  on the core's own thread. Still busy at 3 s, the reply is
+  `{"ok":false,"pending":true,"kind":"standing","mode":M,"service":S,"error":"standing M not granted yet: busy: keyed: ..."}`.
+  The grant is asked only while the y's token lasts (up to 1 s before its
+  end), so a grant never outlives the y. It lands as `keying.standing` naming
+  the mode; when the token runs out first, the grant fails in the log and in
+  `keying.standing_failed`, and the operator's y turns it on again. A grant waits
+  behind a revoke of its mode still being asked.
+- `standing_off`, and EMCON's revoke of every grant: off in the core at once,
+  as above; the revoke is asked with no end until the controller answers it.
+  Still busy at 3 s, `standing_off` answers `"pending":true` with the
+  controller's reply. A revoke refused for 30 s (gale-key's `max_key_s`, its
+  longest key) is told once in the log and marked `overdue` in
+  `keying.standing_waiting`. A revoke drops a grant of its mode still being
+  asked, so that grant never lands.
 
 ### key_status
 
