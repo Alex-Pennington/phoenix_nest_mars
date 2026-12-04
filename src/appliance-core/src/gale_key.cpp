@@ -176,6 +176,17 @@ bool core_standing_mode(const std::string& mode) {
     return std::find(m.begin(), m.end(), mode) != m.end();
 }
 
+ControllerGrants read_controller_grants(const JsonValue& grants) {
+    ControllerGrants rows;
+    for (const auto& grant : grants.arr) {
+        auto service = text_of(grant, "service");
+        auto mode = text_of(grant, "mode");
+        if (!service.empty() && core_standing_mode(mode))
+            rows.emplace_back(std::move(service), std::move(mode));
+    }
+    return rows;
+}
+
 bool gale_key_holds_no_grant(const GaleKeyReply& r, const std::string& mode) {
     // greybeard-ale tools/gale_key.py, the key under a grant:
     //   raise Refused(f"no standing grant for {standing}: the operator's y when turning it on grants it")
@@ -1536,15 +1547,7 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
     std::lock_guard<std::mutex> g(mu_);
     const auto* grants = r.answered && r.ok ? member(r.body, "grants") : nullptr;
     ctl_.grants_known = grants && grants->is_array();
-    ctl_.grants.clear();
-    if (ctl_.grants_known) {
-        for (const auto& grant : grants->arr) {
-            auto service = text_of(grant, "service");
-            auto mode = text_of(grant, "mode");
-            if (!service.empty() && core_standing_mode(mode))
-                ctl_.grants.emplace_back(std::move(service), std::move(mode));
-        }
-    }
+    ctl_.grants = ctl_.grants_known ? read_controller_grants(*grants) : ControllerGrants{};
     radio_ = rr;
     if (got) {
         ctl_.answered = true;
