@@ -113,6 +113,20 @@ int main() {
         CHECK(!one->valid("broken") && r.size() == 1 && contains(r[0], "missing column messages.names_private"));
     }
 
+    // The Step 0 keyed tools read an optional boolean from the service table.
+    {
+        const auto table = [](const std::string& name, const std::string& value) {
+            return replace_all(third_table(name, true), R"("keying": {)",
+                               R"("keying": { "step0_bench": )" + value + ",");
+        };
+        std::vector<std::string> r;
+        auto bench = pna::Services::from_texts({{"allowed", table("allowed", "true")},
+                                               {"invalid", table("invalid", "17")},
+                                               {"legacy", third_table("legacy", true)}}, &r);
+        CHECK(bench->valid("allowed") && !bench->valid("invalid") && bench->valid("legacy"));
+        CHECK(r.size() == 1 && contains(r[0], "keying.step0_bench"));
+    }
+
     // Payload modes are optional and separate from waveform capabilities.
     {
         const auto table = [](const std::string& name, const std::string& modes) {
