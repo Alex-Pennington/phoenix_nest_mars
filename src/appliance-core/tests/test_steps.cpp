@@ -89,7 +89,7 @@ private:
         if (replies.count(cmd)) body = replies[cmd];
         else if (cmd == "status") body = R"({"ok":true})";
         else if (cmd == "step_cancel") body = R"({"ok":true,"released":true})";
-        else if (cmd == "step_prepare") body = prepare_reply(str(q, "step"), str(q, "service"), str(q, "channel"), 120, item_of(q));
+        else if (cmd == "step_prepare") body = prepare_reply(str(q, "step"), str(q, "service"), str(q, "channel"));
         else body = R"({"ok":false,"reason":"unknown cmd"})";
         r.answered = pna::parse_json(body, r.body);
         auto ok = r.body.get("ok");
@@ -102,16 +102,8 @@ private:
 
 public:
     // The controller's prepare reply (station-controller.md, "Local requests: the steps").
-    // The bench item's fields of a prepare, as the controller echoes them in
-    // its summary: ",\"item_shape\":...", or "" for none.
-    static std::string item_of(const pna::JsonValue& q) {
-        std::string out;
-        for (auto& [k, v] : q.obj)
-            if (k.rfind("item_", 0) == 0) out += ",\"" + k + "\":" + pna::json_text(v);
-        return out;
-    }
     static std::string prepare_reply(const std::string& step, const std::string& service, std::string channel,
-                                     int expires_s = 120, const std::string& item = "") {
+                                     int expires_s = 120) {
         if (channel.empty()) channel = "PRAC-SEND";
         const bool keys = step == "bench" || step == "first_on_air";
         const std::string phrase = step == "dummy_load"         ? "DUMMY LOAD"
@@ -120,12 +112,7 @@ public:
                                    : step == "bench"            ? "y"
                                    : step == "ale_answer"       ? "ALE ANSWER"
                                                                 : "ON AIR";
-        const std::string what = contains(item, "\"item_shape\":\"sweep\"")
-                                     ? "a 300-3000 Hz sweep, 20 s"
-                                     : contains(item, "\"item_shape\":\"stairs\"")
-                                           ? "a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS"
-                                           : "a 1000 Hz tone for 5 s";
-        const std::string question = step == "bench" ? "This keys the radio into the dummy load: " + what + " on " +
+        const std::string question = step == "bench" ? "This keys the radio into the dummy load: a 1000 Hz tone for 5 s on " +
                                                            channel + " (" + service + "), PTT rts."
                                      : step == "dummy_load_clear" ? "Clear the DUMMY LOAD confirmation? Type CLEAR"
                                      : step == "ale_answer"
@@ -137,7 +124,7 @@ public:
                               R"(","step":")" + step + R"(","question":")" + question + R"(","phrase":")" + phrase + "\"";
         if (keys)
             confirm += R"(,"service":")" + service + R"(","channel":")" + channel +
-                       R"(","ptt":"rts","tone_hz":1000,"tone_s":5,"dial_hz":1111000)" + item;
+                       R"(","ptt":"rts","tone_hz":1000,"tone_s":5,"dial_hz":1111000)";
         // ale_answer is for one service; a ptt or tone the controller gives is not shown.
         if (step == "ale_answer") confirm += R"(,"service":")" + service + R"(","ptt":"rts","tone_hz":1000)";
         confirm += "}";
@@ -422,140 +409,41 @@ int main() {
         // Spent: the same prepare_id never goes down twice.
         v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
         CHECK(!okv(v) && ctl->count("step") == 1);
-        ctl->replies.erase("step");
     }
 
-    // ---- The bench item: a sweep or a level staircase in place of the tone,
-    // as flat item_* fields. The core checks the shape and that each field is
-    // a number, fills each default and sends them all with the prepare; the
-    // ranges are gale-key's. The summary echoes it, and the question names it.
+    // ---- The bench item fields are not taken: a prepare carrying any item_*
+    // field is refused with nothing sent, on every step, never sent without it.
     ctl->clear();
     {
-        // A sweep, every field its default.
-        std::string r = api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"sweep"})");
-        pna::JsonValue v = parsed(r);
-        CHECK(okv(v));
-        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"sweep",)"
-                                 R"("item_f0_hz":300,"item_f1_hz":3000,"item_s":20,"item_level_dbfs":-10})");
-        const pna::JsonValue& c = sub(v, "confirm");
-        CHECK(str(c, "item_shape") == "sweep" && nm(c, "item_f0_hz") == 300 && nm(c, "item_f1_hz") == 3000 &&
-              nm(c, "item_s") == 20 && nm(c, "item_level_dbfs") == -10);
-        CHECK(contains(str(c, "question"), "a 300-3000 Hz sweep, 20 s") && contains(str(c, "question"), "PRAC-SEND"));
-        CHECK(!contains(r, kToken) && !contains(r, "dial_hz") && !contains(r, "1111000"));
-        // The key goes down as any bench key: the token binds the item at the controller.
-        pid = str(v, "prepare_id");
-        clock.add(1);
-        ctl->replies["step"] = R"({"ok":true,"exit":0,"reason":"","keyed":true,"keyed_s":20.4,"unkey":"sent"})";
-        v = parsed(api(*core, R"({"cmd":"step_confirm","prepare_id":")" + pid + R"(","answer":"y","confirm":"Y"})"));
-        CHECK(okv(v) && nm(v, "keyed_s") == 20.4);
-        CHECK(ctl->last_got() == R"({"cmd":"step","step":"bench","token":")" + kToken + R"(","phrase":"y"})");
-        ctl->replies.erase("step");
-
-        // A staircase, fields as numbers or as quoted numbers; the rest default.
-        ctl->clear();
-        r = api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"stairs",)"
-                       R"("item_from_dbfs":-20,"item_step_db":"1.5","item_stair_s":0.5})");
-        v = parsed(r);
-        CHECK(okv(v));
-        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"stairs",)"
-                                 R"("item_tone_hz":1000,"item_from_dbfs":-20,"item_to_dbfs":-6,"item_step_db":1.5,"item_stair_s":0.5})");
-        const pna::JsonValue& c2 = sub(v, "confirm");
-        CHECK(str(c2, "item_shape") == "stairs" && nm(c2, "item_tone_hz") == 1000 && nm(c2, "item_step_db") == 1.5 &&
-              nm(c2, "item_stair_s") == 0.5 && nm(c2, "item_from_dbfs") == -20 && nm(c2, "item_to_dbfs") == -6);
-        CHECK(contains(str(c2, "question"), "a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS"));
-        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})"))));
-
-        // item_shape tone, and no item at all: byte for byte today's prepare and summary.
-        ctl->clear();
-        const std::string plain = api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})");
-        const std::string plain_got = ctl->last_got();
-        const std::string tone =
-            api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"tone"})");
-        CHECK(ctl->last_got() == plain_got && plain_got == R"({"cmd":"step_prepare","step":"bench","service":"amateur"})");
-        CHECK(sub(parsed(tone), "confirm").obj.size() == sub(parsed(plain), "confirm").obj.size());
-        CHECK(!contains(plain, "item_") && !contains(tone, "item_"));
-        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(parsed(tone), "prepare_id") + R"("})"))));
-
-        // Refused in the core, nothing sent: a malformed request only.
-        ctl->clear();
         const std::string head = R"({"cmd":"step_prepare","step":"bench","service":"amateur",)";
-        const std::vector<std::pair<std::string, std::string>> refusals = {
-            {R"({"cmd":"step_prepare","step":"first_on_air","service":"amateur","item_shape":"sweep"})", "bench step only"},
-            {R"({"cmd":"step_prepare","step":"dummy_load","item_shape":"sweep"})", "bench step only"},
-            {head + R"("item_f0_hz":400})", "give item_shape"},
-            {head + R"("item_shape":"chirp"})", "tone, sweep or stairs"},
-            {head + R"("item_shape":"sweep","item_tone_hz":1000})", "no field item_tone_hz"},
-            {head + R"("item_shape":"tone","item_s":3})", "no field item_s"},
-            {head + R"("item_shape":"sweep","item_f0_hz":"low"})", "item_f0_hz is a number"},
-        };
-        for (auto& [q, want] : refusals) {
-            v = parsed(api(*core, q));
-            const bool fine = !okv(v) && contains(err_of(v), want) && contains(err_of(v), "nothing sent");
+        for (const std::string& q : std::vector<std::string>{
+                 head + R"("item_shape":"sweep"})",
+                 head + R"("item_shape":"tone"})",
+                 head + R"("item_shape":"stairs","item_from_dbfs":-20})",
+                 head + R"("item_f0_hz":300})",
+                 head + R"("item_f1_hz":3000})",
+                 head + R"("item_s":20})",
+                 head + R"("item_level_dbfs":-10})",
+                 head + R"("item_tone_hz":1000})",
+                 head + R"("item_from_dbfs":-30})",
+                 head + R"("item_to_dbfs":-6})",
+                 head + R"("item_step_db":2})",
+                 head + R"("item_stair_s":1})",
+                 head + R"("item_other":"x"})",
+                 R"({"cmd":"step_prepare","step":"first_on_air","service":"amateur","item_shape":"sweep"})",
+                 R"({"cmd":"step_prepare","step":"dummy_load","item_s":3})",
+                 R"({"cmd":"step_prepare","step":"chirp","item_shape":"sweep"})"}) {
+            const pna::JsonValue v = parsed(api(*core, q));
+            const bool fine = !okv(v) && contains(err_of(v), "bench item fields (item_*) are not taken") &&
+                              contains(err_of(v), "engineering kiosk") && contains(err_of(v), "nothing sent");
             if (!fine) std::printf("item refusal: %s -> %s\n", q.c_str(), err_of(v).c_str());
             CHECK(fine);
         }
         CHECK(ctl->step_calls() == 0);
-        // Pass-through: an out-of-range level goes to the controller unchanged,
-        // and the controller's refusal is what stops it.
-        ctl->clear();
-        ctl->replies["step_prepare"] = R"({"ok":false,"exit":2,"reason":"item_level_dbfs is above -6 dBFS"})";
-        v = parsed(api(*core, head + R"("item_shape":"sweep","item_level_dbfs":-5,"item_s":600})"));
-        CHECK(ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur","item_shape":"sweep",)"
-                                 R"("item_f0_hz":300,"item_f1_hz":3000,"item_s":600,"item_level_dbfs":-5})");
-        CHECK(!okv(v) && contains(err_of(v), "the station controller: item_level_dbfs is above -6 dBFS"));
-        CHECK(ctl->count("step_prepare") == 1 && ctl->step_calls() == 1);  // nothing keyed, nothing to cancel
-        ctl->replies.erase("step_prepare");
-
-        // A summary that does not echo the item asked for is not held; the claim is released.
-        ctl->clear();
-        ctl->replies["step_prepare"] = FakeController::prepare_reply("bench", "amateur", "", 120,
-                                                                     R"(,"item_shape":"sweep","item_f0_hz":100,)"
-                                                                     R"("item_f1_hz":3000,"item_s":20,"item_level_dbfs":-10)");
-        v = parsed(api(*core, head + R"("item_shape":"sweep"})"));
-        CHECK(!okv(v) && contains(err_of(v), "another item") && contains(err_of(v), "not held"));
-        CHECK(ctl->count("step_cancel") == 1);
-        ctl->replies["step_prepare"] = FakeController::prepare_reply("bench", "amateur", "");
-        v = parsed(api(*core, head + R"("item_shape":"stairs"})"));
-        CHECK(!okv(v) && contains(err_of(v), "another item") && ctl->count("step_cancel") == 2);
-        ctl->replies.erase("step_prepare");
-
-        // The question: "N-M Hz sweep" passes as "N Hz tone" does; any other frequency hides it whole.
-        for (auto& [q, shows] : std::vector<std::pair<std::string, bool>>{
-                 {"Key a 300-3000 Hz sweep, 20 s, at -10 dBFS.", true},
-                 {"Key a 300-30000 Hz sweep.", false},
-                 {"Key a 300-3000 Hz sweep on 7.0715 MHz.", false},
-                 {"Key a 300-3000 Hz chirp.", false},
-                 {"Key a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS, 1 s each.", true},
-                 // gale-key's own bench item questions, exactly as it words them.
-                 {"This keys the radio into the dummy load: a 300-3000 Hz sweep for 20 s at -10 dBFS on CH 3 "
-                  "(amateur), PTT rts.",
-                  true},
-                 {"This keys the radio into the dummy load: a 1000 Hz tone in 2 dB steps from -30 to -6 dBFS, 1 s a "
-                  "step on CH 3 (amateur), PTT rts.",
-                  true}}) {
-            ctl->replies["step_prepare"] =
-                R"({"ok":true,"token":")" + kToken + R"(","question":")" + q +
-                R"(","phrase":"y","confirm":{"step":"bench","service":"amateur","channel":"PRAC-SEND"}})";
-            v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
-            const std::string got = str(sub(v, "confirm"), "question");
-            const bool fine = okv(v) && (shows ? got == q : got == "(gale-key's text named a frequency; not shown)");
-            if (!fine) std::printf("question: %s -> %s\n", q.c_str(), got.c_str());
-            CHECK(fine);
-            if (okv(v)) api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})");
-        }
-        ctl->replies.erase("step_prepare");
-
-        // steps: the item's audio keys are shown; every other *_hz key is still hidden.
-        ctl->replies["steps"] =
-            R"({"ok":true,"bench":{"ok":true,"item_shape":"sweep","item_f0_hz":300,"item_f1_hz":3000,)"
-            R"("item_tone_hz":1000,"dial_hz":1111000,"item_x_hz":5,"tone_hz":1000},"next":null,"held":null})";
-        r = api(*core, R"({"cmd":"steps"})");
-        const pna::JsonValue all = parsed(r);
-        const pna::JsonValue& b = sub(sub(all, "steps"), "bench");
-        CHECK(nm(b, "item_f0_hz") == 300 && nm(b, "item_f1_hz") == 3000 && nm(b, "item_tone_hz") == 1000 &&
-              nm(b, "tone_hz") == 1000 && str(b, "item_shape") == "sweep");
-        CHECK(!contains(r, "dial_hz") && !contains(r, "item_x_hz"));
-        ctl->replies.erase("steps");
+        // Without them, the bench prepare is today's, byte for byte.
+        const pna::JsonValue v = parsed(api(*core, R"({"cmd":"step_prepare","step":"bench","service":"amateur"})"));
+        CHECK(okv(v) && ctl->last_got() == R"({"cmd":"step_prepare","step":"bench","service":"amateur"})");
+        CHECK(okv(parsed(api(*core, R"({"cmd":"step_cancel","prepare_id":")" + str(v, "prepare_id") + R"("})"))));
     }
 
     // ---- ale_answer: relayed with its service; the controller's question and
