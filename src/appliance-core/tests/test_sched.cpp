@@ -316,7 +316,9 @@ static void test_api(const fs::path& dir) {
     r = call(a, {{"cmd", "net_callup"}, {"service", "mars"}, {"net", channel_net}, {"channel", "ABC"}});
     CHECK(ok(r) && str(r, "message").rfind("VZCZCABC001\r\r\n", 0) == 0);
     auto override_msg = a.get(str(r, "id"));
-    CHECK(override_msg && override_msg->channel.empty());
+    CHECK(override_msg && override_msg->channel == "CH01");
+    r = call(a, {{"cmd", "net_callup"}, {"service", "amateur"}, {"net", channel_net}, {"who", "all"}});
+    CHECK(!ok(r) && str(r, "error").find("crossing") != std::string::npos);
     r = call(a, {{"cmd", "net_callup"}, {"service", "amateur"}, {"net", net}, {"who", "all"}});
     CHECK(ok(r) && str(r, "message").rfind("VZCZC\r\r\n", 0) == 0);
 

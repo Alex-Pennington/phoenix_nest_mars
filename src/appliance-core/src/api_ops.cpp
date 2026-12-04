@@ -967,7 +967,9 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         if (text.empty()) return err_reply(err);
         const std::string format =
             m.procedure == acp126::Message::Procedure::Plaindress ? "ACP126_PLAINDRESS" : "ACP126_SIMPLE";
-        std::string msg = core.submit(kBroadcast, m.prec, text, &err, SendOpts::in(svc, "", format));
+        auto send = SendOpts::in(svc, n->channel, format);
+        send.require_controller_channel = true;
+        std::string msg = core.submit(kBroadcast, m.prec, text, &err, send);
         if (msg.empty()) return err_reply(err);
         ops->log_add("net",
                      "call-up sent on " + n->id + " to " +
