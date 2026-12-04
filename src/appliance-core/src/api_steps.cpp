@@ -8,8 +8,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <vector>
 
 namespace pna {
 
@@ -43,35 +41,11 @@ std::string lower(std::string s) {
     return s;
 }
 
-// The bench step's item (docs/api.md, step_prepare, "The bench item"): what
-// gale-key keys into the dummy load in place of the 1000 Hz tone. It comes as
-// flat fields beside the step, item_shape and one set per shape; each field
-// left out takes its default here, and every field goes to the controller.
-// The core checks only the shape and that each field is a number; the
-// limits (audio range, levels, key time) are gale-key's, and the core
-// forwards the fields as given.
-struct ItemField {
-    const char* key;
-    double def;
-};
-const std::vector<ItemField>& item_fields(const std::string& shape) {
-    static const std::vector<ItemField> sweep = {
-        {"item_f0_hz", 300}, {"item_f1_hz", 3000}, {"item_s", 20}, {"item_level_dbfs", -10}};
-    static const std::vector<ItemField> stairs = {{"item_tone_hz", 1000}, {"item_from_dbfs", -30}, {"item_to_dbfs", -6},
-                                                  {"item_step_db", 2},    {"item_stair_s", 1}};
-    static const std::vector<ItemField> none;
-    return shape == "sweep" ? sweep : shape == "stairs" ? stairs : none;
-}
-
-// The item's audio tones are not radio frequencies, as tone_hz is not.
-bool item_audio_key(const std::string& k) { return k == "item_f0_hz" || k == "item_f1_hz" || k == "item_tone_hz"; }
-
 // A member the kiosk never sees: one named for a frequency, a dial or a call.
-// The step's audio tone (tone_hz) is not a radio frequency, nor are the bench
-// item's (item_f0_hz, item_f1_hz, item_tone_hz).
+// The step's audio tone (tone_hz) is not a radio frequency.
 bool hidden_key(const std::string& key) {
     const std::string k = lower(key);
-    if (k == "tone_hz" || item_audio_key(k)) return false;
+    if (k == "tone_hz") return false;
     if (k.find("freq") != std::string::npos || k.find("dial") != std::string::npos ||
         k.find("call") != std::string::npos)
         return true;
@@ -79,10 +53,9 @@ bool hidden_key(const std::string& key) {
 }
 
 // Text from the controller for the kiosk: never a frequency, never this
-// station's call. An ISO 8601 date-time (no_frequency sets it aside), "N Hz
-// tone" (N of at most four digits, an audio tone) and the bench item's "N-M Hz
-// sweep" (each of at most four digits) are let through; any other frequency in
-// the text hides it whole.
+// station's call. An ISO 8601 date-time (no_frequency sets it aside) and
+// "N Hz tone" (N of at most four digits, an audio tone) are let through; any
+// other frequency in the text hides it whole.
 std::string shown(const std::string& s, const std::string& own_call) {
     if (!own_call.empty()) {
         std::string up = s, call = own_call;
@@ -96,15 +69,6 @@ std::string shown(const std::string& s, const std::string& own_call) {
         size_t j = i;
         while (j < t.size() && std::isdigit(static_cast<unsigned char>(t[j]))) ++j;
         const bool starts = j > i && (i == 0 || !std::isalnum(static_cast<unsigned char>(t[i - 1])));
-        if (starts && j - i <= 4 && j < t.size() && t[j] == '-') {
-            size_t k = j + 1;
-            while (k < t.size() && std::isdigit(static_cast<unsigned char>(t[k]))) ++k;
-            if (k > j + 1 && k - j - 1 <= 4 && t.compare(k, 9, " Hz sweep") == 0) {
-                rest += "a sweep";
-                i = k + 9;
-                continue;
-            }
-        }
         if (starts && j - i <= 4 && t.compare(j, 8, " Hz tone") == 0) {
             rest += "a tone";
             i = j + 8;
@@ -228,72 +192,16 @@ std::string steps_reply(Core& core, GaleKey& gk) {
     return w.str();
 }
 
-// The bench item a step_prepare asks for. shape "" (no item_ field given) and
-// "tone" are today's bench tone, and nothing of an item goes to the controller.
-struct BenchItem {
-    std::string shape;
-    std::vector<std::pair<std::string, double>> fields;  // in item_fields order, defaults filled in
-    bool sent() const { return !fields.empty(); }
-};
-
-// A whole number or a decimal, as the flat request carries it; false for anything else.
-bool number_of(const std::string& s, double& out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    out = std::strtod(s.c_str(), &end);
-    return end == s.c_str() + s.size() && std::isfinite(out);
-}
-
-std::string num_text(double n) {
-    JsonValue v;
-    v.type = JsonValue::Type::Number;
-    v.n = n;
-    return text(v);
-}
-
-// Reads the item fields of req into *out. "" when they are well formed (or
-// there are none), else why, and nothing is sent. No range is checked here:
-// gale-key holds the item's limits and refuses an item outside them.
-std::string read_item(const std::string& step, const std::map<std::string, std::string>& req, BenchItem& out) {
-    bool any = false;
-    for (auto& [k, v] : req)
-        if (k.rfind("item_", 0) == 0) any = true;
-    if (!any) return "";
-    if (step != "bench") return "the item fields (item_*) are for the bench step only; nothing sent";
-    auto shape_at = req.find("item_shape");
-    if (shape_at == req.end() || shape_at->second.empty())
-        return "give item_shape (tone, sweep or stairs) with the item's fields; nothing sent";
-    out.shape = shape_at->second;
-    if (out.shape != "tone" && out.shape != "sweep" && out.shape != "stairs")
-        return "item_shape is tone, sweep or stairs; nothing sent";
-    const auto& fields = item_fields(out.shape);
-    for (auto& [k, v] : req) {
-        if (k.rfind("item_", 0) != 0 || k == "item_shape") continue;
-        bool known = false;
-        for (auto& f : fields) known = known || k == f.key;
-        if (!known) return "a " + out.shape + " item has no field " + k + "; nothing sent";
-    }
-    for (auto& f : fields) {
-        double n = f.def;
-        if (auto at = req.find(f.key); at != req.end() && !number_of(at->second, n))
-            return std::string(f.key) + " is a number; nothing sent";
-        out.fields.emplace_back(f.key, n);
-    }
-    if (!out.sent()) out.shape.clear();  // tone: today's bench tone, nothing of an item sent
-    return "";
-}
-
-// The controller's summary echoes the item asked for: its shape and every field.
-bool echoes_item(const JsonValue& c, const BenchItem& item) {
-    if (str_of(c, "item_shape") != item.shape) return false;
-    for (auto& [k, n] : item.fields) {
-        const JsonValue* x = member(c, k.c_str());
-        if (!x || x->type != JsonValue::Type::Number || std::fabs(x->n - n) > 1e-9) return false;
-    }
-    return true;
-}
+// The bench item fields (item_shape and the rest) are not the operator
+// appliance's: the engineering kiosk builds and keys its own sweeps and
+// stairs. A prepare that carries one is refused, never sent without it.
+constexpr const char* kNoItem =
+    "the bench item fields (item_*) are not taken here: sweeps and stairs are the engineering kiosk's; "
+    "nothing sent";
 
 std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    for (auto& [k, v] : req)
+        if (k.rfind("item_", 0) == 0) return err(kNoItem);
     const std::string step = req["step"];
     if (!known_step(step)) return err(kStepNames);
     const std::string service = for_service(step) ? req["service"] : std::string();
@@ -303,17 +211,11 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (keys(step) && core.emcon()) return err("EMCON is on: no step keys until it is off; nothing sent");
     if (ale_answer(step) && core.emcon())
         return err("EMCON is on: the ALE answer is not granted until it is off; nothing sent");
-    BenchItem item;
-    if (const std::string why = read_item(step, req, item); !why.empty()) return err(why);
 
     JsonWriter q;
     q.begin_object().field("cmd", "step_prepare").field("step", step);
     if (!service.empty()) q.field("service", service);
     if (!channel.empty()) q.field("channel", channel);
-    if (item.sent()) {
-        q.field("item_shape", item.shape);
-        for (auto& [k, n] : item.fields) q.raw(k, num_text(n));
-    }
     q.end_object();
     const double sent_at = gk.now();
     GaleKeyReply r = gk.ask_within(q.str(), kStepPrepareMs);
@@ -344,7 +246,6 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     else if (keys(step) && !channel.empty() && got_channel != channel)
         why = "the controller's summary names another channel than " + channel;
     else if (keys(step) && got_channel.empty()) why = "the controller's summary names no channel";
-    else if (item.sent() && !echoes_item(c, item)) why = "the controller's summary names another item than the one asked for";
     if (!why.empty()) {
         release(gk, step);
         return err(why + ": not held");
@@ -376,13 +277,9 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     for (const char* k : {"tone_hz", "tone_s"})
         if (const JsonValue* x = member(c, k); !ale_answer(step) && x && x->type == JsonValue::Type::Number)
             w.raw(k, text(*x));
-    if (item.sent()) {
-        w.field("item_shape", item.shape);
-        for (auto& [k, n] : item.fields) w.raw(k, num_text(n));
-    }
     w.end_object().end_object();
     core.note("step " + step +
-              (keys(step) ? " (" + service + ", " + got_channel + (item.sent() ? ", a " + item.shape + " item" : "") + ")"
+              (keys(step) ? " (" + service + ", " + got_channel + ")"
                           : ale_answer(step) ? " (" + service + ")" : std::string()) +
               " prepared by the station controller for the operator's answer");
     return w.str();
