@@ -1193,6 +1193,22 @@ std::string station_health(Core& core) {
         }
         w.end_object();
     }
+    // The minute sampler publishes only the current idle CPU notice.
+    {
+        constexpr double idle_cpu_stale_s = 120;
+        JsonValue notice;
+        double mt = 0;
+        std::string why;
+        if (read_json_file(p.idle_cpu, &notice, &mt, &why)) {
+            const auto* t = num(notice, "t");
+            if (t && t->n > 0 && std::floor(t->n) <= now && now - t->n <= idle_cpu_stale_s) {
+                const auto process = str(notice, "process");
+                w.begin_object("idle_cpu").raw("sampled_at", num_text(std::floor(t->n)));
+                if (!process.empty()) w.field("process", printable(process).substr(0, 80));
+                w.end_object();
+            }
+        }
+    }
     // Engine (ale-engine --status).
     {
         JsonValue e;
@@ -2799,6 +2815,7 @@ Paths Paths::resolved() const {
     def(r.wwv_dir, "wwv");
     def(r.gps, "gps/status.json");
     def(r.health, "health.json");
+    def(r.idle_cpu, "idle-cpu.json");
     def(r.engine_status, "engine_status.json");
     def(r.lqa_db, "lqa.sqlite");
     def(r.favourites, "favourites.txt");

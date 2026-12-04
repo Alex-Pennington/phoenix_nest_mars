@@ -41,7 +41,7 @@ const std::vector<std::string>& config_keys() {
         "link-wait",   "expire-h",    "handling",      "raw-rx-log",  "parts-hold-h",
         "parts-resend-per-hour", "tuner-socket", "gale-key-socket", "gale-key-timeout-ms",
         "controller-socket", "controller-timeout-ms", "services-dir", "rx-service",
-        "gale-dir",    "words",       "scan-log",      "wwv-dir",     "gps-status", "health-file",
+        "gale-dir",    "words",       "scan-log",      "wwv-dir",     "gps-status", "health-file", "idle-cpu-file",
         "engine-status", "lqa-db",    "favourites",    "own-address", "scan-plan",  "radio-file", "radio-recordings", "radio-table", "store-root",
         "terminal-dir", "scan-via", "modem-rx", "modem-rx-fallback", "keying-file",
         "world",       "tx-world",    "services",      "ptt-line",      "cat-ptt",     "engineering-readouts",
