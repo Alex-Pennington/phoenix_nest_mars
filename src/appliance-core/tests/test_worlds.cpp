@@ -280,9 +280,7 @@ static void tables() {
     auto s = test_services();
     CHECK(s->valid("mars") && s->valid("amateur") && !s->valid("both") && !s->valid("narnia") && !s->valid(""));
     // Format eligibility is each format's own need for encipherment against
-    // the service's cipher lock, never the table's messages.formats (docs/api.md,
-    // Services, "Format eligibility"). The amateur fixture still carries
-    // "formats": ["PLAIN"]; it loads, and the list gates nothing.
+    // the service's cipher lock (docs/api.md, Services, "Format eligibility").
     CHECK(!s->find("amateur")->encryption && s->find("mars")->encryption);
     {
         int enciphered = 0;
@@ -299,7 +297,7 @@ static void tables() {
         // EFTO is a classification marking parse() refuses, not a format here.
         CHECK(!compose::find_procedure("EFTO") && !compose::needs_encipherment("EFTO"));
     }
-    CHECK(s->find("amateur")->station_id && !s->find("mars")->station_id);
+    CHECK(!s->find("amateur")->station_id && !s->find("mars")->station_id);
     CHECK(no_table("narnia") == "no table for service `narnia`");
 
     // The fixture tables load whatever mode the checkout gave them (a umask
@@ -329,11 +327,11 @@ static void tables() {
             t.replace(t.find(from), from.size(), to);
             return t;
         };
-        const std::string named = "\"service\": \"amateur\"", listed = "\"formats\": [\"PLAIN\"],";
-        CHECK(has(third, listed));
-        x = Services::from_texts({{"noformats", swap(swap(third, named, "\"service\": \"noformats\""), listed, "")},
-                                  {"oddformats", swap(swap(third, named, "\"service\": \"oddformats\""), listed,
-                                                      "\"formats\": 7,")}},
+        const std::string named = "\"service\": \"amateur\"", messages = "\"messages\": {";
+        CHECK(has(third, messages));
+        x = Services::from_texts({{"noformats", swap(third, named, "\"service\": \"noformats\"")},
+                                  {"oddformats", swap(swap(third, named, "\"service\": \"oddformats\""), messages,
+                                                      messages + "\"formats\": 7,")}},
                                  &why);
         CHECK(x->valid("noformats") && x->valid("oddformats") && why.empty());
     }
@@ -492,7 +490,7 @@ int main() {
             for (auto& s : list->arr)
                 if (str(s, "service") == "amateur") am = &s;
         CHECK(am && str(*am, "display_name") == "Amateur" && am->get("worked") && am->get("worked")->b);
-        // formats: the formats it may send, as worked out, not the table's ["PLAIN"].
+        // formats: what the service may send, as worked out by the core.
         auto lists = [](const JsonValue* row, const std::string& f) {
             const JsonValue* fs = row ? row->get("formats") : nullptr;
             if (fs && fs->is_array())
@@ -508,7 +506,7 @@ int main() {
                 if (str(s, "service") == "mars") ms = &s;
         CHECK(lists(ms, "ACP127_CODRESS") && lists(ms, "ACP127_PLAINDRESS") && lists(ms, "PLAIN"));
         // No call in the amateur identity file: listen only.
-        CHECK(am && am->get("listen_only") && am->get("listen_only")->b && am->get("station_id")->b);
+        CHECK(am && am->get("listen_only") && am->get("listen_only")->b && !am->get("station_id")->b);
         CHECK(!has(ApiServer::handle(a, R"({"cmd":"services_list"})"), "1800000"));
         write(gale / "amateur/own_address.txt", "# made up\nQQ0QQ\n");
         v = call(a, {{"cmd", "services_list"}});
@@ -937,15 +935,17 @@ int main() {
         // Each core's amateur address is its own, not its station call.
         write(dir / "x-own.txt", "TESTAM8\n");
         write(dir / "y-own.txt", "TESTAM9\n");
+        const auto test_amateur = test_services_with_amateur_key_policy(true);
+        CHECK(test_amateur->valid("amateur") && test_amateur->valid("mars"));
         CoreConfig cx = link_in(CoreConfig{"TEST-AMX", (dir / "x.db").string(), 3, 1, true}, "amateur");
         cx.own_address_files["amateur"] = (dir / "x-own.txt").string();
         Core x(cx, std::move(mx));
-        x.set_services(test_services());
+        x.set_services(test_amateur);
         CoreConfig cy{"TEST-AMY", (dir / "y.db").string(), 3, 1, true};
         cy.ack_timeout_s = 60;
         cy.own_address_files["amateur"] = (dir / "y-own.txt").string();
         Core y(cy, std::move(my));
-        y.set_services(test_services());
+        y.set_services(test_amateur);
         x.start();
         y.start();
         // Sent to x's amateur address: x's, received; its source is y's amateur address.

@@ -95,7 +95,7 @@ int main() {
     cx.rx_service = "amateur";
     cx.own_address_files["amateur"] = (dir / "TEST-AMX-own.txt").string();
     auto x = std::make_unique<Core>(cx, std::move(mx));
-    x->set_services(test_services());
+    x->set_services(test_services_with_amateur_key_policy());
     CoreConfig cy{"TEST-AMY", (dir / "y.db").string(), 3, 1, true};
     cy.rx_service = "amateur";
     cy.ack_timeout_s = 600;
@@ -154,7 +154,7 @@ int main() {
         auto mx2 = std::make_unique<LoopbackModem>(0);
         LoopbackModem::connect(*mx2, *yraw);
         x = std::make_unique<Core>(cx, std::move(mx2));
-        x->set_services(test_services());
+        x->set_services(test_services_with_amateur_key_policy());
         x->start();
     }
     CHECK(x->emcon() && x->get(r1) && x->get(r1)->state == "queued");

@@ -16,31 +16,31 @@
                          [21090000, 21100000], [24925000, 24930000], [28120000, 28189000]],
     "default_mode": "DIG",
     "passband_hz": 3000,
-    "waveforms": ["110a"]
+    "waveforms": ["110a", "ale"],
+    "payload_modes": ["600S", "75S", "75L", "1200S"],
+    "voice_modes": ["codec2-700c", "melpe-600", "melpe-1200", "melpe-2400"]
   },
   "keying": {
-    "station_id": {"interval_s": 600, "margin_s": 30, "form": "cw", "wpm": 20, "tone_hz": 1000,
-                   "level_dbfs": -10, "gap_s": 0.3, "counts": ["air", "first"]},
+    "station_id": null,
     "identity_file": "amateur/own_address.txt",
-    "call_pattern": "^(?:[A-Z]{1,2}|[A-Z][0-9]|[0-9][A-Z])[0-9][A-Z]{1,4}$",
+    "call_pattern": "^(?:[A-Z]{1,2}|[A-Z][0-9]|[0-9][A-Z])[0-9][A-Z]{1,4}[0-9]?$",
     "listen_only_without_call": true,
     "max_key_s": 30,
-    "keys_per_hour": 12
+    "keys_per_hour": 120
   },
   "priority": {"radio": 10, "operator": 60, "automatic": 20},
   "messages": {
-    "formats": ["PLAIN"],
     "encryption": false,
     "key_source": "plans/amateur/keys/public-default",
     "acks": "none",
-    "automatic_modes": ["ale"],
+    "automatic_modes": ["ale", "routing", "machine", "auto_qsl"],
     "reference_old_s": 259200,
     "names_private": false
   },
   "receive": {
     "scan_plan": "plans/amateur/hfn",
     "schedule_source": null,
-    "park_channel": null,
+    "park_channel": "14BALE",
     "overflow_engine": false,
     "trim": "auto_only"
   },

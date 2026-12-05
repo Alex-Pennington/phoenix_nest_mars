@@ -134,10 +134,10 @@ static void repeated_copies(const fs::path& dir, const std::string& service) {
     };
     Core a(config("TEST-RXA"), std::move(ma));
     auto receive_config = config("TEST-RXB");
-    receive_config.send_acks = test_services()->find(service)->allows("machine");
+    receive_config.send_acks = test_services_with_amateur_key_policy()->find(service)->allows("machine");
     Core b(receive_config, std::move(mb));
-    a.set_services(test_services());
-    b.set_services(test_services());
+    a.set_services(test_services_with_amateur_key_policy());
+    b.set_services(test_services_with_amateur_key_policy());
     a.start();
     b.start();
     std::string error;
@@ -244,8 +244,8 @@ static void service_mismatch(const fs::path& dir) {
     };
     Core a(config("TEST-RXA", ""), std::move(ma));
     Core b(config("TEST-RXB", "mars"), std::move(mb));
-    a.set_services(test_services());
-    b.set_services(test_services());
+    a.set_services(test_services_with_amateur_key_policy());
+    b.set_services(test_services_with_amateur_key_policy());
     a.start();
     b.start();
     std::string error;
@@ -289,11 +289,11 @@ int main() {
     };
     const CoreConfig ca = cfg("TEST-RXA", adb);
     auto a = std::make_unique<Core>(ca, std::move(ma));
-    a->set_services(test_services());
+    a->set_services(test_services_with_amateur_key_policy());
     Core b(cfg("TEST-RXB", (dir / "b.db").string()), std::move(mb));
-    b.set_services(test_services());
+    b.set_services(test_services_with_amateur_key_policy());
     Core c(cfg("TEST-RXC", (dir / "c.db").string()), std::move(mc));
-    c.set_services(test_services());
+    c.set_services(test_services_with_amateur_key_policy());
     a->start();
     b.start();
     c.start();
@@ -511,7 +511,7 @@ int main() {
     a->stop();
     a.reset();
     a = std::make_unique<Core>(ca, std::make_unique<LoopbackModem>(0));  // on no channel: nothing goes out
-    a->set_services(test_services());
+    a->set_services(test_services_with_amateur_key_policy());
     a->start();
     CHECK(flag(msg(*a, f1), "receipted") && receipt_id_of(msg(*a, f1)) == rf1);
     CHECK(flag(msg(*a, p1), "receipted") && str(msg(*a, rf1), "receipt_for") == f1);
