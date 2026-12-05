@@ -1245,10 +1245,13 @@ int main() {
         CHECK(wait_for([&] { return s.core->answer_bursts() >= 2; }, 10000));
         const int written_answers = static_cast<int>(s.core->answer_bursts());
         CHECK(answers() == written_answers);
-        // Machine off: never asked, routing on or not.
+        // A grant for routing or auto-QSL leaves the pre-existing frame ACK held.
         CHECK(grant("routing"));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        CHECK(f.count("key") == 0);
+        CHECK(f.count("key") == 0 && answers() == written_answers);
+        CHECK(grant("auto_qsl"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(f.count("key") == 0 && answers() == written_answers);
         // Machine on: the MARS ones keyed under it; the amateur one never.
         CHECK(grant("machine"));
         CHECK(wait_for([&] { return f.count("key") == 2; }, 5000));
