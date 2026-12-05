@@ -22,13 +22,18 @@ The headless message core of the MARS operator appliance:
 
 It has no modem, waveform or ALE code. Its modem is greybeard-ale, run as separate programs on the same box. The core never keys a radio.
 
-Docs (on `feat/appliance-core`):
+Operators use it through **gale-web**, the station's terminal:
 
-- [Quick start](https://github.com/Alex-Pennington/phoenix_nest_mars/blob/feat/appliance-core/src/appliance-core/docs/quick-start.md): the operator's guide: setup, practice with no radio, everyday commands, backups, removal
-- [API](https://github.com/Alex-Pennington/phoenix_nest_mars/blob/feat/appliance-core/src/appliance-core/docs/api.md)
-- [All appliance-core docs](https://github.com/Alex-Pennington/phoenix_nest_mars/tree/feat/appliance-core/src/appliance-core/docs)
+| | |
+|---|---|
+| ![The start screen: the keys down the left open each part of the station.](https://marscom.app/static/screens/har/01-main.png) | ![A new message: To, Subject and Text, with the rest filled in for the operator.](https://marscom.app/static/screens/har/03-compose.png) |
+| The start screen: the keys down the left open each part of the station. | A new message: To, Subject and Text, with the rest filled in. |
+| ![The scanner: what the radio is doing now, scanning, holding or recording.](https://marscom.app/static/screens/har/07-radio.png) | ![Stations heard: the most recent first, with favourites starred.](https://marscom.app/static/screens/har/08-heard.png) |
+| The scanner: what the radio is doing now. | Stations heard, most recent first. |
 
-Build and test:
+More screenshots: [marscom.app/screenshots](https://marscom.app/screenshots). How to use it: the Tutorials on [marscom.app](https://marscom.app).
+
+Build and test (developers):
 
 ```bash
 git clone -b feat/appliance-core https://github.com/Alex-Pennington/phoenix_nest_mars
