@@ -177,6 +177,27 @@ std::string join_addresses(const std::vector<acp127::Address>& v) {
     return out;
 }
 
+// payload_mode and transport on a send (docs/api.md, "Payload mode and
+// transport"), checked as compose_send checks them: the transport first, then
+// the mode against the message's service, both before a serial number is used
+// up. A crossing is refused in the route's own words. "" names neither.
+std::string mode_refusal(Core& core, std::map<std::string, std::string>& req, const std::string& to,
+                         const std::string& channel) {
+    if (const auto why = core.transport_refusal(req["transport"]); !why.empty()) return why;
+    if (req["payload_mode"].empty()) return {};
+    Route rt = core.route_for(req["service"], to, channel);
+    if (!rt.ok) return rt.refusal;
+    return core.payload_mode_refusal(rt.service, req["payload_mode"]);
+}
+
+// The send's options, carrying the request's payload_mode and transport. Both
+// empty leave the mode and the transport to the station controller.
+SendOpts with_mode(SendOpts o, std::map<std::string, std::string>& req) {
+    o.payload_mode = req["payload_mode"];
+    o.transport = req["transport"];
+    return o;
+}
+
 // send_acp127: builds an ACP 127 message from the request, takes the next
 // channel and station serials, stamps the filing time and DTG from the clock
 // (UTC, zone Z, four-digit year), and queues it for to_station.
@@ -184,6 +205,8 @@ std::string send_acp127(Core& core, std::map<std::string, std::string>& req) {
     acp127::Message m;
     std::string prec = req.count("prec") ? req["prec"] : "R";
     if (prec.size() != 1) return error_reply("precedence must be Z, O, P or R");
+    if (const auto why = mode_refusal(core, req, req["to_station"], req["radio_channel"]); !why.empty())
+        return error_reply(why);
     m.prec = prec[0];
     m.automatic = !(req["manual"] == "true" || req["manual"] == "1");
     m.channel = req["channel"];
@@ -222,7 +245,7 @@ std::string send_acp127(Core& core, std::map<std::string, std::string>& req) {
     std::string text = acp127::build(m, &err);
     if (text.empty()) return error_reply(err);
     std::string id = core.submit(req["to_station"], m.prec, text, &err,
-                                 SendOpts::in(req["service"], req["radio_channel"], "ACP127_PLAINDRESS"));
+                                 with_mode(SendOpts::in(req["service"], req["radio_channel"], "ACP127_PLAINDRESS"), req));
     if (id.empty()) return error_reply(err);
     JsonWriter w;
     w.begin_object().field("ok", true).field("id", id).field("edition", acp127::kEdition).field("message", text).end_object();
@@ -236,6 +259,8 @@ std::string send_acp126(Core& core, std::map<std::string, std::string>& req) {
     acp126::Message m;
     std::string prec = req.count("prec") ? req["prec"] : "R";
     if (prec.size() != 1) return error_reply("precedence must be Z, O, P or R");
+    if (const auto why = mode_refusal(core, req, req["to_station"], req["radio_channel"]); !why.empty())
+        return error_reply(why);
     m.prec = prec[0];
     m.channel = req["channel"];
     std::istringstream cs(req["calls"]);
@@ -261,7 +286,8 @@ std::string send_acp126(Core& core, std::map<std::string, std::string>& req) {
     const std::string format =
         m.procedure == acp126::Message::Procedure::Plaindress ? "ACP126_PLAINDRESS" : "ACP126_SIMPLE";
     std::string id =
-        core.submit(req["to_station"], m.prec, text, &err, SendOpts::in(req["service"], req["radio_channel"], format));
+        core.submit(req["to_station"], m.prec, text, &err,
+                    with_mode(SendOpts::in(req["service"], req["radio_channel"], format), req));
     if (id.empty()) return error_reply(err);
     JsonWriter w;
     w.begin_object().field("ok", true).field("id", id).field("source", acp126::kSource)
@@ -272,6 +298,8 @@ std::string send_acp126(Core& core, std::map<std::string, std::string>& req) {
 // send_chat: one chat line "<call> DE <station> // <text> // HHMMZ K"
 // (acp201.h), timed from the UTC clock, sent at ROUTINE.
 std::string send_chat(Core& core, std::map<std::string, std::string>& req) {
+    const std::string channel = req.count("radio_channel") ? req["radio_channel"] : req["channel"];
+    if (const auto why = mode_refusal(core, req, req["to_station"], channel); !why.empty()) return error_reply(why);
     acp201::Chat c;
     c.to = req["call"];
     c.from = req["station"];
@@ -291,9 +319,8 @@ std::string send_chat(Core& core, std::map<std::string, std::string>& req) {
     }
     std::string err, line = acp201::build(c, &err);
     if (line.empty()) return error_reply(err);
-    std::string id = core.submit(req["to_station"], 'R', line, &err,
-                                 SendOpts::in(req["service"], req.count("radio_channel") ? req["radio_channel"] : req["channel"],
-                                              "ACP201_CHAT"));
+    std::string id =
+        core.submit(req["to_station"], 'R', line, &err, with_mode(SendOpts::in(req["service"], channel, "ACP201_CHAT"), req));
     if (id.empty()) return error_reply(err);
     JsonWriter w;
     w.begin_object().field("ok", true).field("id", id).field("message", line).end_object();
@@ -2911,6 +2938,22 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (req.count("world")) req["world"] = svc;
     }
 
+    // payload_mode and transport (docs/api.md, "Payload mode and transport"):
+    // these calls queue traffic but choose no mode, so a request naming one is
+    // refused, never sent at the controller's default.
+    {
+        static const std::set<std::string> no_mode = {
+            "qsl",          "retransmit", "net_callup",       "card_send", "bundle_send", "parts_request",
+            "parts_resend", "parts_queue_send", "net_tape",   "tape_seal", "orderwire",   "requeue",
+            "release"};
+        auto named = [&](const char* k) {
+            auto i = req.find(k);
+            return i != req.end() && !i->second.empty();
+        };
+        if (no_mode.count(cmd) && (named("payload_mode") || named("transport")))
+            return error_reply(cmd + " takes no payload_mode or transport: send the text with send or compose_send to choose them");
+    }
+
     // Ask 26: a call that changes a kind of record the host locked is
     // refused here, before any handler (form_submit's action included).
     {
@@ -3214,6 +3257,9 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // collective sends one copy to each.
         std::vector<std::string> to = core.ops() ? core.ops()->send_targets(req["to"]) : std::vector<std::string>{};
         if (to.empty()) to.push_back(req["to"]);
+        // payload_mode and transport, checked as compose_send checks them: the transport first.
+        const std::string payload_mode = req["payload_mode"], transport = req["transport"];
+        if (const auto why = core.transport_refusal(transport); !why.empty()) return error_reply(why);
         // The route function: one crossing refuses the whole send, before any copy is queued.
         const std::string channel = req.count("radio_channel") ? req["radio_channel"] : req["channel"];
         std::set<std::string> svcs;
@@ -3225,12 +3271,17 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (svcs.size() > 1)
             return error_reply("refused for " + req["to"] + ": its stations are of two services (" + *svcs.begin() +
                                ", " + *std::next(svcs.begin()) + "): send each service its own message");
+        // Then the mode, against the message's one service, before any copy is queued.
+        if (const auto why = core.payload_mode_refusal(*svcs.begin(), payload_mode); !why.empty()) return error_reply(why);
         // A raw send is checked by the format its text reads as.
         const std::string format = received::format_of(req["body"]);
         std::string err;
         std::vector<std::string> ids;
         for (auto& t : to) {
-            std::string id = core.submit(t, prec[0], req["body"], &err, SendOpts::in(req["service"], channel, format));
+            SendOpts o = SendOpts::in(req["service"], channel, format);
+            o.payload_mode = payload_mode;
+            o.transport = transport;
+            std::string id = core.submit(t, prec[0], req["body"], &err, o);
             if (id.empty()) return ids.empty() ? error_reply(err) : error_reply(err + " (sent to " + std::to_string(ids.size()) + " before this)");
             ids.push_back(id);
         }
@@ -3276,6 +3327,12 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         opts.payload_mode = codec2 ? "1200S" : rate + "V";
         opts.transport = "non-arq";
         opts.link = "plain";
+        // The profile sets the mode and the transport. A request naming others is refused, never dropped.
+        if (!req["payload_mode"].empty() && req["payload_mode"] != opts.payload_mode)
+            return error_reply("send_voice sends in the voice profile's payload mode (" + opts.payload_mode +
+                               "): leave payload_mode out");
+        if (!req["transport"].empty() && req["transport"] != opts.transport)
+            return error_reply("send_voice sends without ARQ (non-arq): leave transport out");
         std::string err;
         const auto id = core.submit(req["to"], 'R', clip, &err, opts);
         if (id.empty()) return error_reply(err);
