@@ -16,7 +16,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <thread>
+
+#include <sys/un.h>
 
 using namespace rc;
 
@@ -25,6 +28,25 @@ namespace {
 const std::string kToken = "TOKEN-never-shown-0123";
 // The clear's own token (it holds kToken, so a check for kToken finds it too).
 const std::string kClearToken = kToken + "-CLEAR";
+
+// A short private directory for a socket path that must fit sun_path: under
+// $TMPDIR when that fits, else relative to the working directory. Never /tmp.
+// Empty when neither fits.
+std::string short_socket_dir(const std::string& leaf) {
+    std::vector<std::string> bases;
+    if (const char* t = std::getenv("TMPDIR"); t && *t) {
+        std::string b(t);
+        while (b.size() > 1 && b.back() == '/') b.pop_back();
+        if (b != "/tmp" && b.rfind("/tmp/", 0) != 0) bases.push_back(b + "/");
+    }
+    bases.push_back("");  // the working directory, as a relative path
+    for (const auto& base : bases) {
+        std::string dir = base + "pna-sk-XXXXXX";
+        if (dir.size() + 1 + leaf.size() >= sizeof(sockaddr_un{}.sun_path)) continue;
+        if (::mkdtemp(dir.data())) return dir;
+    }
+    return {};
+}
 
 // The controller's local socket, as GaleKey reaches it.
 class FakeController : public pna::GaleKeyLink {
@@ -779,16 +801,18 @@ int main() {
         CHECK(ctl->count("step") == 0);
     }
 
-    // ---- Use a short, private directory so a deep TMPDIR does not turn
-    // the absent controller into an overlong Unix socket address.
+    // ---- A controller socket with nothing on it: ok false with the why. The
+    // socket sits in a short private directory, so a deep TMPDIR cannot push
+    // its address past sun_path (#33).
     {
-        char socket_dir[] = "/tmp/pna-steps-XXXXXX";
-        if (!::mkdtemp(socket_dir)) {
-            std::perror("mkdtemp for controller socket");
+        const std::string socket_dir = short_socket_dir("missing");
+        CHECK(!socket_dir.empty());
+        if (socket_dir.empty()) {
+            std::cerr << "  no socket directory under TMPDIR or the working directory fits sun_path\n";
             return 1;
         }
         auto gone = std::make_shared<pna::GaleKey>(
-            std::make_shared<pna::GaleKeySocket>(std::string(socket_dir) + "/missing", 500),
+            std::make_shared<pna::GaleKeySocket>(socket_dir + "/missing", 500),
             (s.dir / "outbox").string());
         core->set_gale_key(gone);
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"steps"})"));
