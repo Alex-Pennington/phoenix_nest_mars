@@ -113,6 +113,10 @@ ControllerGrants read_controller_grants(const JsonValue& grants);
 
 // The controller's last answered status: every radio-table row it reported.
 struct ControllerStatus {
+    struct KeyCap {
+        int per_hour, used;
+        long long resets_at;
+    };
     bool answered = false;   // an answer has come since start
     bool last_ok = false;    // and the last read was answered
     double at_unix = 0;      // when the answered status was read (wall clock)
@@ -121,6 +125,7 @@ struct ControllerStatus {
     std::vector<ControllerRadio> radios;
     bool grants_known = false;
     ControllerGrants grants;
+    std::optional<KeyCap> key_cap;
 };
 
 // Where the core sends gale-key requests. Abstract so tests use a fake.

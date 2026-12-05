@@ -90,6 +90,12 @@ void write_keying(JsonWriter& w, Core& core) {
         w.begin_object().field("mode", mode).field("service", f.first).field("why", no_frequency(f.second)).end_object();
     w.end_array();
     const auto controller = gk->controller_status();
+    if (controller.key_cap) {
+        const auto& cap = *controller.key_cap;
+        w.begin_object("key_cap").field("per_hour", cap.per_hour).field("used", cap.used)
+            .field("room", std::max(0, cap.per_hour - cap.used)).field("resets_at", cap.resets_at)
+            .end_object();
+    }
     if (controller.grants_known) {
         w.begin_array("grants");
         for (const auto& [service, mode] : controller.grants)

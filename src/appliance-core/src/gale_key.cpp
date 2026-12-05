@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <ctime>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1546,6 +1547,21 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
     const double wall = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> g(mu_);
     const auto* grants = r.answered && r.ok ? member(r.body, "grants") : nullptr;
+    ctl_.key_cap.reset();
+    if (const auto* cap = r.answered && r.ok ? member(r.body, "key_cap") : nullptr; cap && cap->is_object()) {
+        const auto number = [&](const char* name) {
+            const auto* value = member(*cap, name);
+            return value && value->type == JsonValue::Type::Number && std::isfinite(value->n)
+                ? value->n : -1.0;
+        };
+        const double limit = number("per_hour"), used = number("used"), resets = number("resets_at");
+        if (limit >= 0 && limit <= INT32_MAX && std::floor(limit) == limit &&
+            used >= 0 && used <= INT32_MAX && std::floor(used) == used &&
+            resets >= 0 && resets <= 9007199254740991.0) {
+            ctl_.key_cap = ControllerStatus::KeyCap{
+                static_cast<int>(limit), static_cast<int>(used), static_cast<long long>(std::ceil(resets))};
+        }
+    }
     ctl_.grants_known = grants && grants->is_array();
     ctl_.grants = ctl_.grants_known ? read_controller_grants(*grants) : ControllerGrants{};
     radio_ = rr;

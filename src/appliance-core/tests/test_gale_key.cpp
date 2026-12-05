@@ -233,7 +233,7 @@ struct FakeController {
                                                       R"(","since":"2099-01-01T00:00:00Z","source":"schedule"})";
             if (reported_grants.empty()) gs = "{" + gs + "}";
             else gs = reported_grants;
-            return R"({"ok":true,)" + r + R"(,"ready":true,"keyed":false,"ptt":"rts","grants":)" + gs +
+            return R"({"ok":true,)" + r + R"(,"key_cap":{"per_hour":6,"used":7,"resets_at":1797003660},"ready":true,"keyed":false,"ptt":"rts","grants":)" + gs +
                    R"(,"why_not":["channel P1 is 13.579 MHz"],"waiting":[{"send":"K-9","service":"mars","channel":"P1","priority":60,"why":"waiting for the slot on 13.579 MHz"}],"dial_hz":13579246})";
         }
         return R"({"ok":false,"reason":"unknown cmd"})";
@@ -669,6 +669,10 @@ int main() {
         rep = call(*s.core, {{"cmd", "status"}});
         v = parsed(rep);
         CHECK(str(sub(v, "keying"), "controller") == "answering");
+        const auto room = sub(sub(v, "keying"), "key_cap");
+        CHECK(room.get("room") && room.get("room")->n == 0);
+        CHECK(room.get("per_hour") && room.get("per_hour")->n == 6);
+        CHECK(room.get("resets_at") && room.get("resets_at")->n == 1797003660);
 
         {
             std::lock_guard<std::mutex> guard(f.mu);
