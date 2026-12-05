@@ -83,6 +83,7 @@ struct FakeController {
     std::string radio, radio_service = "mars";  // where status says the radio is ("" none)
     std::mutex mu;
     std::vector<JsonValue> got;              // every request, in order
+    std::string reported_grants;            // explicit status fixture when set
     std::set<std::string> live, grants;      // tokens not yet spent; standing grants
     std::vector<std::string> issued;         // every token given out
     std::vector<std::thread> keys;           // keys still running
@@ -230,8 +231,10 @@ struct FakeController {
                                                 : R"("radio":{"channel":")" + radio + R"(","service":")" +
                                                       radio_service +
                                                       R"(","since":"2099-01-01T00:00:00Z","source":"schedule"})";
-            return R"({"ok":true,)" + r + R"(,"ready":true,"keyed":false,"ptt":"rts","grants":{)" + gs +
-                   R"(},"why_not":["channel P1 is 13.579 MHz"],"waiting":[{"send":"K-9","service":"mars","channel":"P1","priority":60,"why":"waiting for the slot on 13.579 MHz"}],"dial_hz":13579246})";
+            if (reported_grants.empty()) gs = "{" + gs + "}";
+            else gs = reported_grants;
+            return R"({"ok":true,)" + r + R"(,"ready":true,"keyed":false,"ptt":"rts","grants":)" + gs +
+                   R"(,"why_not":["channel P1 is 13.579 MHz"],"waiting":[{"send":"K-9","service":"mars","channel":"P1","priority":60,"why":"waiting for the slot on 13.579 MHz"}],"dial_hz":13579246})";
         }
         return R"({"ok":false,"reason":"unknown cmd"})";
     }
@@ -666,6 +669,25 @@ int main() {
         rep = call(*s.core, {{"cmd", "status"}});
         v = parsed(rep);
         CHECK(str(sub(v, "keying"), "controller") == "answering");
+
+        {
+            std::lock_guard<std::mutex> guard(f.mu);
+            f.reported_grants = R"([{"service":"one","mode":"routing"},{"service":"two","mode":"routing"},{"mode":"routing"},{"service":"two","mode":"unknown"}])";
+        }
+        v = parsed(call(*s.core, {{"cmd", "key_status"}}));
+        {
+            const JsonValue station = sub(v, "station");
+            const JsonValue* grants = station.get("grants");
+            CHECK(grants && grants->is_array() && grants->arr.size() == 2);
+            if (grants && grants->arr.size() == 2) {
+                CHECK(str(grants->arr[0], "service") == "one" && str(grants->arr[0], "mode") == "routing");
+                CHECK(str(grants->arr[1], "service") == "two" && str(grants->arr[1], "mode") == "routing");
+            }
+        }
+        {
+            std::lock_guard<std::mutex> guard(f.mu);
+            f.reported_grants.clear();
+        }
 
         // ---- crossings: the route function before anything is handed down ----
         const int prepares = f.count("prepare");

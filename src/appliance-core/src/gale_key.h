@@ -106,6 +106,11 @@ struct ControllerRadio {
     std::string why;
 };
 
+using ControllerGrants = std::vector<std::pair<std::string, std::string>>;
+
+// Read service/mode grants from a controller's grants array.
+ControllerGrants read_controller_grants(const JsonValue& grants);
+
 // The controller's last answered status: every radio-table row it reported.
 struct ControllerStatus {
     bool answered = false;   // an answer has come since start
@@ -115,7 +120,7 @@ struct ControllerStatus {
     std::string why;         // why the last read gave nothing (frequency-free)
     std::vector<ControllerRadio> radios;
     bool grants_known = false;
-    std::vector<std::pair<std::string, std::string>> grants;
+    ControllerGrants grants;
 };
 
 // Where the core sends gale-key requests. Abstract so tests use a fake.

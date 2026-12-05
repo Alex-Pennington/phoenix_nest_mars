@@ -3574,12 +3574,15 @@ standing request for that (#27). It asks again every 0.2 s:
 `station`, the parts of the controller's status the kiosk shows:
 
     "station":{"ready":true,"keyed":false,"ptt":"rts",
-               "why_not":[],"grants":["routing"],
+               "why_not":[],"grants":[{"service":"S","mode":"routing"}],
                "channel":{"label":"<LABEL>","service":"S","since":"2026-11-26T15:00:00Z","source":"controller"},
                "waiting":[{"service":"S","channel":"<LABEL>","why":"..."}]}
 
 `station.channel` is the core's `radio_channel` (see status): the
-controller's report of the radio's channel and its service. `waiting` is why
+controller's report of the radio's channel and its service. `station.grants`
+carries the controller's active `{service, mode}` grants, as `status.keying.grants`
+does. Older controller replies that give only a mode still appear as mode
+strings. `waiting` is why
 a send waits or was refused, from the controller's `status`. `station` is
 there only when the controller answered.
 

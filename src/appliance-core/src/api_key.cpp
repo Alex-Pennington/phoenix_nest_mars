@@ -311,9 +311,12 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
         if (const JsonValue* x = r.body.get("grants"); x && x->is_object())
             for (auto& [m, v] : x->obj)
                 if (core_standing_mode(m)) w.field("", m);
-        if (const JsonValue* x = r.body.get("grants"); x && x->is_array())
-            for (auto& e : x->arr)
+        if (const JsonValue* x = r.body.get("grants"); x && x->is_array()) {
+            for (const auto& [service, mode] : read_controller_grants(*x))
+                w.begin_object().field("service", no_frequency(service)).field("mode", mode).end_object();
+            for (const auto& e : x->arr)
                 if (e.type == JsonValue::Type::String && core_standing_mode(e.s)) w.field("", e.s);
+        }
         w.end_array();
         write_radio_channel(w, "channel", core);
         // Why a send waits or was refused, from the controller's status.
