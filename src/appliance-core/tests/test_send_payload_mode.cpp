@@ -35,10 +35,13 @@ int main() {
     mars = replace_all(mars, R"("waveforms": ["110a"])",
                        R"("waveforms": ["110a"], "payload_modes": ["600S", "75S", "75L", "1200S"], )"
                        R"("voice_modes": ["codec2-700c"])");
+    std::string amateur = slurp(test_services_source_dir() + "/amateur.json");
+    amateur = replace_all(amateur, R"("payload_modes": ["600S", "75S", "75L", "1200S"])",
+                          R"("payload_modes": [])");
     std::vector<std::string> refused;
-    auto tables = pna::Services::from_texts(
-        {{"mars", mars}, {"amateur", slurp(test_services_source_dir() + "/amateur.json")}}, &refused);
+    auto tables = pna::Services::from_texts({{"mars", mars}, {"amateur", amateur}}, &refused);
     CHECK(refused.empty() && tables->find("mars") && tables->find("mars")->payload_modes.size() == 4);
+    CHECK(tables->find("amateur") && tables->find("amateur")->payload_modes.empty());
 
     auto core = std::make_unique<pna::Core>(
         on_mars_link(pna::CoreConfig{"STA-A", (s.dir / "STA-A.db").string(), 3, 1, true}),
