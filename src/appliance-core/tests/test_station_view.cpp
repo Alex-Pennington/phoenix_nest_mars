@@ -726,6 +726,8 @@ int main() {
         write(gale / "gps/status.json", b);
         std::snprintf(b, sizeof b, R"({"state":"warn","problems":["disk 91%% full"],"t":%.0f})", now - 5);
         write(gale / "health.json", b);
+        std::snprintf(b, sizeof b, R"({"process":"bench-worker","t":%.3f})", std::floor(now) + 0.95);
+        write(gale / "idle-cpu.json", b);
         std::snprintf(b, sizeof b,
                       R"({"connected":true,"last_frame":%.0f,"t":%.0f,"front_end":{"overloads_total":2,"gap_visits":1,"local_visits":4}})",
                       now - 1, now - 1);
@@ -747,6 +749,11 @@ int main() {
         CHECK(bl(sub(ck, "gps"), "fresh") && bl(sub(ck, "gps"), "fix") && nm(sub(ck, "gps"), "sats") == 9 &&
               bl(sub(ck, "gps"), "device_connected"));
         CHECK(str(sub(v, "health"), "state") == "warn" && sub(sub(v, "health"), "problems").arr.size() == 1);
+        CHECK(str(sub(v, "idle_cpu"), "process") == "bench-worker");
+        std::snprintf(b, sizeof b, R"({"process":"bench-worker","t":%.0f})", now - 601);
+        write(gale / "idle-cpu.json", b);
+        CHECK(str(sub(parsed(api(*core, R"({"cmd":"station_health"})")), "idle_cpu"), "process").empty());
+        fs::remove(gale / "idle-cpu.json");
         CHECK(bl(sub(v, "engine"), "connected") && nm(sub(v, "engine"), "overloads_total") == 2);
         JsonValue sl = sub(v, "scanner_log");
         CHECK(bl(sl, "available") && str(sl, "state") == "running" && str(sl, "link") == "up");

@@ -190,6 +190,7 @@ void usage() {
         "                        or PREFIX.jsonl (default GALE-DIR/words)\n"
         "  --scan-log FILE       ale-scan.log         --wwv-dir DIR   wwv/\n"
         "  --gps-status FILE     gps/status.json      --health-file FILE  health.json\n"
+        "  --idle-cpu-file FILE  health sampler notice\n"
         "  --engine-status FILE  engine_status.json   --lqa-db FILE   lqa.sqlite (read only)\n"
         "  --favourites FILE     favourites.txt       --own-address FILE  own_address.txt\n"
         "  --scan-plan FILE      plans/scan.plan (channel labels)\n"
@@ -586,6 +587,7 @@ int main(int argc, char** argv) {
             else if (a == "--wwv-dir") g_view.wwv_dir = next();
             else if (a == "--gps-status") g_view.gps = next();
             else if (a == "--health-file") g_view.health = next();
+            else if (a == "--idle-cpu-file") g_view.idle_cpu = next();
             else if (a == "--engine-status") g_view.engine_status = next();
             else if (a == "--lqa-db") g_view.lqa_db = next();
             else if (a == "--favourites") g_view.favourites = next();
