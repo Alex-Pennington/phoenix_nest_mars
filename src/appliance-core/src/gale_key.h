@@ -227,6 +227,7 @@ struct KeyItem {
     bool station_id = false;  // the service's table sends a station ID (the y shows it)
     std::string payload_mode{};
     std::string transport{};
+    std::string required_channel{};
 };
 
 class SisControllerLink;

@@ -1200,13 +1200,20 @@ line. No UNCLAS line unless `unclas` is true, as in the samples' net roster.
 after DE. The optional `channel` is the three-letter heading designator
 after VZCZC. It is not the radio channel. Omit it or leave it empty to use
 the service table's `messages.channel_designator`. If the table assigns
-none, the heading uses bare VZCZC. The station controller chooses the RF
-channel.
+none, the heading uses bare VZCZC. The queued call-up carries the net's radio
+channel when the net has one. A service that crosses that channel's service
+is refused. For a controller send, the radio channel must match at prepare,
+confirmation and submission. The controller still selects the channel and
+refuses a mismatch. With no net radio channel there is no match requirement.
 
 The success reply contains `ok: true`, `store_mode`, `id` (the outgoing
 message ID), `net` (the net ID), `to_station` (the string `ALL`), `called`
 (an array of station strings), and `message` (the generated message
 text). The core logs the call-up.
+
+For controller reception, radio check-in waits for the controller's report
+matching the received burst. Its receive channel and service determine
+which open net can record the check-in.
 
 ### Duty and the station log
 

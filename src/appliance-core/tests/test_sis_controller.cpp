@@ -794,6 +794,32 @@ int main() {
             f.send_channel["mars"] = "P1";
         }
 
+        const auto net = parsed(call(*s.core, {{"cmd", "net_open"}, {"name", "BENCH NET"}, {"channel", "P1"}}));
+        CHECK(flag(net, "ok"));
+        const auto callup = parsed(call(*s.core, {{"cmd", "net_callup"}, {"net", str(net, "id")},
+                                                 {"service", "mars"}, {"who", "all"}}));
+        const auto net_burst = str(callup, "id");
+        CHECK(flag(callup, "ok") && wait_for([&] { return s.state(net_burst) == "written"; }, 5000));
+        const auto net_y = parsed(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", net_burst}}));
+        CHECK(flag(net_y, "ok") && str(sub(net_y, "confirm"), "channel") == "P1");
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.send_channel["mars"] = "P2";
+        }
+        s.now = s.now + 2;
+        const auto before_net_y = f.count_reqs();
+        auto wrong = parsed(call(*s.core, {{"cmd", "key_confirm"}, {"prepare_id", str(net_y, "prepare_id")},
+                                           {"confirm", "Y"}}));
+        CHECK(!flag(wrong, "ok") && has(str(wrong, "error"), "requires channel"));
+        wrong = parsed(call(*s.core, {{"cmd", "key_prepare"}, {"msg_id", net_burst}}));
+        CHECK(!flag(wrong, "ok") && has(str(wrong, "error"), "requires channel"));
+        CHECK(f.count_reqs() == before_net_y);
+        CHECK(ok(call(*s.core, {{"cmd", "cancel"}, {"id", net_burst}})));
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.send_channel["mars"] = "P1";
+        }
+
         // ---- the controller chooses the channel: one given is refused
         err.clear();
         CHECK(s.core->submit("FARSTN", 'R', "PICKED", &err, SendOpts::in("mars", "P1")).empty());
@@ -1387,15 +1413,30 @@ int main() {
         ha.seq = 4;
         ha.data = a;
         ha.delivered = 0;
+        const auto net = parsed(call(*st->core, {{"cmd", "net_open"}, {"name", "Reception net"},
+                                                 {"channel", "P1"}, {"roster", "FARSTN"}}));
+        const auto net_id = str(net, "id");
+        CHECK(!net_id.empty());
+        const auto other = parsed(call(*st->core, {{"cmd", "net_open"}, {"name", "Other net"},
+                                                   {"channel", "P2"}, {"roster", "FARSTN"}}));
+        const auto other_id = str(other, "id");
+        CHECK(!other_id.empty());
+        auto radio_checkin = [&](const std::string& id) {
+            return has(call(*st->core, {{"cmd", "net_status"}, {"net", id}}), "\"via\":\"radio\"");
+        };
+        ha.channel = "P1";
         f.put_heard(ha);
         CHECK(f.indicate("mars", 13, ind(13, a)));
         CHECK(wait_for([&] { return st->core->get(dec_id(a)).has_value(); }, 5000));
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!radio_checkin(net_id));
         f.set_delivered(4, "BOOT-1", 1);
         CHECK(settled(dec_id(a)));
+        CHECK(radio_checkin(net_id));
+        CHECK(!radio_checkin(other_id));
         JsonValue ra = rec(dec_id(a));
         CHECK(str(ra, "report") == "controller" && !ra.get("why"));
-        CHECK(str(ra, "service") == "mars" && str(ra, "channel") == "CH-A" && str(ra, "radio") == "rx-1");
+        CHECK(str(ra, "service") == "mars" && str(ra, "channel") == "P1" && str(ra, "radio") == "rx-1");
         CHECK(str(ra, "waveform") == "110A" && str(ra, "mode") == "600S" && num(ra, "rate_bps") == 600);
         CHECK(str(ra, "interleave") == "S" && ra.get("quality_db") && ra.get("quality_db")->n == 12.5);
         CHECK(!ra.get("quality_note"));
@@ -1408,7 +1449,7 @@ int main() {
         const std::string pid = plain_of("RECEPTION ONE");
         CHECK(!pid.empty());
         JsonValue rp = rec(pid);
-        CHECK(str(rp, "report") == "controller" && str(rp, "channel") == "CH-A" && str(rp, "mode") == "600S");
+        CHECK(str(rp, "report") == "controller" && str(rp, "channel") == "P1" && str(rp, "mode") == "600S");
         CHECK(str(sub(get(pid), "props"), "data_rate") == "600 bps");
         CHECK(has(dec_events(dec_id(a)), "reception, from the station controller's status for mars: report controller"));
         const JsonValue keys_live = ra;

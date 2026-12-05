@@ -202,7 +202,8 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
     if (body.size() > kMaxBody) return fail("message is longer than " + std::to_string(kMaxBody) + " bytes");
     if (!o.link.empty() && o.link != "plain") return fail("link must be plain or left out");
     // link = controller: channel selection is the link controller's (D.4.2.8.2).
-    if (sis_link() && !o.channel.empty()) return fail("refused: the station controller chooses the channel");
+    if (sis_link() && !o.channel.empty() && !o.require_controller_channel)
+        return fail("refused: the station controller chooses the channel");
     // The one route function: the message's service, or the crossing refused.
     Route rt = route_for(o.service, to, o.channel, o.route_service);
     if (!rt.ok) return fail(rt.refusal);
@@ -1042,10 +1043,10 @@ void Core::handle_tx_done(bool ok, const std::string& err) {
             // the one the controller reports the radio on (docs/api.md, "A
             // send's channel"); the route function checks it before it is
             // handed down.
-            // link = controller: none; the controller chooses it, and the y shows it.
-            const std::string ch = sis_link() ? std::string()
-                                   : now_m && !now_m->channel.empty() ? now_m->channel
-                                                                      : radio_label_locked();
+            // A net call-up keeps its required channel through write-back.
+            // Other SIS sends have no channel until the controller chooses it.
+            const std::string ch = now_m && !now_m->channel.empty()
+                ? now_m->channel : sis_link() ? std::string() : radio_label_locked();
             store_.mark_written(f.id, burst, ch);
             log(f.id, "written to the outbox as " + burst + "; not on the air until the controller keys it");
             return;
@@ -1163,6 +1164,7 @@ bool Core::key_item(const std::string& msg_id, const std::string& burst, KeyItem
     }
     if (!key_checks(*r, error)) return false;
     it = KeyItem{r->id, r->burst, r->world, r->channel, r->dst, false, r->payload_mode, r->transport};
+    if (sis_link()) it.required_channel = r->channel;
     if (const Services* sv = services())
         if (const Service* t = sv->find(r->world)) it.station_id = t->station_id;
     return true;
@@ -1175,8 +1177,12 @@ bool Core::claim_key(const KeyItem& it, std::string* error) {
         if (error) *error = "no outgoing message " + it.msg_id;
         return false;
     }
-    // link = controller: the row holds no channel; the y's is the controller's send_channel.
+    // The y's channel is the controller's current choice; a net call-up can require a match.
     const bool sis = sis_link();
+    if (sis && !r->channel.empty() && it.channel != r->channel) {
+        if (error) *error = "not keyed: this message requires channel " + r->channel;
+        return false;
+    }
     if (r->burst != it.burst || (!sis && r->channel != it.channel) || r->world != it.service) {
         if (error) *error = it.msg_id + "'s burst changed since the y dialog opened: open it again";
         return false;
@@ -1620,6 +1626,17 @@ void Core::put_reception(const std::string& sha256, const Reception& r, const st
             x.at = now_utc();
             store_.put_reception(x);
         }
+    // A live indication carries no channel. Check it into a net only once the
+    // controller has matched this burst to its receive channel.
+    if (ops_ && r.report == "controller" && !r.channel.empty() && !r.service.empty()) {
+        for (const auto& row : rows) {
+            if (row.msg_id == dec) continue;
+            const auto m = store_.get(row.msg_id);
+            if (!m || m->direction != "in" || m->state == "garbled" || m->world != r.service) continue;
+            const std::string svc = call_service(m->src);
+            if (svc.empty() || svc == r.service) ops_->heard(m->src, r.channel, r.service);
+        }
+    }
     std::string what = "report " + r.report;
     if (!r.why.empty()) what += " (" + r.why + ")";
     what += ": service " + (r.service.empty() ? std::string("not known") : r.service);
@@ -2020,7 +2037,7 @@ void Core::heard(const std::string& who) {
         const std::string ch = tuner_ ? tuner_->current_channel() : std::string();
         std::string svc = call_service(src);
         if (svc.empty()) svc = rx_service_;
-        ops_->heard(src, ch, svc);
+        if (!sis_link()) ops_->heard(src, ch, svc);
         // Ask 30: with book-auto-add-heard on, a station heard that the book
         // doesn't know goes in it, in the service of the channel it was heard on.
         if (settings::value("book-auto-add-heard") == "yes" && !ops_->book_find(src) && !rx_service_.empty()) {

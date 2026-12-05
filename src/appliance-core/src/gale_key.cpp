@@ -1894,6 +1894,11 @@ GaleKey::Prepared GaleKey::prepare_sis(const KeyItem& it) {
         p.error = "not prepared: " + why;
         return p;
     }
+    if (!it.required_channel.empty() && ch != it.required_channel) {
+        p.error = "not prepared: this message requires channel " + it.required_channel +
+                  "; the station controller selected " + ch;
+        return p;
+    }
     KeyItem item = it;
     item.channel = ch;
     JsonWriter w;
@@ -1984,14 +1989,20 @@ GaleKeyReply GaleKey::submit_sis(const KeyItem& it, const std::string& standing,
     s.arq = it.transport == "arq" || (it.transport.empty() && linked_arq(it.service, it.to));
     if (s.arq) s.arq_peer = it.to;
     std::string why;
-    const auto metadata = [this, &s, &standing](uint8_t sap, std::string* error) {
+    const auto metadata = [this, &s, &standing, &it](uint8_t sap, std::string* error) {
         JsonWriter w;
         w.begin_object().field("cmd", "sis_payload_mode").field("service", s.service)
             .field("sap", static_cast<int>(sap)).field("sha256", s.sha256)
             .field("payload_mode", s.payload_mode).field("arq_peer", s.arq_peer);
         if (s.automatic) w.field("standing", standing);
+        if (!it.required_channel.empty()) w.field("required_channel", it.required_channel);
         w.end_object();
         const auto reply = ask_within(w.str(), 2000);
+        if (reply.ok && !it.required_channel.empty() &&
+            text_of(reply.body, "required_channel") != it.required_channel) {
+            if (error) *error = "the station controller did not accept the required net channel";
+            return false;
+        }
         if (!reply.ok && error)
             *error = reply.reason.empty() ? "the controller did not accept payload mode metadata" : reply.reason;
         return reply.ok;
