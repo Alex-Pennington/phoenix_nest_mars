@@ -5,7 +5,7 @@ The message core of **MARSCOM APP**, the MARS Amateur Radio Communication Applia
 **Start here: [marscom.app](https://marscom.app)** · Project index: [mars-suite](https://github.com/Alex-Pennington/mars-suite) · Questions and problems: [mars-suite issues](https://github.com/Alex-Pennington/mars-suite/issues)
 
 > **Current work is on branch [`feat/appliance-core`](https://github.com/Alex-Pennington/phoenix_nest_mars/tree/feat/appliance-core)**, not on `main`.
-> This `main` branch holds the older components listed further down.
+> This `main` branch holds older, pre-appliance code.
 
 ---
 
@@ -33,33 +33,19 @@ Operators use it through **gale-web**, the station's terminal:
 
 More screenshots: [marscom.app/screenshots](https://marscom.app/screenshots). How to use it: the Tutorials on [marscom.app](https://marscom.app).
 
-Build and test (developers):
-
-```bash
-git clone -b feat/appliance-core https://github.com/Alex-Pennington/phoenix_nest_mars
-cd phoenix_nest_mars/src/appliance-core
-cmake -S . -B build && cmake --build build && (cd build && ctest)
-```
-
-Needs a C++17 compiler, CMake, SQLite3, OpenSSL 3 (libcrypto) and python3.
-
 ---
 
-## Older components (on `main`)
+## How to get a station (alpha)
 
-These came before the appliance. They are kept here for reference.
+1. **Sign up** at [marscom.app](https://marscom.app). Check [Supported devices](https://marscom.app/devices) first.
+2. **Use a spare device.** A Raspberry Pi or a PC kept just for the station. Never your everyday computer.
+3. **Set it up from your status page.** Once you are approved, your page on marscom.app gives you one setup step for your device. On a Raspberry Pi it is a file for the SD card; the first boot does the rest.
+4. **Nothing else to change.** The station connects out to us through its own tunnel. Nothing connects in, and you change nothing on your router.
+5. **We run the checks.** We test the station from our side, and the results appear on your status page.
 
-| Component | Path | What it is |
-|-----------|------|------------|
-| Communications Processor (CP) | `src/cp` | Qt5 message processor: V3PROTOCOL to Station Mapper, MS-DMT protocol to the modem. Build: `qmake CP-standalone.pro && make` |
-| Station Mapper Linux (SMLinux) | `src/smlinux` | NCS station mapping and roster tool, v0.71 feature-reduced port. Build: `qmake StationMapper-linux.pro && make` |
-| Propagation | `src/propagation` | Python VOACAP/voacapl coverage prediction. Falls back to simulated data without voacapl. |
-
-Qt build dependencies (Ubuntu/Debian):
-
-```bash
-sudo apt install build-essential qt5-default qtbase5-dev qtcharts5-dev libqt5serialport5-dev libssl-dev
-```
+Questions or problems:
+- **Private:** through your status page on marscom.app.
+- **Public:** [mars-suite issues](https://github.com/Alex-Pennington/mars-suite/issues) (needs a GitHub account).
 
 ---
 
