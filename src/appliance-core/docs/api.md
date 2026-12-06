@@ -1081,6 +1081,12 @@ one copy to each member, returned as `ids`. A name the book doesn't have goes as
 written. `send` to `ALL` is a broadcast: every station takes it, none acks it,
 and it is marked sent once it is on the air. No station may be called ALL.
 
+Optional `payload_mode` selects a data mode from the destination service's
+`payload_modes` table. Optional `transport` selects `arq` or `non-arq`.
+`send` checks both before queuing any copies, using the same service and
+controller requirements as Compose, and keeps both with every queued copy.
+Absent or empty values leave the selection to the existing send path.
+
 ### Nets
 
 Every success reply below includes `ok: true` and `store_mode`. Refusals
@@ -3285,8 +3291,8 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   is no limit, and the answer is then waited for until it comes or the connection drops. Stage 1 makes no link, and the frame's
   header names the addressee, as on every path. Priority comes from the precedence, as in that
   document, and the time to live is `s5066-ttl` (600 s).
-- **ARQ on the ALE link.** Compose accepts an optional `transport` field in
-  `compose_check` and `compose_send`. `arq` requires ARQ for this message,
+- **ARQ on the ALE link.** The optional `transport` field is accepted by
+  `send`, `compose_check` and `compose_send`. `arq` requires ARQ for this message,
   and `non-arq` requests the local transmission service. If omitted, the
   existing selection uses ARQ while `status.linked` offers it for the recipient
   and service. An explicit selection is kept with the message through keying.

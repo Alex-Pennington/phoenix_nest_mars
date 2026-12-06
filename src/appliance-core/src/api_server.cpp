@@ -3214,6 +3214,9 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         // collective sends one copy to each.
         std::vector<std::string> to = core.ops() ? core.ops()->send_targets(req["to"]) : std::vector<std::string>{};
         if (to.empty()) to.push_back(req["to"]);
+        // payload_mode and transport, checked as compose_send checks them: the transport first.
+        const std::string payload_mode = req["payload_mode"], transport = req["transport"];
+        if (const auto why = core.transport_refusal(transport); !why.empty()) return error_reply(why);
         // The route function: one crossing refuses the whole send, before any copy is queued.
         const std::string channel = req.count("radio_channel") ? req["radio_channel"] : req["channel"];
         std::set<std::string> svcs;
@@ -3225,12 +3228,17 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (svcs.size() > 1)
             return error_reply("refused for " + req["to"] + ": its stations are of two services (" + *svcs.begin() +
                                ", " + *std::next(svcs.begin()) + "): send each service its own message");
+        // Then the mode, against the message's one service, before any copy is queued.
+        if (const auto why = core.payload_mode_refusal(*svcs.begin(), payload_mode); !why.empty()) return error_reply(why);
         // A raw send is checked by the format its text reads as.
         const std::string format = received::format_of(req["body"]);
         std::string err;
         std::vector<std::string> ids;
         for (auto& t : to) {
-            std::string id = core.submit(t, prec[0], req["body"], &err, SendOpts::in(req["service"], channel, format));
+            SendOpts o = SendOpts::in(req["service"], channel, format);
+            o.payload_mode = payload_mode;
+            o.transport = transport;
+            std::string id = core.submit(t, prec[0], req["body"], &err, o);
             if (id.empty()) return ids.empty() ? error_reply(err) : error_reply(err + " (sent to " + std::to_string(ids.size()) + " before this)");
             ids.push_back(id);
         }
