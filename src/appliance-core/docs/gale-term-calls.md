@@ -152,7 +152,7 @@ only; the core keeps the log.
 |---|---|---|---|
 | `1` station log | `report` | `kind` "station_log", `from`, `to` (YYYY-MM-DD UTC), `lines_per_page` | `text`, `pages[]`, `lines`, `from`, `to` |
 | `2` COMTRAFSTAT | `report` | `kind` "comtrafstat" (status now; dates unused) | same |
-| `3` COMTRAFSUM | `report` | `kind` "comtrafsum", `from`, `to` | same, and `draft`: open MSG-COMPOSE with it |
+| `3` COMTRAFICSUM | `report` | `kind` "comtrafsum", `from`, `to` | same, and `draft`: open MSG-COMPOSE with it |
 | `e` export | — | gale-term writes `text` to the export folder | |
 
 ## BBS-SETUP (`b`)

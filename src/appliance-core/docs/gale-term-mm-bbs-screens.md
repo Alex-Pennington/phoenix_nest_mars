@@ -98,7 +98,7 @@ Core: `log` with `{"stream":"io|app|msg","after","limit","q"?}`; `activity_count
 
 ### MSG-REPORTS
 Pick begin and end date (UTC, typed YYYY-MM-DD or arrow keys on a month grid), lines per page.
-Keys: `1` Station log, `2` COMTRAFSTAT (pending list), `3` COMTRAFSUM (period summary, opens in MSG-COMPOSE as a draft).
+Keys: `1` Station log, `2` COMTRAFSTAT (pending list), `3` COMTRAFICSUM (period summary, opens in MSG-COMPOSE as a draft).
 Output scrolls; `e` exports to file.
 Core: `report` `{"kind":"station_log|comtrafstat|comtrafsum","from","to"}`.
 
