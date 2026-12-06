@@ -38,6 +38,7 @@ configure_file(${PNA_FORMS_CPP}.new ${PNA_FORMS_CPP} COPYONLY)
 # The guide's pages (guide/*.page, src/guide.h), built in the same way.
 file(GLOB PNA_PAGE_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/guide/*.page)
 list(SORT PNA_PAGE_FILES)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PNA_PAGE_FILES})
 set(PNA_PAGES_CPP ${CMAKE_CURRENT_BINARY_DIR}/builtin_pages.cpp)
 set(_pna_pages_body "")
 foreach(_f ${PNA_PAGE_FILES})

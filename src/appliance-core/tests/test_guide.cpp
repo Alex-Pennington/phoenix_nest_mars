@@ -210,6 +210,26 @@ static void guide(const fs::path& dir) {
     r = call(core, {{"cmd", "guide_help"}, {"screen", "SCHEDULE"}});
     CHECK(ok(r) && str(sub(r, "page"), "id") == "GW-SCHEDULE");
 
+    const std::pair<const char*, std::vector<const char*>> guide_keys[] = {
+        {"CAPTURES", {"A", "S", "g"}},
+        {"GW-BOOK", {"a", "Enter", "Del", "t", "g"}},
+        {"GW-CHANNELS", {"a", "Enter", "Del", "r", "g"}},
+        {"GW-SCHEDULE", {"a", "Enter", "Del", "g"}},
+        {"RADIO", {"H", "g"}},
+        {"MSG-COMPOSE", {"Ctrl+Enter", "Alt+T", "Alt+R", "Alt+P", "Ctrl+V"}},
+    };
+    for (const auto& [id, required] : guide_keys) {
+        r = call(core, {{"cmd", "guide_get"}, {"id", id}});
+        CHECK(ok(r));
+        std::set<std::string> keys;
+        for (const auto& row : arr(sub(r, "page"), "keys")) keys.insert(str(row, "key"));
+        for (const char* key : required) {
+            if (!keys.count(key)) std::cerr << "  " << id << " omits " << key << "\n";
+            CHECK(keys.count(key));
+        }
+        if (std::string(id) == "MSG-COMPOSE") CHECK(!keys.count("F5"));
+    }
+
     // A form's page is made from the form: edit the form, the page follows.
     r = call(core, {{"cmd", "form_template_get"}, {"form", "BOOK"}});
     std::string ft = str(r, "text");
