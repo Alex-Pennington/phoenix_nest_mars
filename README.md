@@ -20,7 +20,7 @@ The headless message core of the MARS operator appliance:
 - retries and acks
 - a local JSON-lines API on 127.0.0.1
 
-It has no modem, waveform or ALE code. Its modem is greybeard-ale, run as separate programs on the same box. The core never keys a radio.
+It has no modem, waveform or ALE code. Its modem is [greybeard-ale](https://github.com/Alex-Pennington/greybeard-ale-public), run as separate programs on the same box. The core never keys a radio.
 
 Operators use it through **gale-web**, the station's terminal:
 
