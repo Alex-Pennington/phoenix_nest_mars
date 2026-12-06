@@ -1,0 +1,22 @@
+PAGE GW-CHAT
+TITLE Plain chat
+KIND screen
+SCREENS CHAT
+HELP Ctrl+Enter send  g read again  Esc back  ? guide
+KEY Ctrl+Enter Opens the send question for the chat line.
+KEY g Reads the station links and recent chat again.
+KEY Esc Returns to the previous screen.
+SEE MSG-INBOX MSG-OUTBOX
+BEGIN_TEXT
+Press 2 on the Operate start screen. The recent chat list updates as
+the core hears stations. Tab to the list to scroll it.
+
+Enter one station and choose its service. For an MSC peer, choose
+Plain (MSC) under Station link format and confirm.
+Choose Framed (PNA1) to restore normal framed messaging for that station.
+Chat checks that the destination uses a plain link before it queues a line.
+
+Type one line of plain text. Press Ctrl+Enter and review the channel
+shown in the send question. Press y to send. Check Waiting to send
+(OUTBOX) for the result.
+END
