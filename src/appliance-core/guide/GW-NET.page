@@ -1,0 +1,27 @@
+PAGE GW-NET
+TITLE Run a net
+KIND screen
+SCREENS NET
+HELP a open by hand  s schedule  i check in  o check out  c call-up  x close
+KEY a Opens boxes for a new net.
+KEY s Shows the schedule. Pick a sitting and press Enter to open it.
+KEY i Checks a station in by hand.
+KEY o Checks the selected station out.
+KEY j Moves down the check-ins.
+KEY k Moves up the check-ins.
+KEY c Prepares a call-up to ALL for the stations still missing.
+KEY C Prepares a call-up to ALL for the full roster.
+KEY x Closes the selected net.
+KEY g Reads the nets again.
+SEE GW-SCHEDULE GW-BOOK GW-CHANNELS
+BEGIN_TEXT
+Use Up and Down to pick a net. Open one by hand with its name, roster
+and channel designator, or use the roster and channel from the schedule.
+
+The check-in list updates as the core hears stations. It shows how each
+station checked in, whether it was on the roster and whether it has
+checked out. Missing lists roster stations the core is still waiting for.
+
+The call-up goes to ALL. Check the channel shown in the send question
+before pressing y. Closing the net leaves its check-ins available to read.
+END

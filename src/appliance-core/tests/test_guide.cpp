@@ -187,6 +187,11 @@ static void guide(const fs::path& dir) {
     CHECK(ok(r) && !yes(r, "found") && str(sub(r, "page"), "id") == "MAIN");
     CHECK(!yes(r, "training"));
 
+    for (const char* screen : {"NET", "GW-NET"}) {
+        r = call(core, {{"cmd", "guide_help"}, {"screen", screen}});
+        CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "GW-NET");
+    }
+
     // Ask 39: gale-web's screens find their built-in pages by SCREENS line,
     // under the GW- id and the screen's own id.
     for (const char* x : {"SCHEDULE", "CHANNELS", "BOOK", "STATION", "STEPS"}) {
