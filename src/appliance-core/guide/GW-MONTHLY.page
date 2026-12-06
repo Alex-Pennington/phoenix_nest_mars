@@ -1,0 +1,23 @@
+PAGE GW-MONTHLY
+TITLE Monthly station report
+KIND screen
+SCREENS MONTHLY
+HELP g read report  d draft message  Esc back  ? guide
+KEY g Reads the report for the month in the box.
+KEY Enter Reads the report while the month box has focus.
+KEY d Opens the displayed report in Compose.
+KEY Esc Returns to the previous screen.
+SEE MSG-REPORTS
+BEGIN_TEXT
+Press 4 in Reports or 1 on the Operate start screen to read the current
+month's report.
+Enter a month as YYYY-MM to read a different month. A blank box uses
+the current month in UTC.
+
+The report shows duty hours, nets, check-ins, traffic and log totals.
+The core prepares the report text from its station records. Tab to
+the report to scroll it by keyboard.
+
+Press d to open the report as a draft. Choose the recipient, review the
+message, and use the usual Compose send confirmation.
+END

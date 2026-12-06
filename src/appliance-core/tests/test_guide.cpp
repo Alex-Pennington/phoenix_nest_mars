@@ -189,7 +189,7 @@ static void guide(const fs::path& dir) {
 
     // Ask 39: gale-web's screens find their built-in pages by SCREENS line,
     // under the GW- id and the screen's own id.
-    for (const char* x : {"SCHEDULE", "CHANNELS", "BOOK", "STATION", "STEPS"}) {
+    for (const char* x : {"SCHEDULE", "CHANNELS", "BOOK", "STATION", "STEPS", "MONTHLY"}) {
         const std::string gw = std::string("GW-") + x;
         for (const std::string& screen : {gw, std::string(x)}) {
             r = call(core, {{"cmd", "guide_help"}, {"screen", screen}});
