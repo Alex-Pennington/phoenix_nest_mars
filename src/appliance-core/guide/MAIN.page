@@ -15,7 +15,7 @@ KEY g Guard list and collective aliases.
 KEY u Routing rules.
 KEY e Resends: missing parts other stations asked for.
 KEY ? This guide, for the screen you are on.
-SEE START TRAINING EMCON
+SEE START TRAINING EMCON MSG-INBOX
 BEGIN_TEXT
 The main screen shows the station at a glance: your call and the UTC clock
 on the top line, the help line at the bottom, and below it the status
