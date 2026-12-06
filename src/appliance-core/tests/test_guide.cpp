@@ -197,6 +197,11 @@ static void guide(const fs::path& dir) {
             if (str(sub(r, "page"), "id") != gw) std::cerr << "  no GW page for " << screen << "\n";
         }
     }
+    for (const char* screen : {"DUTY", "GW-DUTY"}) {
+        r = call(core, {{"cmd", "guide_help"}, {"screen", screen}});
+        CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "GW-DUTY");
+    }
+
     // A page put on the box for a screen answers ? there ahead of the
     // built-in page that lists the same screen, until it is reset.
     CHECK(ok(call(core, {{"cmd", "guide_page_put"},

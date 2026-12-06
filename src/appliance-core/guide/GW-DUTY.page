@@ -1,0 +1,24 @@
+PAGE GW-DUTY
+TITLE Duty and station log
+KIND screen
+SCREENS DUTY
+HELP o on duty  f off duty  a add entry  g read again  ? guide
+KEY o Takes duty with your operator sign and an optional opening note.
+KEY f Ends your shift with an optional turnover for the next operator.
+KEY a Adds a note, COMSPOT or BEADWINDOW to the station log.
+KEY Ctrl+Enter Asks to save the current entry. Press y to confirm.
+KEY Esc Closes the boxes or returns to the previous screen.
+KEY g Reads the current duty and log again.
+SEE MSG-REPORTS
+BEGIN_TEXT
+Press 0 on the start screen to open Duty and station log. The current
+operator, duty start time and most recent turnover appear above the log.
+
+Take duty with your operator sign. Leave a turnover when you go off duty
+to tell the next operator what needs attention. Choose the kind of
+entry when you add to the station log. Use channel designators in text.
+
+The log shows the most recent 200 entries in order. It includes entries
+the core makes for nets and shifts. Tab to the log to scroll it. Use
+F8, then r to open Reports for earlier dates.
+END
