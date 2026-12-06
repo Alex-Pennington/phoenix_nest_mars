@@ -8,7 +8,7 @@ KEY Enter In training: reload the sample traffic, as new.
 SEE START MSG-INBOX MSG-COMPOSE
 BEGIN_TEXT
 Training is a practice copy of the box. It has its own store, filled with
-sample traffic: real-shaped MARS messages with made-up calls and routing
+sample traffic: real-shaped ACP messages with made-up calls and routing
 indicators, addressed to your call. You can read them, compose, reply and
 send, and watch it all work.
 
