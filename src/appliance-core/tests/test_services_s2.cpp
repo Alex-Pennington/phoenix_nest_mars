@@ -46,6 +46,8 @@ std::string third_table(const std::string& name, bool worked) {
     t = replace_all(t, "\"names_private\": false", "\"names_private\": true");
     const size_t park = t.find("\"park_channel\": "), park_end = t.find_first_of(",\n", park);
     t.replace(park, park_end - park, "\"park_channel\": \"DRILL-1\"");
+    // The bench sample opts in. Start this derived service without that flag.
+    t = replace_all(t, "    \"step0_bench\": true,\n", "");
     // Start with a serial-modem-only service, without optional modes.
     const auto radio_modes = t.find("\"waveforms\": ");
     t.replace(radio_modes, t.find("\n  },", radio_modes) - radio_modes, R"("waveforms": ["110a"])");
