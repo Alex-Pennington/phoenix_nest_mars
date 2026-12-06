@@ -418,6 +418,8 @@ int main() {
     CHECK(str(cs, "text").find("OUTGOING LINK STATUS") != std::string::npos);
     JsonValue sum = call(a, {{"cmd", "report"}, {"kind", "comtrafsum"}});
     CHECK(ok(sum) && str(sum, "text").find("RECEIVED") != std::string::npos);
+    CHECK(str(sum, "text").rfind("COMTRAFICSUM ", 0) == 0);
+    CHECK(sum.get("draft") && str(*sum.get("draft"), "subject").rfind("COMTRAFICSUM ", 0) == 0);
     CHECK(sum.get("draft") && str(*sum.get("draft"), "template") == "FREE_FORM");
     CHECK(sum.get("draft") && !str(*sum.get("draft"), "text").empty());
     CHECK(!ok(call(a, {{"cmd", "report"}, {"kind", "weather"}})));

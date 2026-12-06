@@ -1632,7 +1632,7 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
                           v[0] + v[1] + v[2] + v[3]);
             return std::string(b);
         };
-        wrap_into(lines, "COMTRAFSUM " + me + " " + day(from) + " TO " + day(to));
+        wrap_into(lines, "COMTRAFICSUM " + me + " " + day(from) + " TO " + day(to));
         lines.push_back(row4("RECEIVED", in_by));
         lines.push_back(row4("SENT", out_by));
         lines.push_back("LINK ACKNOWLEDGED " + std::to_string(acked) + "  FAILED OR EXPIRED " + std::to_string(failed));
@@ -1661,7 +1661,7 @@ std::string report(Core& core, Db& db, std::map<std::string, std::string>& req) 
         w.begin_object("draft")
             .field("template", "FREE_FORM")
             .field("prec", "R")
-            .field("subject", "COMTRAFSUM " + day(from) + " TO " + day(to))
+            .field("subject", "COMTRAFICSUM " + day(from) + " TO " + day(to))
             .field("text", body)
             .end_object();
     }
