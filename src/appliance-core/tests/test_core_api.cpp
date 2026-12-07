@@ -31,10 +31,12 @@
 #include "../src/crypto.h"
 #include "../src/json.h"
 #include "../src/keys.h"
+#include "../src/link_monitor.h"
 #include "../src/loopback_modem.h"
 #include "../src/ops.h"
 #include "../src/station.h"
 #include "check.h"
+#include "radio_calls_fixture.h"
 #include "services_fixture.h"
 
 #include <sqlite3.h>
@@ -401,6 +403,13 @@ const std::map<std::string, std::string> kRefusedHere = {
     {"voice_audio", "asks the station controller for a heard clip's speech, and a test station has none"},
 };
 
+std::string mixer_reply(const std::string& line) {
+    JsonValue request;
+    if (parse_json(line, request) && rc::str(request, "cmd") == "audio_gain")
+        return R"({"ok":true,"levels":[43,44]})";
+    return R"({"ok":false,"reason":"unknown request"})";
+}
+
 void reads_change_nothing(const Contract& c, const fs::path& dir) {
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -424,6 +433,9 @@ void reads_change_nothing(const Contract& c, const fs::path& dir) {
     const fs::path rdir = dir / "r", sdir = dir / "s";
     Core r(make("TEST-APR", rdir), std::move(mr));
     Core s(make("TEST-APS", sdir), std::move(ms));
+    const auto mixer_socket = (dir / "mixer.sock").string();
+    rc::FakeSocket mixer(mixer_socket, mixer_reply);
+    r.set_link_monitor(std::make_shared<LinkMonitor>(mixer_socket, 60000, true));
     std::string err;
     auto keyring = std::make_shared<keys::Keyring>((rdir / "TEST-APR.keys").string());
     keyring->load(&err);
@@ -503,6 +515,7 @@ void reads_change_nothing(const Contract& c, const fs::path& dir) {
 
     // The read form of each read that needs an argument; every other is asked bare.
     const std::map<std::string, std::string> args = {
+        {"audio_gain_get", R"("direction":"capture")"},
         {"get", "\"id\":\"" + in + "\""},
         {"get_file", "\"id\":\"" + file + "\""},
         {"parse_acp127", "\"id\":\"" + held + "\""},
@@ -707,6 +720,11 @@ int main() {
         }
         return reply;
     };
+    const auto mixer_socket = (dir / "mixer.sock").string();
+    rc::FakeSocket mixer(mixer_socket, mixer_reply);
+    a.set_link_monitor(std::make_shared<LinkMonitor>(mixer_socket, 60000, true));
+    sample(a, R"({"cmd":"audio_gain_get","direction":"capture"})");
+    sample(a, R"({"cmd":"audio_gain_set","direction":"capture","percent":44})");
     std::string e;
     const std::string out = b.submit("TEST-APA", 'R', acp127("TEST-APA", "TEST-APB", "0011", "CONTRACT CHECK"), &e,
                                      SendOpts::in("amateur"));

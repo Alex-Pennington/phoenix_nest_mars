@@ -31,6 +31,8 @@
   "alias_del": {"class": "change"},
   "alias_list": {"class": "read"},
   "alias_set": {"class": "change"},
+  "audio_gain_get": {"class": "read", "reply": {"fields": {"ok": "bool", "store_mode": "string", "levels": "number[]"}}},
+  "audio_gain_set": {"class": "change", "reply": {"fields": {"ok": "bool", "store_mode": "string", "levels": "number[]"}}},
   "bbs_get": {"class": "read"},
   "bbs_qsl": {"class": "read"},
   "bbs_set": {"class": "change"},

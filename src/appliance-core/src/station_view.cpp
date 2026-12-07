@@ -3690,6 +3690,43 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
     if (cmd == "identity_set") return identity_set(core, req);
     LinkMonitor* lm = core.link_monitor();
     const bool via = lm && lm->via_controller();
+    if (cmd == "audio_gain_get" || cmd == "audio_gain_set") {
+        const std::string direction = req["direction"];
+        if (direction != "capture" && direction != "playback")
+            return error_reply("direction: choose capture or playback");
+        JsonWriter query;
+        query.begin_object().field("cmd", "audio_gain").field("direction", direction);
+        if (cmd == "audio_gain_set") {
+            const auto& value = req["percent"];
+            if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
+                std::stoi(value) > 100)
+                return error_reply("percent: give a whole number from 0 to 100");
+            query.field("percent", std::stoi(value));
+        } else if (req.count("percent")) {
+            return error_reply("use audio_gain_set to change a level");
+        }
+        if (!via) return error_reply("no station controller configured");
+        query.end_object();
+        std::string reply, error;
+        if (!unix_request(lm->state().socket, query.str(), 12000, &reply, &error))
+            return error_reply("the station controller didn't answer: " + error);
+        JsonValue value;
+        if (!parse_json(reply, value) || !value.is_object())
+            return error_reply("the station controller's answer isn't JSON");
+        const auto* ok = value.get("ok");
+        if (!ok || ok->type != JsonValue::Type::Bool || !ok->b) {
+            const auto why = str(value, "reason");
+            return error_reply(why.empty() ? "the station controller refused the mixer request" : printable(why));
+        }
+        const auto* levels = value.get("levels");
+        if (!levels || levels->type != JsonValue::Type::Array || levels->arr.empty() ||
+            std::any_of(levels->arr.begin(), levels->arr.end(), [](const JsonValue& level) {
+                return level.type != JsonValue::Type::Number || level.n < 0 || level.n > 100 ||
+                       level.n != std::floor(level.n);
+            }))
+            return error_reply("the station controller did not report valid mixer levels");
+        return reply;
+    }
     // Through the station controller: scan_* orders, one JSON object each.
     auto order = [&](JsonWriter& q) {
         q.end_object();

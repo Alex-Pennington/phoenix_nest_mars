@@ -2739,7 +2739,7 @@ std::string mark_training(const std::string& reply) {
 // material is built in), or change the real station's backup or cipher.
 std::string training_refuses(const std::string& cmd, std::map<std::string, std::string>& req) {
     static const std::set<std::string> never = {"station_backup", "station_restore", "cipher_install", "cipher_remove",
-                                                "settings_set", "settings_reset",
+                                                "settings_set", "settings_reset", "audio_gain_set",
                                                 // gale-key keys the real station's radio, never practice traffic
                                                 "key_prepare", "standing_prepare", "key_confirm", "key_cancel",
                                                 "standing_off", "key_status"};

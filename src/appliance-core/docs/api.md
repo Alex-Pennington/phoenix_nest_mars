@@ -1647,6 +1647,15 @@ it has. None of them transmits.
 Refused by the core, before anything is sent: a bad window or seconds, an
 empty or malformed channel name, no scanner to ask.
 
+### audio_gain_get and audio_gain_set
+
+`audio_gain_get {direction}` reads the station mixer's capture or playback gain.
+`audio_gain_set {direction, percent}` requests a whole percent from 0 to 100.
+The controller selects the configured mixer control. It returns `{ok:true,
+levels:[...]}` with the applied per-channel percentages, or the core returns
+`{ok:false,error}` with the reason for refusal. A successful set is saved by
+the controller's audio service for restoration. Training refuses mixer changes.
+
 ### scanner_trim
 
 `{"cmd":"scanner_trim","on":"Y"}` (or `"N"`; `true`/`false` too) turns the
