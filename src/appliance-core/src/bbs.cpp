@@ -810,7 +810,9 @@ void Engine::command(const Held& m, const std::string& text, bool enciphered) {
     Settings s = load();
     acp201::Chat c;
     if (!acp201::parse(text, c, nullptr)) return;
-    const std::string me = core_.station();
+    // The answer is from the address the command came in on (process() takes
+    // only a command to an address of ours), never the station-wide call.
+    const std::string me = strip_cm(first_word_of(c.to));
     const std::string req = strip_cm(c.from);
     std::string words = upper(trim(c.text));
     bool comp = false;
@@ -1251,9 +1253,14 @@ void Engine::process(const std::string& id) {
         return;
     }
     Settings s = load();
-    const std::string me = core_.station();
+    // A machine command's address: any address of ours (the station's call,
+    // or a service's own) with -CM.
+    auto to_our_cm = [&](const std::string& w) {
+        const std::string u = upper(w);
+        return u.size() > 3 && u.compare(u.size() - 3, 3, kSuffix) == 0 && core_.is_own_address(strip_cm(u));
+    };
 
-    // A machine command: an ACP 201 line to our call with -CM.
+    // A machine command: an ACP 201 line to an address of ours with -CM.
     std::string text = h.body;
     bool enciphered = false;
     if (auto c = core_.clear(id)) {
@@ -1290,7 +1297,7 @@ void Engine::process(const std::string& id) {
                     // The compose form won't take "//" in text, so a command
                     // written there uses single slashes:
                     // "AAM499-CM DE AAR9AA / QRU / 1737Z K".
-                    if (upper(first_word_of(t)) == me + kSuffix && t.find("//") == std::string::npos) {
+                    if (to_our_cm(first_word_of(t)) && t.find("//") == std::string::npos) {
                         std::string n;
                         for (size_t k = 0; k < t.size(); ++k) {
                             if (t[k] == '/' && k > 0 && k + 1 < t.size() && t[k - 1] == ' ' && t[k + 1] == ' ')
@@ -1305,7 +1312,7 @@ void Engine::process(const std::string& id) {
                 }
         }
         acp201::Chat c;
-        if (h.state == "received" && acp201::parse(first, c, nullptr) && upper(first_word_of(c.to)) == me + kSuffix &&
+        if (h.state == "received" && acp201::parse(first, c, nullptr) && to_our_cm(first_word_of(c.to)) &&
             c.kind != acp201::Kind::Receipt) {
             if (!s.machine_mode) {
                 core_.note("BBS: machine command from " + strip_cm(c.from) + " not answered: machine mode is off");
@@ -1355,7 +1362,7 @@ void Engine::process(const std::string& id) {
             qsls_.push_back({id, to, line, std::chrono::steady_clock::now() + std::chrono::milliseconds(s.ack_delay_ms)});
         }
     }
-    if (s.routing && h.src != me) {
+    if (s.routing && !core_.is_own_address(h.src)) {  // never route our own
         if (!held_for(h, s, guard())) return;
         auto rs = rules();
         if (auto r = rule_for(h, rs, s)) route_one(h, *r, s, false);

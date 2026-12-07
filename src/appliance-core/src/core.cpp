@@ -2466,7 +2466,8 @@ void Core::plain_unit(const std::string& raw, bool complete) {
 
 // ---- ACP 127 handling: orderwire, handling times, expiry, raw receive log, files ----
 
-bool Core::orderwire(const std::string& to, const std::string& text, std::string* error) {
+bool Core::orderwire(const std::string& to, const std::string& text, std::string* error,
+                     const std::string& service) {
     std::string dst = to.empty() ? std::string(kBroadcast) : to;
     if (!is_broadcast(dst) && !valid_station(dst)) return refuse(error, "station must be 1-16 characters of A-Z, 0-9 or '-'");
     if (text.empty()) return refuse(error, "orderwire is empty");
@@ -2475,16 +2476,28 @@ bool Core::orderwire(const std::string& to, const std::string& text, std::string
         if (c == '\r' || c == '\n' || static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E)
             return refuse(error, "orderwire is one line of printable text");
     std::lock_guard<std::mutex> g(mu_);
+    // From this station's address in the orderwire's service, never the
+    // station-wide call (submit; docs/api.md, Services, "Each service's
+    // address on a send"). Its service: the one named, else the book's for
+    // the station it goes to, else the one this station receives in.
+    Route rt = route_for(service, dst);
+    if (!rt.ok && service.empty() && !rt.no_table && !rx_service_.empty()) rt = route_for(rx_service_, dst);
+    if (!rt.ok) return refuse(error, "orderwire " + rt.refusal);
+    std::string why_no_address;
+    const std::string me = service_address(rt.service, &why_no_address);
+    if (me.empty()) return refuse(error, "orderwire refused: " + why_no_address);
     Answer a;
     a.f.type = FrameType::Ack;
     a.f.id = "OW-" + std::to_string(++orderwire_seq_);
-    a.f.src = cfg_.station;
+    a.f.src = me;
+    a.world = rt.service;
     a.f.dst = dst;
     a.f.prec = 'Z';
     a.raw = text;
     a.orderwire = true;
     acks_.push_back(a);
-    log("", "orderwire to " + dst + " queued" + (emcon_ ? " (EMCON is on: it waits)" : ""));
+    log("", "orderwire to " + dst + " queued, from " + me + " in the " + rt.service + " service" +
+                (emcon_ ? " (EMCON is on: it waits)" : ""));
     return true;
 }
 

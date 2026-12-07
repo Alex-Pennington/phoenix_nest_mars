@@ -14,8 +14,11 @@
 //   - MARS, CP chat (plain): the chat and CP's ack|ID;
 //   - amateur, plain ACP 127: the message and the receipt (amateur sends no
 //     automatic ACKs).
-// A never answers under its call.
+// A never answers under its call: nor does its BBS machine answer a command
+// sent to its MARS address, nor does its orderwire go out under the call. An
+// orderwire in a service with no address of its own is refused.
 #include "../src/api_server.h"
+#include "../src/bbs.h"
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
@@ -75,6 +78,11 @@ static JsonValue msg(Core& c, const std::string& id) {
 static std::string state_of(Core& c, const std::string& id) {
     auto m = c.get(id);
     return m ? m->state : "";
+}
+static bool logged(Core& c, const std::string& part) {
+    for (auto& ev : c.events(0, 100000))
+        if (has(ev.text, part)) return true;
+    return false;
 }
 static void dump(const char* who, Core& c) {
     for (auto& ev : c.events(0, 100000)) std::cerr << "  " << who << " " << ev.msg_id << ": " << ev.text << "\n";
@@ -262,6 +270,39 @@ int main() {
         const std::string achat = str(r, "id");
         CHECK(a.get(achat) && a.get(achat)->src == a_mars);
         CHECK(wait_for([&] { return state_of(a, achat) == "acked"; }));
+
+        // A BBS machine command to A's MARS address with -CM: A's machine
+        // takes it as its own and answers from that address, never the call.
+        {
+            bbs::Engine& bbs_a = bbs::engine(a);
+            r = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"commands_ct_only", "false"},
+                         {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}});
+            CHECK(flag(r, "machine_mode"));
+            const std::string cmd = a_mars + "-CM DE " + kM.call + " // VER // 1200Z K";
+            CHECK(!m.submit(a_mars, 'R', cmd, &e, SendOpts::in("mars")).empty());
+            std::string ans;
+            const bool answered = wait_for([&] {
+                bbs_a.pump();
+                for (auto& x : a.list(500))
+                    if (x.direction == "out" && x.dst == kM.call && has(x.body, bbs::kVersion)) ans = x.id;
+                return !ans.empty();
+            });
+            CHECK(answered);
+            if (!answered) dump("A", a);
+            auto ar = a.get(ans);
+            CHECK(ar && ar->src == a_mars);
+            CHECK(ar && has(ar->body, "DE " + a_mars + "-CM") && !has(ar->body, kA.call));
+            if (ar) std::cerr << "  machine answer: " << ar->body << "\n";
+        }
+
+        // An orderwire goes out under A's MARS address: in the service named,
+        // and with none named, to ALL, in the service A receives in.
+        r = call(a, {{"cmd", "orderwire"}, {"to", kM.call}, {"text", "QRV"}, {"service", "mars"}});
+        CHECK(flag(r, "ok"));
+        CHECK(logged(a, "orderwire to " + kM.call + " queued, from " + a_mars + " in the mars service"));
+        r = call(a, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
+        CHECK(flag(r, "ok"));
+        CHECK(logged(a, "orderwire to ALL queued, from " + a_mars + " in the mars service"));
         a.stop();
         m.stop();
     }
@@ -290,8 +331,26 @@ int main() {
         auto [h1, h1_at_a] = send_in(h, a, "amateur", kH.call, a_am, "0032", "AMATEUR FROM H");
         k_at(a, h1_at_a, a_am, kA.call);
         receipted(h, a, h1, a_am);
+
+        // An orderwire to ALL, no service named: the service A receives in,
+        // from A's address there.
+        JsonValue r = call(a, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
+        CHECK(flag(r, "ok"));
+        CHECK(logged(a, "orderwire to ALL queued, from " + a_am + " in the amateur service"));
         a.stop();
         h.stop();
+    }
+
+    // ---- an orderwire in a service with no address of its own: refused ----
+    {
+        // Its identity file holds no address; the call never stands in.
+        static const Station kX{"TEST-RXX", {{"amateur", ""}}};
+        Core x(config(dir, kX, "amateur"), std::make_unique<LoopbackModem>(0));
+        x.set_services(amateur_only);
+        CHECK(x.service_address("amateur").empty());
+        JsonValue r = call(x, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
+        CHECK(!flag(r, "ok") && has(str(r, "error"), "no address of its own"));
+        if (flag(r, "ok")) std::cerr << "  orderwire with no address was taken\n";
     }
 
     fs::remove_all(dir);

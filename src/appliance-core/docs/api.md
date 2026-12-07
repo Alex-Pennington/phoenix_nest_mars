@@ -541,6 +541,8 @@ greybeard-ale's `tools/services.py` refuses it.
   | the ACP 126 call-up's DE (`net_callup`) | the call-up's service |
   | the ACK a station sends back for a frame | the address the frame was sent to |
   | CP's `ack\|ID` and `nack\|ID` for a CP chat | the address the chat was sent to |
+  | an orderwire's source (`orderwire`) | the address of its service: `service` if given, else the book's for the station it goes to, else the service this station receives in |
+  | a BBS machine command's answer (its `DE`) | the address the command was sent to |
   | the QSL receipt's from and receiving station (`qsl` with `send=Y`, and the BBS's automatic QSL) | the address of the service the receipt goes in, the message's own |
 
   The address comes from the service's table:
@@ -2647,7 +2649,12 @@ More in docs/cp-link.md, "ACP 127 handling".
 
 `{"cmd":"orderwire","to":"STA-B","text":"QSL QRU"}` → `{"ok":true}`: one
 line of printable text, at most 512 characters, sent as typed ahead of
-traffic. No `to` means ALL. The log says `orderwire to STA-B: QSL QRU`.
+traffic. No `to` means ALL. It goes in `service` if given, else the service
+of the station it goes to in the book, else the service this station
+receives in, from this station's address there (Services, "Each service's
+address on a send"); a crossing, or a service with no address of its own, is
+refused. The log says `orderwire to STA-B queued, from <address> in the S
+service`, then `orderwire to STA-B: QSL QRU`.
 
 `{"cmd":"rx_raw","limit":4000}` → `{"ok":true,"text":"== 2026-11-24T04:10:00Z 20 bytes\nSTA-B DE STA-C QRV\n..."}`:
 the end of today's raw receive log, non-printing bytes as dots. Empty when
@@ -2723,11 +2730,13 @@ nothing by itself.
 
 ### Machine commands
 
-Another station sends an ACP 201 line to this call with `-CM`:
+Another station sends an ACP 201 line to an address of this station's (its
+call, or a service's own address) with `-CM`:
 `AAM499-CM DE AAR9AA // QRU // 1737Z K`. Enciphered, it is a codress message
 whose text starts with that line; the compose form takes no `//`, so single
 slashes (`AAM499-CM DE AAR9AA / QRU / 1737Z K`) are read the same. The answer
-goes to the sender as one block: `HHMMZ`, `DE <call>-CM`, the lines, `AR`.
+goes to the sender as one block: `HHMMZ`, `DE <address>-CM` (the address the
+command was sent to), the lines, `AR`.
 
 - `VER`: `VER PNA MESSAGE CORE BBS 1`.
 - `QRU [pattern,...]`: what is held here for those calls or RIs (default: the
