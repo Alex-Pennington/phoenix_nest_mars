@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read, set, or restore only the radio head's configured mixer controls."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/usr/local/lib/greybeard-ale")
+from audio_levels import Mixer, SavedLevel
+
+
+def ptt_low(pin):
+    if not re.fullmatch(r"[0-9]+", pin):
+        return False
+    reply = subprocess.check_output(["pinctrl", "get", pin], text=True, stderr=subprocess.PIPE, timeout=1)
+    return bool(re.search(r"\|\s*lo\s*//", reply))
+
+
+def gain(request, settings, state, tx_lock, *, restore=False):
+    direction = request.get("direction")
+    if direction not in ("capture", "playback"):
+        return {"ok": False, "reason": "invalid mixer direction"}
+    prefix = f"DRAWS_{direction.upper()}_MIXER_"
+    card, control = settings.get(prefix + "CARD"), settings.get(prefix + "CONTROL")
+    path = state / f"{direction}.json"
+    if restore and not path.exists():
+        return {"ok": True, "levels": None}
+    if not card or not control:
+        return {"ok": False, "reason": f"no radio-head {direction} mixer configured"}
+    try:
+        mixer = Mixer(card, control, direction)
+        if not restore and "percent" not in request:
+            return {"ok": True, "levels": mixer.read()}
+        with tx_lock.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"ok": False, "reason": "radio head busy"}
+            if not all(ptt_low(settings.get(f"PTT_GPIO_{side}", "")) for side in ("LEFT", "RIGHT")):
+                return {"ok": False, "reason": "radio-head PTT must be confirmed off"}
+            saved = SavedLevel(path, mixer)
+            levels = saved.restore() if restore else saved.set_percent(request["percent"])
+        return {"ok": True, "levels": levels}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "reason": f"radio-head mixer failed ({type(exc).__name__})"}
+
+
+def read_settings(path):
+    settings = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key.isascii() and re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            settings[key] = value.strip().strip('"').strip("'")
+    return settings
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--restore", choices=("capture", "playback"))
+    args = parser.parse_args()
+    try:
+        request = {"direction": args.restore} if args.restore else json.loads(sys.stdin.readline(256))
+        if not isinstance(request, dict):
+            raise ValueError("expected a mixer request object")
+        settings = read_settings(Path(os.environ.get("DRAWS_ENV", "/etc/draws-station/station.env")))
+        result = gain(request, settings, Path("/var/lib/draws-gain"),
+                      Path(os.environ.get("DRAWS_LOCK", "/run/lock/draws-tx.lock")),
+                      restore=args.restore is not None)
+    except (OSError, ValueError):
+        result = {"ok": False, "reason": "invalid mixer request or radio-head settings"}
+    print(json.dumps(result))
+    return 1 if args.restore and not result["ok"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
