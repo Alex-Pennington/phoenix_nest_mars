@@ -810,7 +810,9 @@ void Engine::command(const Held& m, const std::string& text, bool enciphered) {
     Settings s = load();
     acp201::Chat c;
     if (!acp201::parse(text, c, nullptr)) return;
-    const std::string me = core_.station();
+    // The answer is from the address the command came in on (process() takes
+    // only a command to an address of ours), never the station-wide call.
+    const std::string me = strip_cm(first_word_of(c.to));
     const std::string req = strip_cm(c.from);
     std::string words = upper(trim(c.text));
     bool comp = false;
@@ -1251,9 +1253,14 @@ void Engine::process(const std::string& id) {
         return;
     }
     Settings s = load();
-    const std::string me = core_.station();
+    // A machine command's address: any address of ours (the station's call,
+    // or a service's own) with -CM.
+    auto to_our_cm = [&](const std::string& w) {
+        const std::string u = upper(w);
+        return u.size() > 3 && u.compare(u.size() - 3, 3, kSuffix) == 0 && core_.is_own_address(strip_cm(u));
+    };
 
-    // A machine command: an ACP 201 line to our call with -CM.
+    // A machine command: an ACP 201 line to an address of ours with -CM.
     std::string text = h.body;
     bool enciphered = false;
     if (auto c = core_.clear(id)) {
@@ -1290,7 +1297,7 @@ void Engine::process(const std::string& id) {
                     // The compose form won't take "//" in text, so a command
                     // written there uses single slashes:
                     // "AAM499-CM DE AAR9AA / QRU / 1737Z K".
-                    if (upper(first_word_of(t)) == me + kSuffix && t.find("//") == std::string::npos) {
+                    if (to_our_cm(first_word_of(t)) && t.find("//") == std::string::npos) {
                         std::string n;
                         for (size_t k = 0; k < t.size(); ++k) {
                             if (t[k] == '/' && k > 0 && k + 1 < t.size() && t[k - 1] == ' ' && t[k + 1] == ' ')
@@ -1305,7 +1312,7 @@ void Engine::process(const std::string& id) {
                 }
         }
         acp201::Chat c;
-        if (h.state == "received" && acp201::parse(first, c, nullptr) && upper(first_word_of(c.to)) == me + kSuffix &&
+        if (h.state == "received" && acp201::parse(first, c, nullptr) && to_our_cm(first_word_of(c.to)) &&
             c.kind != acp201::Kind::Receipt) {
             if (!s.machine_mode) {
                 core_.note("BBS: machine command from " + strip_cm(c.from) + " not answered: machine mode is off");
@@ -1322,30 +1329,40 @@ void Engine::process(const std::string& id) {
     if (h.state == "received" && s.machine_mode && s.ack == "auto" && id.compare(0, 6, "PLAIN-") == 0) {
         acp201::Chat r;
         std::string to = s.ack_to.empty() ? strip_cm(rm.originator.empty() ? h.src : rm.originator) : s.ack_to;
+        // From this station's address in the service the QSL goes in (the
+        // message's, as answer() sends it), never the station-wide call: the
+        // far end matches the receipt against the address its message went to.
+        std::string qsl_svc = msg_service(id);
+        if (qsl_svc.empty()) qsl_svc = core_.call_service(strip_cm(to));
+        std::string why_no_address;
+        const std::string qme = qsl_svc.empty() ? std::string() : core_.service_address(qsl_svc, &why_no_address);
         int64_t now = clock_();
         std::time_t tt = static_cast<std::time_t>(now);
         std::tm tm{};
         gmtime_r(&tt, &tm);
         r.to = to + kSuffix;
-        r.from = me + kSuffix;
+        r.from = qme + kSuffix;
         r.kind = acp201::Kind::Receipt;
         r.prec = rm.prec ? rm.prec : h.prec;
         r.receipt_of = rm.originator.empty() ? h.src : rm.originator;
         r.receipt_serial = rm.serial.empty() ? "0" : rm.serial;
         r.receipt_time = rm.time_filed;
-        r.receipt_by.push_back(me);
+        r.receipt_by.push_back(qme);
         for (auto& gd : guard()) r.receipt_by.push_back(gd);
         r.hour = tm.tm_hour;
         r.minute = tm.tm_min;
         std::string err;
-        std::string line = acp201::build(r, &err);
-        if (line.empty()) {
+        std::string line = qme.empty() ? std::string() : acp201::build(r, &err);
+        if (qme.empty()) {
+            core_.note("BBS: no QSL for " + id + ": " +
+                       (qsl_svc.empty() ? std::string("it has no service") : why_no_address));
+        } else if (line.empty()) {
             core_.note("BBS: no QSL for " + id + ": " + err);
         } else {
             qsls_.push_back({id, to, line, std::chrono::steady_clock::now() + std::chrono::milliseconds(s.ack_delay_ms)});
         }
     }
-    if (s.routing && h.src != me) {
+    if (s.routing && !core_.is_own_address(h.src)) {  // never route our own
         if (!held_for(h, s, guard())) return;
         auto rs = rules();
         if (auto r = rule_for(h, rs, s)) route_one(h, *r, s, false);

@@ -3369,7 +3369,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     }
     if (cmd == "orderwire") {
         std::string err;
-        if (!core.orderwire(req["to"], req["text"], &err)) return error_reply(err);
+        if (!core.orderwire(req["to"], req["text"], &err, req["service"])) return error_reply(err);
         JsonWriter w;
         w.begin_object().field("ok", true).end_object();
         return w.str();

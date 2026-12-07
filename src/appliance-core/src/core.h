@@ -360,8 +360,11 @@ public:
 
     // Orderwire: operator-to-operator text, sent as typed with no frame, no
     // serial and no ack, ahead of traffic. Not kept as a message; the log
-    // holds it. Held by EMCON like everything else.
-    bool orderwire(const std::string& to, const std::string& text, std::string* error);
+    // holds it. Held by EMCON like everything else. It goes in `service`, else
+    // the service of the station it goes to in the book, else the service this
+    // station receives in, and from this station's address in that service.
+    bool orderwire(const std::string& to, const std::string& text, std::string* error,
+                   const std::string& service = "");
     // The end of today's raw receive log, at most max bytes, non-printing
     // bytes as dots. Empty when there is no raw log.
     std::string raw_rx_tail(size_t max);
