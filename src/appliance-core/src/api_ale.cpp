@@ -121,16 +121,21 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     std::string why;
     if (!read_status(gk, st, &why)) return err(why + "; not prepared");
     if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    // Each LQA option is Y or N, as the kiosk sends every flag (gale-web core/api.ts encode), or true or false.
+    bool chosen[2] = {false, false};
+    int n = 0;
     for (const char* option : {"lqa_poll", "lqa_select"}) {
         const auto it = req.find(option);
+        bool& on = chosen[n++];
         if (it == req.end()) continue;
-        if (it->second != "true" && it->second != "false")
-            return err(std::string(option) + " must be true or false");
-        if (it->second == "true" && !bool_of(*member(st, "ale"), option))
+        if (it->second == "Y" || it->second == "true") on = true;
+        else if (it->second != "N" && it->second != "false")
+            return err(std::string(option) + " must be Y or N");
+        if (on && !bool_of(*member(st, "ale"), option))
             return err(std::string(option) + " is unavailable on this station");
     }
-    const bool poll = req["lqa_poll"] == "true";
-    const bool select = req["lqa_select"] == "true";
+    const bool poll = chosen[0];
+    const bool select = chosen[1];
     if (select && !req["channel"].empty())
         return err("choose either an explicit channel or LQA selection");
     // The channel the call goes on. The operator may pick one of the service's channels (BOOK's pick; the

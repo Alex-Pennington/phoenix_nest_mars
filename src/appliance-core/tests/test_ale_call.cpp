@@ -236,6 +236,18 @@ int main() {
             const auto claim = parsed(poll_ctl->last("claim"));
             CHECK(str(claim, "channel") == "RANKED" && bl(claim, "lqa_poll"));
         }
+        // The kiosk sends each flag Y or N (gale-web core/api.ts encode): the same prepare; anything else refused.
+        {
+            poll_ctl->replies["ale_lqa_channel"] = R"({"ok":true,"channel":"RANKED","ranked":true})";
+            auto y = parsed(api(*poll_core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","lqa_select":"Y","lqa_poll":"Y"})"));
+            const auto ys = sub(y, "confirm");
+            CHECK(okv(y) && str(ys, "channel") == "RANKED" && bl(ys, "lqa_poll") && bl(ys, "lqa_select"));
+            if (okv(y)) CHECK(okv(parsed(api(*poll_core, R"({"cmd":"ale_call_cancel","prepare_id":")" + str(y, "prepare_id") + R"("})"))));
+            auto n = parsed(api(*poll_core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","lqa_poll":"N"})"));
+            CHECK(okv(n) && !bl(sub(n, "confirm"), "lqa_poll"));
+            if (okv(n)) CHECK(okv(parsed(api(*poll_core, R"({"cmd":"ale_call_cancel","prepare_id":")" + str(n, "prepare_id") + R"("})"))));
+            CHECK(!okv(parsed(api(*poll_core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","lqa_poll":"maybe"})"))));
+        }
     }
 
     // ---- Its y: only ale_call_confirm, only with Y, not sooner than 0.5 s,
