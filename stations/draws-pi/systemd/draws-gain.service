@@ -1,0 +1,19 @@
+[Unit]
+Description=Restore the 857Draws radio head's saved mixer levels
+Requires=draws-ptt-safe.service
+After=sound.target draws-ptt-safe.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=draws
+Group=audio
+StateDirectory=draws-gain
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/draws-audio-gain --restore capture
+ExecStart=/usr/local/bin/draws-audio-gain --restore playback
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/lock

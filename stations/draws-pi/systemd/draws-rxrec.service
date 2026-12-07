@@ -3,6 +3,9 @@ Description=DRAWS receive recorder (port from station.env, 8 kHz mono files)
 After=sound.target draws-ptt-safe.service
 Wants=draws-ptt-safe.service
 
+Requires=draws-gain.service
+After=draws-gain.service
+
 [Service]
 User=draws
 Group=audio

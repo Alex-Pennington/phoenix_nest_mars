@@ -606,6 +606,7 @@ list.
 | `config/gpsd` and `config/chrony-draws.conf` | GPS and PPS time |
 | `alsa/asound.conf` | named devices for both ports, with dmix and dsnoop |
 | `alsa/yaesu-data.amixer` | starting codec levels for the 817/857/897 DATA jack, fed to `amixer -s` |
+| `bin/draws-audio-gain` and `systemd/draws-gain.service` | read and save mixer controls for RADIO, then restore them at audio startup |
 | `bin/draws-ptt` | key, unkey or show the PTT line; `on` only while the operator's DUMMY LOAD attestation in tx-enabled holds (through `draws-txwav --check`; `on --checked` skips this second check only under the tx lock, for an ALE answer), `off` always |
 | `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit; only while the operator's DUMMY LOAD attestation in tx-enabled holds (`--check` tests it alone); plays through the held player, else aplay |
 | `bin/draws-txplay` | the transmit device held open, playing silence; plays each file `draws-txwav` hands it, and says when it started |
@@ -685,3 +686,15 @@ On saga as `~/msc-handoff/manuals/yaesu_ft-857d_operating-manual.pdf`.
 
 [9] Raspberry Pi Ltd, *utils* repository, `pinctrl/pinctrl.c`, commit
 cf42db188fda. BSD-3-Clause. https://github.com/raspberrypi/utils
+
+### Mixer gain from the kiosk
+
+In the radio head's station file, set `DRAWS_CAPTURE_MIXER_CARD` and
+`DRAWS_CAPTURE_MIXER_CONTROL` for the receive input and
+`DRAWS_PLAYBACK_MIXER_CARD` and `DRAWS_PLAYBACK_MIXER_CONTROL` for transmit drive.
+Use the stable ALSA card ID and the corresponding simple mixer control name,
+with its index after a comma if needed. The RADIO screen shows each channel's
+current percentage and asks before changing a level. Changes use the existing
+transmit lock and require both PTT lines to read low. The radio head saves the
+last applied request for each control in its service state directory and restores
+it before starting the audio services.

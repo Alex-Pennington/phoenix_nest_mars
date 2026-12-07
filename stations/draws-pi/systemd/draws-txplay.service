@@ -6,6 +6,9 @@ Description=857Draws unit: the transmit audio device held open, playing silence 
 After=sound.target draws-ptt-safe.service
 Wants=draws-ptt-safe.service
 
+Requires=draws-gain.service
+After=draws-gain.service
+
 [Service]
 User=draws
 Group=audio

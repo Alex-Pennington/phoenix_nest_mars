@@ -8,6 +8,9 @@ After=gpsd.service network-online.target sound.target draws-ptt-safe.service
 # Wants= starts it whenever this unit starts or restarts, and draws-rtp itself never opens the DAC.
 Wants=draws-txplay.service
 
+Requires=draws-gain.service
+After=draws-gain.service
+
 [Service]
 User=draws
 Group=audio

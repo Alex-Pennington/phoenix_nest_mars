@@ -14,6 +14,19 @@ HERE = Path(__file__).resolve().parents[1]
 
 
 class GainTest(unittest.TestCase):
+    def test_audio_units_wait_for_saved_gain_restore(self):
+        units = HERE / "systemd"
+        restore = (units / "draws-gain.service").read_text()
+        self.assertIn("After=sound.target draws-ptt-safe.service", restore)
+        self.assertIn("StateDirectory=draws-gain", restore)
+        self.assertIn("ExecStart=/usr/local/bin/draws-audio-gain --restore capture", restore)
+        self.assertIn("ExecStart=/usr/local/bin/draws-audio-gain --restore playback", restore)
+        for name in ("draws-rtpsend", "draws-rxrec", "draws-txplay"):
+            with self.subTest(unit=name):
+                unit = (units / f"{name}.service").read_text()
+                self.assertIn("Requires=draws-gain.service", unit)
+                self.assertIn("After=draws-gain.service", unit)
+
     def test_gain_refuses_busy_or_uncertain_ptt_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
