@@ -91,6 +91,32 @@ private:
 
 std::string err_of(const pna::JsonValue& v) { return str(v, "error"); }
 
+// The keys of a row against the contract's type (api/core-api.json): the same set, no more and no fewer.
+bool keys_are(const pna::JsonValue& row, const char* type) {
+    std::ifstream f(std::string(PNA_SOURCE_DIR) + "/api/core-api.json");
+    std::stringstream text;
+    text << f.rdbuf();
+    pna::JsonValue contract;
+    if (!pna::parse_json(text.str(), contract)) return false;
+    const pna::JsonValue* types = contract.get("types");
+    const pna::JsonValue* ty = types ? types->get(type) : nullptr;
+    const pna::JsonValue* fields = ty ? ty->get("fields") : nullptr;
+    if (!fields || !fields->is_object() || !row.is_object()) return false;
+    bool same = fields->obj.size() == row.obj.size();
+    for (auto& [k, x] : row.obj)
+        if (!fields->get(k)) {
+            std::printf("a row writes %s, which %s does not list\n", k.c_str(), type);
+            same = false;
+        }
+    return same;
+}
+
+// A number the row holds at k, or -1 (null, or none).
+double code_of(const pna::JsonValue* row, const char* k) {
+    const pna::JsonValue* x = row && row->is_object() ? row->get(k) : nullptr;
+    return x && x->type == pna::JsonValue::Type::Number ? x->n : -1;
+}
+
 struct Clock {
     std::atomic<double> t{1000.0};
     void add(double s) { t = t.load() + s; }
@@ -379,6 +405,59 @@ int main() {
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         CHECK(str(v.get("calls")->arr[0], "state") == "failed" && str(v.get("calls")->arr[0], "why") == "no response");
         CHECK(str(v.get("calls")->arr[0], "at").empty());  // an outcome with no at: none
+        CHECK(v.get("calls")->arr[0].get("lqa") && v.get("calls")->arr[0].get("lqa")->type == pna::JsonValue::Type::Null);
+        // An individual LQA poll (greybeard-ale #147): state polled, with its measurement both ways from the polled
+        // outcome, as the contract's AleLqa; a code of 31 (no measurement) or one past 30 reads null.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","channel":"PRAC-SEND","role":"caller","result":"polled",)"
+            R"("why":"","at":"2099-12-31T15:03:00Z","lqa":{"rx":"3/21","tx":"31/40"}}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        {
+            const pna::JsonValue& c0 = v.get("calls")->arr[0];
+            CHECK(str(c0, "state") == "polled" && str(c0, "channel") == "PRAC-SEND");
+            const pna::JsonValue* q = c0.get("lqa");
+            CHECK(q && q->is_object() && keys_are(*q, "AleLqa"));
+            CHECK(code_of(q, "rx_ber") == 3 && code_of(q, "rx_sinad") == 21);
+            CHECK(q && q->get("tx_ber") && q->get("tx_ber")->type == pna::JsonValue::Type::Null);
+            CHECK(q && q->get("tx_sinad") && q->get("tx_sinad")->type == pna::JsonValue::Type::Null);
+            CHECK(keys_are(c0, "AleCallState"));
+        }
+        // A polled outcome with no measurement: polled, lqa null. A linked outcome that carries lqa: none shown.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-1a2b","to":"STAB1","service":"amateur","result":"polled","why":""}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        CHECK(str(v.get("calls")->arr[0], "state") == "polled");
+        CHECK(v.get("calls")->arr[0].get("lqa") && v.get("calls")->arr[0].get("lqa")->type == pna::JsonValue::Type::Null);
+        // The controller's LQA store (status.ale.lqa), passed through read only as ale.lqa: each entry with a
+        // service, a station and a channel, its measurement both ways (AleLqa) or failed; an entry missing any of
+        // the three is left out, and so is anything the contract does not list (its age).
+        {
+            std::string st = status();
+            st.insert(st.size() - 2,
+                      R"(,"lqa":[{"service":"amateur","to":"STAB1","channel":"PRAC-SEND","age_s":3.2,)"
+                      R"("rx":{"ber":2,"sinad":18},"tx":{"ber":4,"sinad":15}},)"
+                      R"({"service":"amateur","to":"STAB1","channel":"PRAC-OTHER","age_s":1.0,"failed":true},)"
+                      R"({"service":"amateur","to":"","channel":"PRAC-SEND","rx":{"ber":1,"sinad":1},"tx":{"ber":1,"sinad":1}}])");
+            ctl->replies["status"] = st;
+            v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+            const pna::JsonValue* store = sub(v, "ale").get("lqa");
+            CHECK(store && store->is_array() && store->arr.size() == 2);
+            if (store && store->is_array() && store->arr.size() == 2) {
+                const pna::JsonValue& e0 = store->arr[0];
+                CHECK(keys_are(e0, "AleLqaStored") && keys_are(store->arr[1], "AleLqaStored"));
+                CHECK(str(e0, "to") == "STAB1" && str(e0, "channel") == "PRAC-SEND" && !bl(e0, "failed"));
+                const pna::JsonValue* q = e0.get("lqa");
+                CHECK(code_of(q, "rx_ber") == 2 && code_of(q, "rx_sinad") == 18 && code_of(q, "tx_ber") == 4 &&
+                      code_of(q, "tx_sinad") == 15);
+                CHECK(str(store->arr[1], "channel") == "PRAC-OTHER" && bl(store->arr[1], "failed"));
+                CHECK(store->arr[1].get("lqa") && store->arr[1].get("lqa")->type == pna::JsonValue::Type::Null);
+            }
+            // No store from the controller: an empty list.
+            ctl->replies["status"] = status();
+            v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+            store = sub(v, "ale").get("lqa");
+            CHECK(store && store->is_array() && store->arr.empty());
+        }
         // Ended (released), with when the link ended (MAIN shows the drop and its time; MIL-STD-188-141B
         // A.5.5.3.5); and with no outcome at all, no time.
         ctl->replies["status"] = status("[]",
@@ -405,6 +484,9 @@ int main() {
             R"({"claim":"C-1a2b","to":"STAB1","service":"amateur","role":"caller","result":"failed","why":"no response"}])");
         v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
         const pna::JsonValue* ans = v.get("answers");
+        // Neither answer is a poll: no measurement on either.
+        if (ans && ans->arr.size() == 2)
+            for (auto& a : ans->arr) CHECK(a.get("lqa") && a.get("lqa")->type == pna::JsonValue::Type::Null);
         CHECK(ans && ans->arr.size() == 2 && str(ans->arr[0], "result") == "refused" && str(ans->arr[0], "from") == "STAC1");
         CHECK(contains(str(ans->arr[0], "why"), "no standing grant for ale"));
         // The channel it was answered on (MAIN shows the link's channel); none for a call not answered.
@@ -441,6 +523,19 @@ int main() {
                         if (!a.get(k)) std::printf("AleAnswer lists %s, which ale_calls' answers do not write\n", k.c_str());
                     CHECK(fields->obj.size() == a.obj.size());
                 }
+        }
+        // An LQA poll this station answered: result polled, with the measurement both ways as it reported it.
+        ctl->replies["status"] = status("[]",
+            R"([{"claim":"C-10","to":"STAC1","service":"amateur","channel":"PRAC-SEND","role":"called","result":"polled",)"
+            R"("why":"","at":"2099-12-31T15:04:00Z","lqa":{"rx":"5/12","tx":"6/10"}}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        ans = v.get("answers");
+        CHECK(ans && ans->arr.size() == 1);
+        if (ans && ans->arr.size() == 1) {
+            CHECK(str(ans->arr[0], "result") == "polled" && keys_are(ans->arr[0], "AleAnswer"));
+            const pna::JsonValue* q = ans->arr[0].get("lqa");
+            CHECK(code_of(q, "rx_ber") == 5 && code_of(q, "rx_sinad") == 12 && code_of(q, "tx_ber") == 6 &&
+                  code_of(q, "tx_sinad") == 10);
         }
         CHECK(ctl->acts() == 1);  // reads send nothing that acts
     }

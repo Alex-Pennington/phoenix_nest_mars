@@ -77,6 +77,42 @@ std::string terms_text(const JsonValue* x) {
     return out + "]";
 }
 
+// One way of an LQA measurement, as the controller gives it: "BER/SINAD" (an outcome's lqa) or {"ber":B,"sinad":S}
+// (its LQA store). Each a code 0 to 30 (MIL-STD-188-141B Table A-XIII; SINAD in dB), else -1: 31 is no measurement,
+// and anything else is not one.
+void lqa_way(const JsonValue* x, int& ber, int& sinad) {
+    ber = sinad = -1;
+    auto code = [](double v) { return std::isfinite(v) && v >= 0 && v <= 30 && v == std::floor(v) ? int(v) : -1; };
+    if (x && x->type == JsonValue::Type::String) {
+        int b = -1, s = -1;
+        char tail = 0;
+        if (std::sscanf(x->s.c_str(), "%d/%d%c", &b, &s, &tail) == 2) {
+            ber = code(b);
+            sinad = code(s);
+        }
+    } else if (x && x->is_object()) {
+        const JsonValue* b = x->get("ber");
+        const JsonValue* s = x->get("sinad");
+        if (b && b->type == JsonValue::Type::Number) ber = code(b->n);
+        if (s && s->type == JsonValue::Type::Number) sinad = code(s->n);
+    }
+}
+
+// The measurement both ways, as JSON text (the contract's AleLqa), from an object with rx and tx (an outcome's lqa,
+// or an LQA store entry): rx how this station heard the other, tx how the other heard this station; "null" when
+// there is no object.
+std::string lqa_text(const JsonValue* x) {
+    if (!x || !x->is_object()) return "null";
+    int v[4];
+    lqa_way(x->get("rx"), v[0], v[1]);
+    lqa_way(x->get("tx"), v[2], v[3]);
+    std::string out = "{";
+    const char* keys[4] = {"rx_ber", "rx_sinad", "tx_ber", "tx_sinad"};
+    for (int i = 0; i < 4; i++)
+        out += std::string(i ? "," : "") + "\"" + keys[i] + "\":" + (v[i] < 0 ? "null" : std::to_string(v[i]));
+    return out + "}";
+}
+
 std::string silence(const GaleKeyReply& r) {
     return "the station controller isn't answering: " +
            (r.reason.empty() ? std::string("no reply") : no_frequency(r.reason));
@@ -276,6 +312,7 @@ std::string cancel_reply(GaleKey& gk, std::map<std::string, std::string>& req) {
 void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
     std::string state, why, since, at;
     const JsonValue* reply = nullptr;
+    const JsonValue* outcome = nullptr;  // the outcome state is read from, when it is
     if (const JsonValue* ale = member(st, "ale"); ale && ale->is_object() && !p.claim.empty())
         if (const JsonValue* last = member(*ale, "last"); last && last->is_array())
             for (auto& e : last->arr)
@@ -300,6 +337,7 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
                         state = res == "released" ? "ended" : res;
                         why = str_of(e, "why");
                         at = str_of(e, "at");  // when the controller gave the outcome: the link's end, or the call's failure
+                        outcome = &e;
                         break;
                     }
     if (state.empty())
@@ -334,6 +372,8 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .raw("reply_unmeasured", terms_text(reply ? member(*reply, "reply_unmeasured") : nullptr))
         .raw("reply_tx_start_ms", ms_text(reply ? member(*reply, "reply_tx_start_ms") : nullptr))
         .raw("reply_rx_path_ms", ms_text(reply ? member(*reply, "reply_rx_path_ms") : nullptr))
+        // An LQA poll's measurement, both ways, from its polled outcome; null for any other state.
+        .raw("lqa", state == "polled" && outcome ? lqa_text(member(*outcome, "lqa")) : "null")
         .end_object();
 }
 
@@ -358,8 +398,25 @@ std::string calls_reply(Core& core, GaleKey& gk) {
         .field("lqa_poll", bool_of(a, "lqa_poll"))
         .field("lqa_select", bool_of(a, "lqa_select"))
         .field("service", str_of(a, "service"))
-        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st))
-        .end_object();
+        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st));
+    // The controller's LQA store (status.ale.lqa), read only: per service, station and channel label, its newest
+    // measurement both ways, or failed for a no-response outcome. BOOK's pick shows it beside each channel.
+    w.begin_array("lqa");
+    if (const JsonValue* store = member(a, "lqa"); store && store->is_array())
+        for (auto& e : store->arr) {
+            const std::string svc = str_of(e, "service"), to = str_of(e, "to"), channel = str_of(e, "channel");
+            if (svc.empty() || to.empty() || channel.empty()) continue;
+            const bool failed = bool_of(e, "failed");
+            w.begin_object()
+                .field("service", svc)
+                .field("to", to)
+                .field("channel", channel)
+                .field("failed", failed)
+                .raw("lqa", failed ? "null" : lqa_text(&e))
+                .end_object();
+        }
+    w.end_array();
+    w.end_object();
     w.begin_array("calls");
     for (auto& p : placed) write_state(w, p, st);
     w.end_array();
@@ -397,6 +454,8 @@ std::string calls_reply(Core& core, GaleKey& gk) {
             for (const char* k : {"answer_tx_ms", "answer_order_ms", "answer_gate_ms", "answer_send_ms", "answer_ptt_ms",
                                   "answer_play_ms", "answer_sum_ms", "answer_rx_ms"})
                 w.raw(k, ms_text(member(e, k)));
+            // An LQA poll this station answered: the measurement both ways, as it reported it; null otherwise.
+            w.raw("lqa", str_of(e, "result") == "polled" ? lqa_text(member(e, "lqa")) : "null");
             w.end_object();
         }
     w.end_array();
