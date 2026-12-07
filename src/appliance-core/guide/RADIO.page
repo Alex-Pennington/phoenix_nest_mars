@@ -28,6 +28,12 @@ at its own pace, between visits: the screen shows "order pending" until
 it has. Every hold and every recording ends by itself, after 15 minutes at
 most. None of them transmits: the scanner only listens.
 
+Receive gain and Transmit drive show the audio mixer's applied levels for
+each channel. To change a level, enter a whole percent, select Apply, and
+confirm with y. The card can round the requested level. The screen shows
+what it applied and the appliance saves the setting for restart. Playback
+gain changes require the keyer to confirm PTT is off.
+
 When the scanner isn't answering, the screen keeps what it last said, in
 grey, and orders can't be given.
 END
