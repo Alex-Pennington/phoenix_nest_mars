@@ -176,6 +176,12 @@ add_test(NAME test_check_service_tables COMMAND ${CMAKE_COMMAND}
   -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/services
   -DWORK=${CMAKE_CURRENT_BINARY_DIR}/check-service-tables
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_service_tables.cmake)
+# The test services (AFMARS, AMARS, ARS; greybeard-ale tests/make_test_services.py) load in the core too.
+add_test(NAME test_check_test_service_tables COMMAND ${CMAKE_COMMAND}
+  -DCORE=$<TARGET_FILE:appliance-core>
+  -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/test-services
+  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/check-test-service-tables
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_service_tables.cmake)
 
 add_dependencies(test_firststart appliance-core appliance-cli)
 # test_bbs_migrate starts and stops the real service.

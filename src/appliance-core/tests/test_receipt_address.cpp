@@ -1,21 +1,22 @@
 // Each service's address, end to end (docs/api.md, Services, "Each service's
 // address on a send"; core.cpp, submit: the source is the service's own
-// address, never a station-wide one). Test stations mirror the real shapes,
-// with made-up calls and addresses:
-//   - A, the two-service station: amateur and MARS, each with an address of
-//     its own, and a call that differs from both;
+// address, never a station-wide one). Two of the test services (greybeard-ale
+// tests/make_test_services.py; Alex, 2026-12-07: tests needing several
+// services use AMARS, AFMARS and ARS), with made-up calls and addresses:
+//   - A, the two-service station: AFMARS and ARS, each with an address of its
+//     own, and a call that differs from both;
 //   - its peers, one-service stations whose call is their address: one in
-//     MARS, one in amateur.
+//     AFMARS, one in ARS.
 // Both ways in each service, the message goes out under the sender's address
 // there, the far station takes it as its own, the far station's ACK and its
 // operator's QSL receipt come back from the far station's address in that
 // service, and the sender matches each one:
-//   - MARS, framed (PNA1): the message, its frame ACK, the receipt;
-//   - MARS, CP chat (plain): the chat and CP's ack|ID;
-//   - amateur, plain ACP 127: the message and the receipt (amateur sends no
-//     automatic ACKs).
+//   - AFMARS, framed (PNA1): the message, its frame ACK, the receipt;
+//   - AFMARS, CP chat (plain): the chat and CP's ack|ID;
+//   - ARS, plain ACP 127: the message and the receipt (its table allows no
+//     automatic sends, so no automatic ACKs).
 // A never answers under its call: nor does its BBS machine answer a command
-// sent to its MARS address, nor does its orderwire go out under the call. An
+// sent to its AFMARS address, nor does its orderwire go out under the call. An
 // orderwire in a service with no address of its own is refused.
 #include "../src/api_server.h"
 #include "../src/bbs.h"
@@ -94,28 +95,21 @@ static std::string acp127(const std::string& to, const std::string& de, const st
            to + "\r\nBT\r\nUNCLAS\r\n" + text + "\r\nBT\r\nNNNN\r\n";
 }
 
-// A copy of the fixture tables named in `only` (all when empty), mode 0644 as
-// the loader wants. mars_identity: the MARS table names an identity file, so
-// MARS has an address of its own; else MARS's address is the station's call.
-static std::shared_ptr<const Services> tables_in(const fs::path& dir, const std::vector<std::string>& only,
-                                                 bool mars_identity) {
+// The test services' tables, greybeard-ale tests/make_test_services.py's
+// output, kept apart from tests/fixtures/services so the tests that load every
+// table there are unchanged.
+static std::string test_service_tables_dir() { return std::string(PNA_SOURCE_DIR) + "/tests/fixtures/test-services"; }
+
+// A copy of the test-service tables named in `only` (all when empty), mode
+// 0644 as the loader wants.
+static std::shared_ptr<const Services> tables_in(const fs::path& dir, const std::vector<std::string>& only) {
     fs::create_directories(dir);
-    for (auto& e : fs::directory_iterator(test_services_source_dir())) {
+    for (auto& e : fs::directory_iterator(test_service_tables_dir())) {
         if (e.path().extension() != ".json") continue;
         const std::string stem = e.path().stem().string();
         if (!only.empty() && std::find(only.begin(), only.end(), stem) == only.end()) continue;
-        std::ifstream in(e.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        std::string t = ss.str();
-        if (stem == "mars" && mars_identity) {
-            const std::string from = "\"identity_file\": null", to = "\"identity_file\": \"mars/own_address.txt\"";
-            size_t p = t.find(from);
-            CHECK(p != std::string::npos);
-            if (p != std::string::npos) t.replace(p, from.size(), to);
-        }
         const fs::path out = dir / e.path().filename();
-        std::ofstream(out) << t;
+        fs::copy_file(e.path(), out, fs::copy_options::overwrite_existing);
         fs::permissions(out, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
                                  fs::perms::others_read);
     }
@@ -132,11 +126,15 @@ struct Station {
     std::string call;
     std::map<std::string, std::string> own;
 };
+// The services: FR, framed with automatic ACKs and machine answers allowed;
+// PL, plain with no automatic sends. Each address fits its table's
+// call_pattern.
+static const std::string FR = "afmars", PL = "ars";
 // The two-service station: neither address is its call.
-static const Station kA{"TEST-RXA", {{"amateur", "TEST-AMA"}, {"mars", "TEST-MRA"}}};
-// One-service peers: the call is the address.
-static const Station kM{"TEST-MRB", {}};                          // MARS: its table names no identity file
-static const Station kH{"TEST-AMB", {{"amateur", "TEST-AMB"}}};  // amateur: its identity file holds the call
+static const Station kA{"QQ9AAA1", {{"ars", "QQRAA1"}, {"afmars", "QQ2AAA1"}}};
+// One-service peers: their identity file holds the call, so the call is the address.
+static const Station kM{"QQ2MMM2", {{"afmars", "QQ2MMM2"}}};
+static const Station kH{"QQRHH2", {{"ars", "QQRHH2"}}};
 
 static CoreConfig config(const fs::path& dir, const Station& s, const std::string& rx_service) {
     CoreConfig c{s.call, (dir / (s.call + "-" + rx_service + ".db")).string(), 3, 1, true};
@@ -211,51 +209,51 @@ int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_ra_" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);
-    auto two = tables_in(dir / "svc-two", {}, true);
-    auto mars_only = tables_in(dir / "svc-mars", {"mars"}, false);
-    auto amateur_only = tables_in(dir / "svc-amateur", {"amateur"}, false);
-    CHECK(two && two->find("mars") && two->find("amateur"));
-    CHECK(mars_only && mars_only->find("mars") && !mars_only->find("amateur"));
-    CHECK(amateur_only && amateur_only->find("amateur") && !amateur_only->find("mars"));
-    if (!two || !mars_only || !amateur_only) return check::report("test_receipt_address");
-    const std::string a_mars = kA.own.at("mars"), a_am = kA.own.at("amateur");
+    auto two = tables_in(dir / "svc-two", {FR, PL});
+    auto fr_only = tables_in(dir / "svc-fr", {FR});
+    auto pl_only = tables_in(dir / "svc-pl", {PL});
+    CHECK(two && two->find(FR) && two->find(PL));
+    CHECK(fr_only && fr_only->find(FR) && !fr_only->find(PL));
+    CHECK(pl_only && pl_only->find(PL) && !pl_only->find(FR));
+    if (!two || !fr_only || !pl_only) return check::report("test_receipt_address");
+    const std::string a_fr = kA.own.at(FR), a_pl = kA.own.at(PL);
     std::string e;
 
-    // ---- MARS: A and its one-service peer M ----
+    // ---- FR (AFMARS): A and its one-service peer M ----
     {
         auto ma = std::make_unique<LoopbackModem>(0);
         auto mm = std::make_unique<LoopbackModem>(0);
         LoopbackModem::share({ma.get(), mm.get()});
-        Core a(config(dir, kA, "mars"), std::move(ma));
-        Core m(config(dir, kM, "mars"), std::move(mm));
+        Core a(config(dir, kA, FR), std::move(ma));
+        Core m(config(dir, kM, FR), std::move(mm));
         a.set_services(two);
-        m.set_services(mars_only);
+        m.set_services(fr_only);
         // A: two services, two addresses, neither its call. M: its call.
-        CHECK(a.service_address("mars") == a_mars && a.service_address("amateur") == a_am);
-        CHECK(a_mars != kA.call && a_am != kA.call);
-        CHECK(m.service_address("mars") == kM.call);
+        CHECK(a.service_address(FR) == a_fr && a.service_address(PL) == a_pl);
+        CHECK(a_fr != kA.call && a_pl != kA.call);
+        CHECK(m.service_address(FR) == kM.call);
         a.start();
         m.start();
 
         // A sends framed: M's ACK and M's receipt come back, and A matches each.
-        auto [a1, a1_at_m] = send_in(a, m, "mars", a_mars, kM.call, "0021", "MARS FROM A");
+        auto [a1, a1_at_m] = send_in(a, m, FR, a_fr, kM.call, "0021", "FR FROM A");
         CHECK(wait_for([&] { return state_of(a, a1) == "acked"; }));
         k_at(m, a1_at_m, kM.call, kM.call);
         receipted(a, m, a1, kM.call);
 
-        // M sends framed to A's MARS address: A's ACK and A's receipt, from
+        // M sends framed to A's FR address: A's ACK and A's receipt, from
         // that address, and M matches each.
-        auto [m1, m1_at_a] = send_in(m, a, "mars", kM.call, a_mars, "0022", "MARS FROM M");
+        auto [m1, m1_at_a] = send_in(m, a, FR, kM.call, a_fr, "0022", "FR FROM M");
         const bool m1_acked = wait_for([&] { return state_of(m, m1) == "acked"; });
         CHECK(m1_acked);
         if (!m1_acked) dump("M", m);
-        k_at(a, m1_at_a, a_mars, kA.call);
-        receipted(m, a, m1, a_mars);
+        k_at(a, m1_at_a, a_fr, kA.call);
+        receipted(m, a, m1, a_fr);
 
         // CP chat, plain both ways: each side's ack|ID comes back.
-        CHECK(a.set_link_format(kM.call, "plain", &e) && m.set_link_format(a_mars, "plain", &e));
-        JsonValue r = call(m, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", a_mars}, {"station", kM.call},
-                               {"text", "HOW COPY A"}, {"to_station", a_mars}});
+        CHECK(a.set_link_format(kM.call, "plain", &e) && m.set_link_format(a_fr, "plain", &e));
+        JsonValue r = call(m, {{"cmd", "send_chat"}, {"service", FR}, {"call", a_fr}, {"station", kM.call},
+                               {"text", "HOW COPY A"}, {"to_station", a_fr}});
         CHECK(flag(r, "ok") && str(r, "message").compare(0, 5, "chat|") == 0);
         const std::string mchat = str(r, "id");
         const bool mchat_acked = wait_for([&] { return state_of(m, mchat) == "acked"; });
@@ -264,22 +262,22 @@ int main() {
             dump("A", a);
             dump("M", m);
         }
-        r = call(a, {{"cmd", "send_chat"}, {"service", "mars"}, {"call", kM.call}, {"station", a_mars},
+        r = call(a, {{"cmd", "send_chat"}, {"service", FR}, {"call", kM.call}, {"station", a_fr},
                      {"text", "HOW COPY M"}, {"to_station", kM.call}});
         CHECK(flag(r, "ok"));
         const std::string achat = str(r, "id");
-        CHECK(a.get(achat) && a.get(achat)->src == a_mars);
+        CHECK(a.get(achat) && a.get(achat)->src == a_fr);
         CHECK(wait_for([&] { return state_of(a, achat) == "acked"; }));
 
-        // A BBS machine command to A's MARS address with -CM: A's machine
+        // A BBS machine command to A's FR address with -CM: A's machine
         // takes it as its own and answers from that address, never the call.
         {
             bbs::Engine& bbs_a = bbs::engine(a);
             r = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"commands_ct_only", "false"},
                          {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}});
             CHECK(flag(r, "machine_mode"));
-            const std::string cmd = a_mars + "-CM DE " + kM.call + " // VER // 1200Z K";
-            CHECK(!m.submit(a_mars, 'R', cmd, &e, SendOpts::in("mars")).empty());
+            const std::string cmd = a_fr + "-CM DE " + kM.call + " // VER // 1200Z K";
+            CHECK(!m.submit(a_fr, 'R', cmd, &e, SendOpts::in(FR)).empty());
             std::string ans;
             const bool answered = wait_for([&] {
                 bbs_a.pump();
@@ -290,53 +288,53 @@ int main() {
             CHECK(answered);
             if (!answered) dump("A", a);
             auto ar = a.get(ans);
-            CHECK(ar && ar->src == a_mars);
-            CHECK(ar && has(ar->body, "DE " + a_mars + "-CM") && !has(ar->body, kA.call));
+            CHECK(ar && ar->src == a_fr);
+            CHECK(ar && has(ar->body, "DE " + a_fr + "-CM") && !has(ar->body, kA.call));
             if (ar) std::cerr << "  machine answer: " << ar->body << "\n";
         }
 
-        // An orderwire goes out under A's MARS address: in the service named,
+        // An orderwire goes out under A's FR address: in the service named,
         // and with none named, to ALL, in the service A receives in.
-        r = call(a, {{"cmd", "orderwire"}, {"to", kM.call}, {"text", "QRV"}, {"service", "mars"}});
+        r = call(a, {{"cmd", "orderwire"}, {"to", kM.call}, {"text", "QRV"}, {"service", FR}});
         CHECK(flag(r, "ok"));
-        CHECK(logged(a, "orderwire to " + kM.call + " queued, from " + a_mars + " in the mars service"));
+        CHECK(logged(a, "orderwire to " + kM.call + " queued, from " + a_fr + " in the " + FR + " service"));
         r = call(a, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
         CHECK(flag(r, "ok"));
-        CHECK(logged(a, "orderwire to ALL queued, from " + a_mars + " in the mars service"));
+        CHECK(logged(a, "orderwire to ALL queued, from " + a_fr + " in the " + FR + " service"));
         a.stop();
         m.stop();
     }
 
-    // ---- amateur, plain ACP 127: A and its one-service peer H ----
+    // ---- PL (ARS), plain ACP 127: A and its one-service peer H ----
     {
         auto ma = std::make_unique<LoopbackModem>(0);
         auto mh = std::make_unique<LoopbackModem>(0);
         LoopbackModem::share({ma.get(), mh.get()});
-        Core a(config(dir, kA, "amateur"), std::move(ma));
-        Core h(config(dir, kH, "amateur"), std::move(mh));
+        Core a(config(dir, kA, PL), std::move(ma));
+        Core h(config(dir, kH, PL), std::move(mh));
         a.set_services(two);
-        h.set_services(amateur_only);
-        CHECK(h.service_address("amateur") == kH.call);
+        h.set_services(pl_only);
+        CHECK(h.service_address(PL) == kH.call);
         a.start();
         h.start();
-        CHECK(a.set_link_format(kH.call, "plain", &e) && h.set_link_format(a_am, "plain", &e));
+        CHECK(a.set_link_format(kH.call, "plain", &e) && h.set_link_format(a_pl, "plain", &e));
 
         // A sends: H's receipt comes back, and A matches it.
-        auto [a1, a1_at_h] = send_in(a, h, "amateur", a_am, kH.call, "0031", "AMATEUR FROM A");
+        auto [a1, a1_at_h] = send_in(a, h, PL, a_pl, kH.call, "0031", "PL FROM A");
         k_at(h, a1_at_h, kH.call, kH.call);
         receipted(a, h, a1, kH.call);
 
-        // H sends to A's amateur address: A takes it as its own, and its
+        // H sends to A's PL address: A takes it as its own, and its
         // receipt from that address is matched at H.
-        auto [h1, h1_at_a] = send_in(h, a, "amateur", kH.call, a_am, "0032", "AMATEUR FROM H");
-        k_at(a, h1_at_a, a_am, kA.call);
-        receipted(h, a, h1, a_am);
+        auto [h1, h1_at_a] = send_in(h, a, PL, kH.call, a_pl, "0032", "PL FROM H");
+        k_at(a, h1_at_a, a_pl, kA.call);
+        receipted(h, a, h1, a_pl);
 
         // An orderwire to ALL, no service named: the service A receives in,
         // from A's address there.
         JsonValue r = call(a, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
         CHECK(flag(r, "ok"));
-        CHECK(logged(a, "orderwire to ALL queued, from " + a_am + " in the amateur service"));
+        CHECK(logged(a, "orderwire to ALL queued, from " + a_pl + " in the " + PL + " service"));
         a.stop();
         h.stop();
     }
@@ -344,10 +342,10 @@ int main() {
     // ---- an orderwire in a service with no address of its own: refused ----
     {
         // Its identity file holds no address; the call never stands in.
-        static const Station kX{"TEST-RXX", {{"amateur", ""}}};
-        Core x(config(dir, kX, "amateur"), std::make_unique<LoopbackModem>(0));
-        x.set_services(amateur_only);
-        CHECK(x.service_address("amateur").empty());
+        static const Station kX{"QQ9XXX3", {{"ars", ""}}};
+        Core x(config(dir, kX, PL), std::make_unique<LoopbackModem>(0));
+        x.set_services(pl_only);
+        CHECK(x.service_address(PL).empty());
         JsonValue r = call(x, {{"cmd", "orderwire"}, {"text", "QST QRV"}});
         CHECK(!flag(r, "ok") && has(str(r, "error"), "no address of its own"));
         if (flag(r, "ok")) std::cerr << "  orderwire with no address was taken\n";
