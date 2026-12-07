@@ -3784,6 +3784,14 @@ call, AllCall (`@?@`), AnyCall (`@@?`) or a wildcard (`?`) is refused, and nothi
 widens it only as each JITC call type is built). The service must be one the core has a table for.
 
 ### ale_call_prepare
+If `ale_calls.ale` advertises the corresponding capability, prepare accepts
+`lqa_poll: true` for a link quality poll or `lqa_select: true` to ask the
+controller to choose a channel. LQA selection and an explicit `channel` are
+mutually exclusive. The summary includes `lqa_poll`, `lqa_select`, and
+`lqa_ranked`. If selection falls back to the configured send channel,
+`lqa_ranked` is false. The prepare holds the exact channel and poll choice
+for operator confirmation.
+
 
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}`, or with the operator's pick of channel,
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>","channel":"<LABEL>"}` →

@@ -359,6 +359,7 @@ public:
         double at = 0, until = 0;
         unsigned long long conn = 0;  // the connection that opened it (KeyConnection)
         std::string token;
+        bool ale_lqa_poll = false;
     };
 
     // What the kiosk is given for its y dialog.

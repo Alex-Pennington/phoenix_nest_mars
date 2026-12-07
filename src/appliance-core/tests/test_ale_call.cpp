@@ -205,6 +205,39 @@ int main() {
         CHECK(ctl->acts() == 0);
     }
 
+    // The controller selects a label before the y. The poll and its selected
+    // label remain bound even when a fresh controller choice would differ.
+    {
+        auto poll_ctl = std::make_shared<FakeController>();
+        poll_ctl->replies = ctl->replies;
+        Clock poll_clock;
+        fs::create_directories(s.dir / "poll");
+        auto poll_core = make_core(s.dir / "poll", "STA-P");
+        poll_core->set_ops(std::make_shared<pna::Ops>("STA-P", (s.dir / "poll" / "book.db").string()));
+        auto poll_gk = std::make_shared<pna::GaleKey>(poll_ctl, (s.dir / "poll-outbox").string());
+        poll_gk->set_clock([&poll_clock] { return poll_clock.t.load(); });
+        poll_core->set_gale_key(poll_gk);
+        poll_core->start();
+        auto capabilities = status();
+        capabilities.insert(capabilities.size() - 2, R"(,"lqa_poll":true,"lqa_select":true)");
+        poll_ctl->replies["status"] = capabilities;
+        CHECK(okv(parsed(api(*poll_core, R"({"cmd":"channel_put","name":"RANKED","service":"amateur"})"))));
+        poll_ctl->replies["ale_lqa_channel"] = R"({"ok":true,"channel":"RANKED","ranked":true})";
+        auto v = parsed(api(*poll_core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","lqa_select":true,"lqa_poll":true})"));
+        auto summary = sub(v, "confirm");
+        CHECK(okv(v) && str(summary, "channel") == "RANKED" && bl(summary, "lqa_poll") && bl(summary, "lqa_ranked"));
+        const auto request = parsed(poll_ctl->last("ale_lqa_channel"));
+        CHECK(str(request, "to") == "STAB1" && str(request, "service") == "amateur");
+        CHECK(poll_ctl->acts() == 0);
+        if (okv(v) && str(summary, "channel") == "RANKED") {
+            poll_ctl->replies["ale_lqa_channel"] = R"({"ok":true,"channel":"MOVED","ranked":true})";
+            poll_clock.add(1);
+            CHECK(okv(parsed(confirm(*poll_core, str(v, "prepare_id")))));
+            const auto claim = parsed(poll_ctl->last("claim"));
+            CHECK(str(claim, "channel") == "RANKED" && bl(claim, "lqa_poll"));
+        }
+    }
+
     // ---- Its y: only ale_call_confirm, only with Y, not sooner than 0.5 s,
     // only on its connection; the step and key confirms never take it.
     {

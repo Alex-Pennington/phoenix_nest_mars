@@ -45,6 +45,11 @@ std::string now_text() {
 }
 
 const JsonValue* member(const JsonValue& v, const char* k) { return v.is_object() ? v.get(k) : nullptr; }
+bool bool_of(const JsonValue& v, const char* k) {
+    const JsonValue* x = member(v, k);
+    return x && x->type == JsonValue::Type::Bool && x->b;
+}
+
 std::string str_of(const JsonValue& v, const char* k) {
     const JsonValue* x = member(v, k);
     return x && x->type == JsonValue::Type::String ? no_frequency(x->s) : std::string();
@@ -116,13 +121,37 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     std::string why;
     if (!read_status(gk, st, &why)) return err(why + "; not prepared");
     if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    for (const char* option : {"lqa_poll", "lqa_select"}) {
+        const auto it = req.find(option);
+        if (it == req.end()) continue;
+        if (it->second != "true" && it->second != "false")
+            return err(std::string(option) + " must be true or false");
+        if (it->second == "true" && !bool_of(*member(st, "ale"), option))
+            return err(std::string(option) + " is unavailable on this station");
+    }
+    const bool poll = req["lqa_poll"] == "true";
+    const bool select = req["lqa_select"] == "true";
+    if (select && !req["channel"].empty())
+        return err("choose either an explicit channel or LQA selection");
     // The channel the call goes on. The operator may pick one of the service's channels (BOOK's pick; the
     // calling station chooses the channel it calls on, MIL-STD-188-141B A.5.5.2.3): it must be a channel of
     // the service in this core's channel plan, and the controller checks it again as it checks every claim's
     // channel. Without a pick, the controller's send channel for the service, as before. The claim names it,
     // so the call goes where the y said.
     std::string channel;
-    if (const std::string pick = no_frequency(req["channel"]); !pick.empty()) {
+    bool ranked = false;
+    if (select) {
+        JsonWriter q;
+        q.begin_object().field("cmd", "ale_lqa_channel").field("service", service).field("to", to).end_object();
+        const auto r = gk.ask_within(q.str(), kAleReadMs);
+        if (!r.answered) return err(silence(r) + "; not prepared");
+        if (!r.ok) return err(refusal(r, "it refused LQA selection") + "; not prepared");
+        channel = str_of(r.body, "channel");
+        const auto c = core.ops() ? core.ops()->channels().by_label(channel) : std::nullopt;
+        if (!c || c->world != service)
+            return err("the LQA channel is unavailable in this service's channel plan");
+        ranked = bool_of(r.body, "ranked");
+    } else if (const std::string pick = no_frequency(req["channel"]); !pick.empty()) {
         std::optional<Channel> c = core.ops() ? core.ops()->channels().by_label(pick) : std::nullopt;
         if (!c || c->world != service)
             return err("channel `" + pick + "` is not a channel of " + service + " in the channel plan; not prepared");
@@ -138,6 +167,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     h.item.service = service;
     h.item.to = to;
     h.item.channel = channel;
+    h.ale_lqa_poll = poll;
     int expires_s = 0;
     const std::string id = gk.hold_ale_call(h, &expires_s);
     JsonWriter w;
@@ -147,6 +177,9 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("to", to)
         .field("service", service)
         .field("channel", channel)
+        .field("lqa_poll", poll)
+        .field("lqa_select", select)
+        .field("lqa_ranked", ranked)
         .field("control", "local")
         .end_object()
         .end_object();
@@ -173,8 +206,9 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("service", h.service)
         .field("kind", "operator")
         .field("to", h.item.to)
-        .field("channel", h.item.channel)
-        .end_object();
+        .field("channel", h.item.channel);
+    if (h.ale_lqa_poll) q.field("lqa_poll", true);
+    q.end_object();
     GaleKeyReply r = gk.ask_within(q.str(), kAleClaimMs);
     if (!r.reached) {
         core.note("ALE call to " + h.item.to + " not sent: " + no_frequency(r.reason));
@@ -316,6 +350,8 @@ std::string calls_reply(Core& core, GaleKey& gk) {
     w.begin_object("ale")
         .field("radio", str_of(a, "radio"))
         .field("running", run && run->type == JsonValue::Type::Bool && run->b)
+        .field("lqa_poll", bool_of(a, "lqa_poll"))
+        .field("lqa_select", bool_of(a, "lqa_select"))
         .field("service", str_of(a, "service"))
         .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st))
         .end_object();
