@@ -195,13 +195,16 @@ int main() {
     ctl->clear();
     std::string pid;
     {
-        pna::JsonValue v = parsed(prepare(*core));
+        auto invalid = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","follow_on":"other"})"));
+        CHECK(!okv(invalid) && contains(err_of(invalid), "follow_on"));
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","follow_on":"data"})"));
         CHECK(okv(v));
         pid = str(v, "prepare_id");
         CHECK(pid.rfind("AC-", 0) == 0 && nm(v, "expires_s") == 120);
         const pna::JsonValue& c = sub(v, "confirm");
         CHECK(str(c, "kind") == "ale_call" && str(c, "to") == "STAB1" && str(c, "service") == "amateur" &&
               str(c, "channel") == "PRAC-SEND" && str(c, "control") == "local");
+        CHECK(str(c, "follow_on") == "data");
         CHECK(ctl->acts() == 0);
     }
 
@@ -244,6 +247,10 @@ int main() {
     // ---- The y places the call: one operator claim with to, on the channel
     // the y showed, owner core; never a standing mode.
     {
+        auto changed = parsed(api(*core, R"({"cmd":"ale_call_confirm","prepare_id":")" + pid +
+                                        R"(","confirm":"Y","follow_on":"voice"})"));
+        CHECK(!okv(changed) && contains(err_of(changed), "follow_on"));
+        CHECK(ctl->count("claim") == 0);
         pna::JsonValue v = parsed(confirm(*core, pid));
         CHECK(okv(v) && str(v, "kind") == "ale_call" && str(v, "claim") == "C-1a2b" && bl(v, "granted"));
         CHECK(str(v, "to") == "STAB1" && str(v, "channel") == "PRAC-SEND");
@@ -251,7 +258,7 @@ int main() {
         pna::JsonValue q = parsed(ctl->last("claim"));
         CHECK(str(q, "owner") == "core" && str(q, "kind") == "operator" && str(q, "service") == "amateur" &&
               str(q, "to") == "STAB1" && str(q, "channel") == "PRAC-SEND");
-        CHECK(!has(q, "standing") && !has(q, "hold_s"));
+        CHECK(!has(q, "standing") && !has(q, "hold_s") && str(q, "follow_on") == "data");
         // Spent: a second y places nothing.
         v = parsed(confirm(*core, pid));
         CHECK(!okv(v) && contains(err_of(v), "no such y dialog"));

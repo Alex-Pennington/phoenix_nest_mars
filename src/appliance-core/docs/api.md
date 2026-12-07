@@ -3791,6 +3791,14 @@ widens it only as each JITC call type is built). The service must be one the cor
 
 ### ale_call_prepare
 
+For an AQC follow-on call, include `"follow_on":"data"` or
+`"follow_on":"voice"` in `ale_call_prepare`. The confirmation summary
+includes the role, and `ale_call_confirm` forwards the prepared role
+to the controller. A confirmation cannot replace it. The controller
+checks the selected calling channel and traffic role against the
+local service and channel tables. Omitting `follow_on` places an
+ordinary ALE call.
+
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}`, or with the operator's pick of channel,
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>","channel":"<LABEL>"}` →
 
