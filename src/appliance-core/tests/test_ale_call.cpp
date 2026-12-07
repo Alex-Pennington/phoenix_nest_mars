@@ -275,6 +275,19 @@ int main() {
         CHECK(calls && calls->is_array() && calls->arr.size() == 1);
         CHECK(str(calls->arr[0], "state") == "calling" && str(calls->arr[0], "to") == "STAB1" &&
               str(calls->arr[0], "claim") == "C-1a2b");
+        auto with_choices = status();
+        with_choices.insert(with_choices.size() - 2,
+            R"(,"follow_on":[{"service":"amateur","channel":"PRAC-SEND","role":"data","dial_hz":100},)"
+            R"({"service":"amateur","channel":"PRAC-SEND","role":"other"}])");
+        ctl->replies["status"] = with_choices;
+        const auto advertised = sub(parsed(api(*core, R"({"cmd":"ale_calls"})")), "ale");
+        const auto* options = advertised.get("follow_on");
+        CHECK(options && options->is_array() && options->arr.size() == 1);
+        if (options && options->arr.size() == 1) {
+            CHECK(str(options->arr[0], "channel") == "PRAC-SEND");
+            CHECK(str(options->arr[0], "role") == "data");
+            CHECK(!has(options->arr[0], "dial_hz"));
+        }
         // Linked: status.linked holds its claim; and the link is listed.
         ctl->replies["status"] = status(
             R"([{"radio":"ft897d","service":"amateur","channel":"PRAC-SEND","to":"STAB1","role":"caller","claim":"C-1a2b",)"

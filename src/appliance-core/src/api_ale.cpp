@@ -323,8 +323,19 @@ std::string calls_reply(Core& core, GaleKey& gk) {
         .field("radio", str_of(a, "radio"))
         .field("running", run && run->type == JsonValue::Type::Bool && run->b)
         .field("service", str_of(a, "service"))
-        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st))
-        .end_object();
+        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st));
+    if (const auto* choices = member(a, "follow_on"); choices && choices->is_array()) {
+        w.begin_array("follow_on");
+        for (const auto& item : choices->arr) {
+            const auto service = no_frequency(str_of(item, "service"));
+            const auto channel = no_frequency(str_of(item, "channel"));
+            const auto role = str_of(item, "role");
+            if (!service.empty() && !channel.empty() && (role == "data" || role == "voice"))
+                w.begin_object().field("service", service).field("channel", channel).field("role", role).end_object();
+        }
+        w.end_array();
+    }
+    w.end_object();
     w.begin_array("calls");
     for (auto& p : placed) write_state(w, p, st);
     w.end_array();
