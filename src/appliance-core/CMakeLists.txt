@@ -177,6 +177,17 @@ add_test(NAME test_check_service_tables COMMAND ${CMAKE_COMMAND}
   -DWORK=${CMAKE_CURRENT_BINARY_DIR}/check-service-tables
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_service_tables.cmake)
 
+# test_steps again under a TMPDIR longer than a Unix socket path (sun_path,
+# 108 bytes) (#33). The padding alone is over 108 characters, so the TMPDIR
+# is too long wherever the build directory sits. The setup test makes it.
+set(PNA_LONG_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/long-tmpdir/padding-to-push-a-socket-path-past-sun-path-0123456789/padding-to-push-a-socket-path-past-sun-path-0123456789)
+add_test(NAME test_steps_long_tmpdir_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${PNA_LONG_TMPDIR})
+set_tests_properties(test_steps_long_tmpdir_setup PROPERTIES FIXTURES_SETUP long_tmpdir)
+add_test(NAME test_steps_long_tmpdir COMMAND test_steps)
+set_tests_properties(test_steps_long_tmpdir PROPERTIES
+  ENVIRONMENT "TMPDIR=${PNA_LONG_TMPDIR}"
+  FIXTURES_REQUIRED long_tmpdir)
+
 add_dependencies(test_firststart appliance-core appliance-cli)
 # test_bbs_migrate starts and stops the real service.
 add_dependencies(test_bbs_migrate appliance-core)
