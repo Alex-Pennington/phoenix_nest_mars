@@ -18,10 +18,15 @@ int main() {
     });
     core->set_link_monitor(std::make_shared<pna::LinkMonitor>(socket, 60000, true));
 
-    auto value = parsed(api(*core, R"({"cmd":"audio_gain_get","direction":"capture"})"));
+    auto sample = [&](const char* request) {
+        const std::string reply = api(*core, request);
+        std::printf("audio gain fixture %s\naudio gain fixture %s\n", request, reply.c_str());
+        return parsed(reply);
+    };
+    auto value = sample(R"({"cmd":"audio_gain_get","direction":"capture"})");
     const auto* levels = value.get("levels");
     CHECK(okv(value) && levels && levels->arr.size() == 2);
-    value = parsed(api(*core, R"({"cmd":"audio_gain_set","direction":"capture","percent":44})"));
+    value = sample(R"({"cmd":"audio_gain_set","direction":"capture","percent":44})");
     CHECK(okv(value));
     value = parsed(api(*core, R"({"cmd":"audio_gain_set","direction":"playback","percent":44})"));
     CHECK(!okv(value) && contains(str(value, "error"), "busy: keyed"));
