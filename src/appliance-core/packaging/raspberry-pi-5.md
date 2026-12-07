@@ -93,3 +93,22 @@ The simulated T0 and T1 runs used the host environment. T1 ran native host
 binaries. The arm64 checks covered build, shared-library resolution and the
 two command-line smoke checks. Arm64 integration, Pi service deployment,
 physical DRAWS audio and GPIO, and on-device timing remain unverified.
+
+## On-device load results
+
+Measured 2026-12-07 on a Raspberry Pi 5 Model B, 8 GB, at an alpha tester's station. The board has
+4 × Cortex-A76 at 2.4 GHz, the stock active cooler and a microSD card. It runs Raspberry Pi OS (Debian 13 trixie, arm64),
+kernel 6.18, with the desktop running. The programs were cross-built with this recipe's toolchain file by Greybeard's
+`scripts/m4_measure.sh --arch aarch64` (greybeard-ale main ca6d422f), with ale-scan replay-only. Both runs replay files
+and use no radio.
+
+| Run | Load | Result |
+| --- | --- | --- |
+| Full chain at the dev stations' size (`m4_measure.sh --arch aarch64`, 30 s): ALE scan of 21 channels in 4 windows at 8 MS/s, full offset search, with 110A (`m110a_rx`) and 110D (`m110d_rx`) | 2.55 of 4 cores (63.7%): ALE engine 1.59, 110A 0.58, scanner 0.31, 110D 0.07 | FAIL: over the 50% line, and 30 s of input took 53.6 s; every part decoded |
+| Modems only, the live path (`--modems-only`, 305 s): `rtp_send.py` to `live_110a.py` to `m110_lan --rx-in - --rx-fast` for 110A 1200H, 2400S, 2400L and 4800S; `m110d_rx --stream` at 8 kHz for 110D WID07 USHORT and WID12 256QAM LONG; noise throughout | 0.31 cores (7.6%): `m110_lan` 0.045, `m110d_rx` 0.25 | PASS: 16 of 16 and 8 of 8 decoded, 110A done at most 0.37 s and 110D at most 2.13 s after each transmission; no RTP loss or queue drops |
+
+The CPU peaked at 61.7 °C, with the fan at up to 3150 rpm.
+
+On a Pi 5 the live modems have ample headroom, but the ALE engine's offset search at 21 channels and 8 MS/s does not
+fit. A smaller scan, a live radio's driver load, DRAWS audio and GPIO, the kiosk and store, and transmit timing remain
+unmeasured.
