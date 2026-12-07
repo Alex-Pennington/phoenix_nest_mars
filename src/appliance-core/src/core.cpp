@@ -1250,8 +1250,8 @@ void Core::undo_unanswered() {
 }
 
 void Core::set_key_mode(const std::string& msg_id, const std::string& mode) {
-    // ale is the controller's ALE answer: no burst the core writes is keyed under it.
-    if (!core_standing_mode(mode) || mode == "ale") return;
+    // ALE control grants cover the controller's frames only.
+    if (!core_standing_mode(mode) || mode == "ale" || mode == "ale_follow_on") return;
     std::lock_guard<std::mutex> g(mu_);
     store_.set_key_mode(msg_id, mode);
 }

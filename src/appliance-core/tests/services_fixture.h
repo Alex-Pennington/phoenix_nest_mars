@@ -45,12 +45,17 @@ inline std::string test_amateur_key_policy(std::string table) {
     return table;
 }
 
-inline std::shared_ptr<const pna::Services> test_services_with_amateur_key_policy(bool synthetic_identity = false) {
+inline std::shared_ptr<const pna::Services> test_services_with_amateur_key_policy(bool synthetic_identity = false,
+                                                                                 bool follow_on = false) {
     const auto read = [](const std::string& service) {
         std::ifstream in(test_services_source_dir() + "/" + service + ".json");
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
     auto amateur = test_amateur_key_policy(read("amateur"));
+    if (follow_on) {
+        const auto mode = amateur.find('"', amateur.find('[', amateur.find("\"automatic_modes\"")));
+        amateur.insert(mode, "\"ale_follow_on\",");
+    }
     if (synthetic_identity) amateur = test_identity_pattern(std::move(amateur));
     return pna::Services::from_texts({{"amateur", amateur}, {"mars", read("mars")}}, nullptr);
 }

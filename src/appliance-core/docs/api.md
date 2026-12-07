@@ -3550,8 +3550,14 @@ never a group call or AllCall; the controller and gale-key enforce that, not the
 No burst the core writes is marked `ale`, and `ale` alone opens no SAP 14
 connection (Lean SIS link, "Two SAPs").
 
+`ale_follow_on` grants the controller permission to answer a follow-on
+channel proposal within an established AQC link. Its service must list
+the mode. It uses the same prepare, confirmation, status and revoke
+calls. ALE call answers retain their own `ale` grant. Like `ale`,
+`ale_follow_on` never marks a core payload or opens SAP 14 by itself.
+
 `{"cmd":"standing_off","mode":"routing"}` (`mode` is `machine`, `routing`, `auto_qsl`,
-`ale` or `"all"`; no `service`: a mode is on for one service at a time) →
+`ale`, `ale_follow_on` or `"all"`; no `service`: a mode is on for one service at a time) →
 `{"ok":true,"mode":"routing","on":false,"gale_key":{...}}`. The mode is off in
 the core at once, whatever gale-key answers, and gale-key is sent `revoke`.
 EMCON turned on turns every mode off the same way. gale-key also revokes

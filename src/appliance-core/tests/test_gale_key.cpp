@@ -330,7 +330,7 @@ struct Station {
             plan << "PNA CHANNEL PLAN 1\nP1|5000000|USB|PRIMARY|card|1|1|mars|\n";
         }
         core = std::make_unique<Core>(cc, std::make_unique<GreybeardModem>(gc));
-        core->set_services(test_services_with_amateur_key_policy());
+        core->set_services(test_services_with_amateur_key_policy(false, true));
         core->set_ops(std::make_shared<Ops>(name, cc.db_path));
         // The channel plan's labels, in their services (made-up dials).
         for (auto& [label, khz, svc] : std::vector<std::tuple<std::string, std::string, std::string>>{
@@ -802,11 +802,29 @@ int main() {
             CHECK(!s.gk->standing_on("ale"));
             // An unknown mode is still refused, on and off.
             rep = call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "ale_answer"}, {"service", "amateur"}});
-            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl or ale"));
+            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl, ale or ale_follow_on"));
             const int revokes0 = f.count("revoke");
             rep = call(*s.core, {{"cmd", "standing_off"}, {"mode", "ale_answer"}});
-            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl, ale or all"));
+            CHECK(!ok(rep) && has(str(parsed(rep), "error"), "mode is machine, routing, auto_qsl, ale, ale_follow_on or all"));
             CHECK(f.count("revoke") == revokes0);
+        }
+        {
+            const int keyed = f.count("key");
+            const auto prepared = parsed(call(*s.core, {{"cmd", "standing_prepare"},
+                {"mode", "ale_follow_on"}, {"service", "amateur"}}));
+            CHECK(flag(prepared, "ok") && str(sub(prepared, "confirm"), "mode") == "ale_follow_on");
+            if (flag(prepared, "ok")) {
+                s.now = s.now + 2;
+                CHECK(ok(call(*s.core, {{"cmd", "key_confirm"}, {"prepare_id", str(prepared, "prepare_id")},
+                                       {"confirm", "Y"}})));
+                CHECK(s.gk->standing_on("ale_follow_on"));
+                KeyItem item{};
+                item.service = "amateur";
+                CHECK(!s.gk->key_standing_now(item, "ale_follow_on").reached);
+                CHECK(f.count("key") == keyed);
+                CHECK(ok(call(*s.core, {{"cmd", "standing_off"}, {"mode", "ale_follow_on"}})));
+                CHECK(!s.gk->standing_on("ale_follow_on"));
+            }
         }
         const int prepares2 = f.count("prepare");
 

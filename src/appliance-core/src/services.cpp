@@ -198,7 +198,7 @@ bool Service::allows(const std::string& mode) const {
 }
 
 bool Service::core_sends_automatic() const {
-    return std::any_of(automatic_modes.begin(), automatic_modes.end(), [](const std::string& m) { return m != "ale"; });
+    return std::any_of(automatic_modes.begin(), automatic_modes.end(), [](const std::string& m) { return m != "ale" && m != "ale_follow_on"; });
 }
 
 std::string no_table(const std::string& name) {
