@@ -251,6 +251,9 @@ public:
     // Whether a message to `station` would wait for a link now. A broadcast
     // (ALL) never waits: it goes out for whoever is listening.
     bool waits_for_link(const std::string& station) const;
+    // Whole seconds (rounded up) the turnaround gap (tx_gap_s) still holds a
+    // write: 0 when none holds it. Every burst heard restarts it.
+    int tx_gap_left_s();
     // The station book (ops.h): nets hear stations through it. Set before start().
     // The book and plan refuse a service with no table (valid means "has a table").
     void set_ops(std::shared_ptr<Ops> ops);

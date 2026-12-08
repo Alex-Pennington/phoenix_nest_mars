@@ -303,6 +303,16 @@ static void tx_gap(const fs::path& dir) {
     CHECK(wait_for([&] { return m->count() == 3; }, 5000));
     CHECK(std::chrono::steady_clock::now() - heard >= std::chrono::milliseconds(1900));
     m->finish();
+    // While the gap holds a queued write, the row says so (held_for_gap_s); it goes once the gap ends.
+    m->rx("noise");
+    c->submit("STA-B", 'R', "FOUR", &err, SendOpts::in("mars"));
+    auto q = api(*c, "{\"cmd\":\"queue\",\"limit\":10}");
+    const JsonValue* rows = q.get("messages");
+    CHECK(rows && rows->is_array() && !rows->arr.empty());
+    const JsonValue* gl = rows && rows->is_array() && !rows->arr.empty() ? rows->arr[0].get("held_for_gap_s") : nullptr;
+    CHECK(gl && gl->n >= 1 && gl->n <= 2);
+    CHECK(wait_for([&] { return m->count() == 4; }, 5000));
+    m->finish();
     c->stop();
 }
 

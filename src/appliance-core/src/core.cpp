@@ -773,6 +773,14 @@ bool Core::waits_for_link(const std::string& station) const {
     return cfg_.link_gate && (!link_ || !link_->link_up(station));
 }
 
+int Core::tx_gap_left_s() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (cfg_.tx_gap_s <= 0 || emcon_) return 0;
+    const auto left = std::chrono::seconds(cfg_.tx_gap_s) - (std::chrono::steady_clock::now() - last_air_);
+    if (left <= std::chrono::steady_clock::duration::zero()) return 0;
+    return static_cast<int>(std::chrono::ceil<std::chrono::seconds>(left).count());
+}
+
 std::vector<Message> Core::list(int limit) {
     std::lock_guard<std::mutex> g(mu_);
     return store_.list(limit);
