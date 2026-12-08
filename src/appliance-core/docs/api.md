@@ -938,6 +938,11 @@ included; `limit` counts both.
 With `--link-gate`, a message whose station has no link yet carries
 `"waiting_for_link":true`; it goes as soon as one is reported, and the log says
 "waiting for a link to B" and then "link to B is up". ACKs are never held.
+A queued outgoing message (in `get`, `list` and `queue`) carries
+`"held_for_gap_s":N` while the turnaround gap (`tx_gap`) holds its write: N whole
+seconds the air must still stay clear. Every burst heard restarts the gap, so N
+can grow again; the field is absent when nothing holds the write. A client that
+sees it knows the message is waiting for the air, not stuck.
 
 ## log
 
