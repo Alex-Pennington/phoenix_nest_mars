@@ -1735,6 +1735,7 @@ The new rows (asks 35, 36):
 | `ptt-line` | `RTS` or `DTR`; must match switch S1001 in the SCU-17; unset until chosen | now |
 | `cat-ptt` | retires: PTT is the hardware line only, and gale-key refuses to start with it on (greybeard-ale `docs/station-controller.md`) | now |
 | `engineering-readouts` | `yes`/`no`, default `no` | now |
+| `screen-profile` (group Display) | choice `<profile>:<lang>`: `new:en` (default), `classic:en`; selects the screen profile and the language together; a language is added by one entry in the row's choice list in `settings.cpp` | now |
 | `book-auto-add-heard` (group Book, ask 30) | `yes`/`no`, default `no`: stations heard are added to the book, in the service of the channel they were heard on | now |
 
 Two host rows are new as well, locked like the other host plumbing:
@@ -1749,7 +1750,7 @@ row:
 
 ```
 {"version":1,"ptt_line":"RTS"|null,"cat_ptt":false,
- "engineering_readouts":false,"station":"CALL",
+ "engineering_readouts":false,"screen_profile":"new:en","station":"CALL",
  "updated_at":UNIX}
 ```
 

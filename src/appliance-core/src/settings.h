@@ -16,7 +16,7 @@
 // the next start ("applies":"restart"); the services and keying rows apply now.
 //
 // The keying rows (ptt-line, cat-ptt,
-// engineering-readouts) are for gale-key, greybeard-ale's host keying
+// engineering-readouts, screen-profile) are for gale-key, greybeard-ale's host keying
 // service: the core writes them to the keying file (keying-file, default
 // GALE-DIR/keying.json) whole, at start and on every change, and answers
 // keying_settings with the same object. The core never keys the radio.
