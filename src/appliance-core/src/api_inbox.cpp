@@ -206,10 +206,16 @@ struct BbsView {
     };
     std::map<std::string, Back> back;
     std::map<std::string, std::string> receipt_for;
+    // A modem decode's reception block by its DEC- id (the list's `heard`).
+    std::map<std::string, std::string> heard;
 };
 
 BbsView bbs_view(Db& db) {
     BbsView v;
+    if (db.has("reception")) {
+        Stmt s(db.get(), "SELECT msg_id, block FROM reception WHERE msg_id LIKE 'DEC-%'");
+        while (s.step()) v.heard[s.text(0)] = s.text(1);
+    }
     if (db.has("bbs_qsl")) {
         Stmt s(db.get(), "SELECT msg_id, by FROM bbs_qsl ORDER BY at, by");
         while (s.step()) v.qsl[s.text(0)].push_back(s.text(1));
@@ -351,6 +357,7 @@ struct Item {
     std::string frame_ack, frame_ack_reason, receipt_id, receipt_for;
     bool takes_receipt = false;
     std::optional<BbsView::Back> back;  // a message of ours: its receipt back
+    std::string heard_block;            // a modem decode's reception block ("" when none)
 };
 
 std::string usmtf_type(const std::vector<std::string>& text) {
@@ -369,6 +376,10 @@ Item make_item(const Row& r, const std::map<std::string, Flags>& flags, const Bb
     it.row = r;
     auto fi = flags.find(r.m.id);
     if (fi != flags.end()) it.f = fi->second;
+    {
+        auto h = bv.heard.find(r.m.id);
+        if (h != bv.heard.end()) it.heard_block = h->second;
+    }
     it.enciphered = codress::is_codress(r.m.body);
     if (it.enciphered) it.key = codress::indicator_of(r.m.body);
     std::string err;
@@ -479,6 +490,42 @@ void write_item(JsonWriter& w, const Item& it, bool with_body = false) {
             .end_object();
     else
         w.field_null("receipt");
+    // A modem decode: how it was heard and what it holds (docs/api.md, In box, `heard`).
+    if (it.row.m.state == "unverified") {
+        // The body escapes each byte that is not plain text (core.cpp): count the bytes it stands for.
+        long long bytes = 0;
+        bool text = true;
+        const std::string& b = it.row.m.body;
+        for (size_t i = 0; i < b.size(); ++i, ++bytes) {
+            if (b[i] != '\\' || i + 1 >= b.size()) continue;
+            if (b[i + 1] == 'x') {
+                text = false;
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        std::string wave, chan, radio, mode;
+        JsonValue rb;
+        if (!it.heard_block.empty() && parse_json(it.heard_block, rb) && rb.is_object()) {
+            auto str = [&](const char* k) {
+                const JsonValue* x = rb.get(k);
+                return x && x->type == JsonValue::Type::String ? x->s : std::string();
+            };
+            wave = str("waveform");
+            chan = str("channel");
+            radio = str("radio");
+            mode = str("mode");
+        }
+        w.begin_object("heard")
+            .field("waveform", wave)
+            .field("mode", mode)
+            .field("channel", chan)
+            .field("radio", radio)
+            .field("bytes", bytes)
+            .field("text", text)
+            .end_object();
+    }
     if (with_body) w.field("body", it.row.m.body);
     w.end_object();
 }

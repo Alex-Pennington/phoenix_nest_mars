@@ -2882,6 +2882,21 @@ burst", "from the capture's listing", "the station controller gave no
 report of this burst", or, with no block, "the station controller does not
 report data rate or interleave for this row".
 
+### heard: a modem decode's list row
+
+A `list`, `search` and `get` row of a modem decode (`unverified` true) carries
+`heard`, so a screen can name the decode without a `get` per row. Other rows
+carry no `heard`.
+
+```
+"heard":{"waveform":"110A","mode":"600S","channel":"<LABEL>","radio":"<radio table name>","bytes":23,"text":false}
+```
+
+`waveform`, `mode`, `channel` and `radio` are those of the row's `reception`
+block ("" when it has none; `channel` is a table label, never a dial).
+`bytes` is the burst's size in bytes (the escaped `body` is longer). `text` is
+true when every byte is printable ASCII or a line feed, tab or carriage return.
+
 ### reception: how a received burst was heard (Data link, Network management)
 
 `get` on a row read from a received burst adds `reception`. The `DEC-` row
