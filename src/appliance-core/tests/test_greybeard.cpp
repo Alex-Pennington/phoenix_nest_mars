@@ -400,6 +400,10 @@ int main() {
         std::string ls = ApiServer::handle(u, R"({"cmd":"list","dir":"in"})");
         CHECK(ls.find("\"id\":\"" + id + "\"") != std::string::npos && ls.find("\"unverified\":true") != std::string::npos);
         CHECK(ApiServer::handle(u, R"({"cmd":"status"})").find("\"unverified\":1") != std::string::npos);
+        // A decode's list row says how it was heard and what it holds: its byte count (not the
+        // escaped body's), no text, and no frequency.
+        CHECK(ls.find("\"heard\":{\"waveform\":\"110A\"") != std::string::npos);
+        CHECK(ls.find("\"bytes\":23,\"text\":false}") != std::string::npos);
         u.stop();
     }
 
