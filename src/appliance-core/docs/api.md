@@ -2911,7 +2911,7 @@ they carry no block. **There is no frequency in any field.** `channel` is a
 table label or null, never a dial.
 
 ```
-"reception":{"report":"controller"|"capture"|"none","why":"…"?,"service":"S",
+"reception":{"report":"controller"|"capture"|"none","why":"…"?,"service":"S"|null,
   "channel":"<LABEL>"|null,"radio":"<radio table name>"|null,"waveform":"110A",
   "mode":"600S"|null,"rate_bps":600|null,"interleave":"S"|"L"|null,
   "quality_db":X|null,"quality_note":"…"?,"start_utc":"…Z"|null,"end_utc":"…Z"|null}
@@ -2921,7 +2921,7 @@ table label or null, never a dial.
 |---|---|
 | `report` | Where the block came from: `controller` (gale-rx's `status.heard`), `capture` (the capture's listing), or `none` (no report). |
 | `why` | Present only when `report` is `none`, and says why. |
-| `service` | The service the burst was heard in. For SIS this is the socket's service. For a capture it is the sidecar's, or the listing's. |
+| `service` | The service the burst was heard in. For SIS this is the socket's service. For a capture it is the one Services, "Received traffic", gives: the sidecar's `service`, else the service of the plan channel the sidecar's `label` names. It is null when the burst has no service, as when a capture's sidecar names neither. |
 | `channel` | The channel table's label, or null. Never a dial: a value that reads as a frequency is null. |
 | `radio` | The radio table's name for the receiver, or null. |
 | `waveform` | `110A`, as reported. With no report it is `"110A (assumed)"`, because SIS carries only 110A bursts. |

@@ -117,6 +117,27 @@ std::vector<std::string> alternatives(const std::string& t) {
     return out;
 }
 
+// A modem that hears a capture's decode as the greybeard modem gives it
+// (modem.h, on_decode): a capture, not a live indication.
+struct CaptureDecoder : ModemDriver {
+    Callbacks cb;
+    void start(Callbacks c) override { cb = std::move(c); }
+    void stop() override {}
+    bool ready() const override { return true; }
+    bool busy() const override { return false; }
+    bool send(const std::string&) override { return false; }
+    std::string describe() const override { return "capture decoder"; }
+    void hear(const std::string& capture, const std::string& bytes) {
+        ModemDecode d;
+        d.bytes = bytes;
+        d.source = capture;
+        d.waveform = "110A";
+        d.mode = "600S";
+        d.radio = "rsp2";
+        if (cb.on_decode) cb.on_decode(d);
+    }
+};
+
 bool is_list(const std::string& t) {
     return t.size() > 2 && t.compare(t.size() - 2, 2, "[]") == 0 && alternatives(t).size() == 1;
 }
@@ -744,6 +765,29 @@ int main() {
     sample(a, R"({"cmd":"net_callup","net":"NET-1","service":"amateur"})");
     sample(a, R"({"cmd":"net_checkout","net":"NET-1","station":"STA-C"})");
     sample(a, R"({"cmd":"net_close","net":"NET-1"})");
+    // A capture whose sidecar names no service and no channel label has no
+    // service (api.md, Services, "Received traffic": "else none"). Its DEC-
+    // row's reception says so with a null service, as its channel is null.
+    // Choice 6, 2026-12-09: a scanner capture decoded on Har broke get here.
+    {
+        auto md = std::make_unique<CaptureDecoder>();
+        CaptureDecoder* air = md.get();
+        Core cap(CoreConfig{"TEST-APC", (dir / "c.db").string(), 3, 1, true}, std::move(md));
+        cap.set_services(test_services());
+        cap.start();
+        air->hear("a capture", "UNKNOWN BYTES FROM THE AIR");
+        std::string dec;
+        CHECK(wait_for([&] {
+            for (auto& m : cap.list(50))
+                if (m.id.rfind("DEC-", 0) == 0) dec = m.id;
+            return !dec.empty();
+        }));
+        const JsonValue g = sample(cap, "{\"cmd\":\"get\",\"id\":\"" + dec + "\"}");
+        const JsonValue* rc = g.get("reception");
+        CHECK(rc && rc->is_object() && rc->get("report") && rc->get("report")->s == "capture");
+        CHECK(rc && rc->get("service") && rc->get("service")->type == JsonValue::Type::Null);
+        cap.stop();
+    }
     // The key calls, on a station of their own with a keyring and station
     // keys: a plain tape by hand, a keymaster's sealed tape, its handout.
     // Every tape is a throwaway made here.
