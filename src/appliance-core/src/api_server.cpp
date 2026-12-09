@@ -124,6 +124,10 @@ void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for
                        m.direction == "out" && codec2_700c_clip(m.body) ? "Codec2 700C speech" : m.body);
     if (!m.last_error.empty()) w.field("last_error", m.last_error);
     if (waiting_for_link) w.field("waiting_for_link", true);
+    // A queued send the turnaround gap still holds: seconds left, which a
+    // burst heard restarts (docs/api.md, queue).
+    if (m.direction == "out" && m.state == "queued")
+        if (int g = core.tx_gap_left_s(); g > 0) w.field("held_for_gap_s", g);
     // The QSL receipt back (Transport, docs/api.md "A receipt back"): apart
     // from `state`, whose `acked` stays the frame ACK.
     if (m.direction == "out") {
@@ -3369,7 +3373,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     }
     if (cmd == "orderwire") {
         std::string err;
-        if (!core.orderwire(req["to"], req["text"], &err)) return error_reply(err);
+        if (!core.orderwire(req["to"], req["text"], &err, req["service"])) return error_reply(err);
         JsonWriter w;
         w.begin_object().field("ok", true).end_object();
         return w.str();

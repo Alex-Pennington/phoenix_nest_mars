@@ -540,6 +540,10 @@ greybeard-ale's `tools/services.py` refuses it.
   | the FM line (`from`) and the MSGID signer (`msgid_from`) | `messages.originator_prefix`, if the table has one, then `$CALL` |
   | the ACP 126 call-up's DE (`net_callup`) | the call-up's service |
   | the ACK a station sends back for a frame | the address the frame was sent to |
+  | CP's `ack\|ID` and `nack\|ID` for a CP chat | the address the chat was sent to |
+  | an orderwire's source (`orderwire`) | the address of its service: `service` if given, else the book's for the station it goes to, else the service this station receives in |
+  | a BBS machine command's answer (its `DE`) | the address the command was sent to |
+  | the QSL receipt's from and receiving station (`qsl` with `send=Y`, and the BBS's automatic QSL) | the address of the service the receipt goes in, the message's own |
 
   The address comes from the service's table:
   - A table that names `keying.identity_file` gives the first address in that file (under
@@ -555,8 +559,8 @@ greybeard-ale's `tools/services.py` refuses it.
   is `its identity file NAME is not there`, `its identity file NAME holds no address`, or `this
   station has no call set`. No other service's address stands in for it.
 
-  A frame sent to any of this station's addresses is this station's: the station's call, or
-  any address in a service's identity file.
+  A frame, plain ACP 127 traffic or a CP chat sent to any of this station's addresses is this
+  station's: the station's call, or any address in a service's identity file.
 - **One keypair, one call.** The station has one keypair, and it belongs to one call: the
   station's call (`station_card`'s `station`, the same as `--station`). Its signature line
   `[SIG]` and its card name that call. So the keypair signs only in a service whose address
@@ -934,6 +938,11 @@ included; `limit` counts both.
 With `--link-gate`, a message whose station has no link yet carries
 `"waiting_for_link":true`; it goes as soon as one is reported, and the log says
 "waiting for a link to B" and then "link to B is up". ACKs are never held.
+A queued outgoing message (in `get`, `list` and `queue`) carries
+`"held_for_gap_s":N` while the turnaround gap (`tx_gap`) holds its write: N whole
+seconds the air must still stay clear. Every burst heard restarts the gap, so N
+can grow again; the field is absent when nothing holds the write. A client that
+sees it knows the message is waiting for the air, not stuck.
 
 ## log
 
@@ -1731,6 +1740,7 @@ The new rows (asks 35, 36):
 | `ptt-line` | `RTS` or `DTR`; must match switch S1001 in the SCU-17; unset until chosen | now |
 | `cat-ptt` | retires: PTT is the hardware line only, and gale-key refuses to start with it on (greybeard-ale `docs/station-controller.md`) | now |
 | `engineering-readouts` | `yes`/`no`, default `no` | now |
+| `screen-profile` (group Display) | choice `<profile>:<lang>`: `new:en` (default), `classic:en`, `new:ste` (Simplified Technical English; the new profile only); selects the screen profile and the language together; a language is added by one entry in the row's choice list in `settings.cpp` | now |
 | `book-auto-add-heard` (group Book, ask 30) | `yes`/`no`, default `no`: stations heard are added to the book, in the service of the channel they were heard on | now |
 
 Two host rows are new as well, locked like the other host plumbing:
@@ -1745,7 +1755,7 @@ row:
 
 ```
 {"version":1,"ptt_line":"RTS"|null,"cat_ptt":false,
- "engineering_readouts":false,"station":"CALL",
+ "engineering_readouts":false,"screen_profile":"new:en","station":"CALL",
  "updated_at":UNIX}
 ```
 
@@ -2645,7 +2655,12 @@ More in docs/cp-link.md, "ACP 127 handling".
 
 `{"cmd":"orderwire","to":"STA-B","text":"QSL QRU"}` → `{"ok":true}`: one
 line of printable text, at most 512 characters, sent as typed ahead of
-traffic. No `to` means ALL. The log says `orderwire to STA-B: QSL QRU`.
+traffic. No `to` means ALL. It goes in `service` if given, else the service
+of the station it goes to in the book, else the service this station
+receives in, from this station's address there (Services, "Each service's
+address on a send"); a crossing, or a service with no address of its own, is
+refused. The log says `orderwire to STA-B queued, from <address> in the S
+service`, then `orderwire to STA-B: QSL QRU`.
 
 `{"cmd":"rx_raw","limit":4000}` → `{"ok":true,"text":"== 2026-11-24T04:10:00Z 20 bytes\nSTA-B DE STA-C QRV\n..."}`:
 the end of today's raw receive log, non-printing bytes as dots. Empty when
@@ -2721,11 +2736,13 @@ nothing by itself.
 
 ### Machine commands
 
-Another station sends an ACP 201 line to this call with `-CM`:
+Another station sends an ACP 201 line to an address of this station's (its
+call, or a service's own address) with `-CM`:
 `AAM499-CM DE AAR9AA // QRU // 1737Z K`. Enciphered, it is a codress message
 whose text starts with that line; the compose form takes no `//`, so single
 slashes (`AAM499-CM DE AAR9AA / QRU / 1737Z K`) are read the same. The answer
-goes to the sender as one block: `HHMMZ`, `DE <call>-CM`, the lines, `AR`.
+goes to the sender as one block: `HHMMZ`, `DE <address>-CM` (the address the
+command was sent to), the lines, `AR`.
 
 - `VER`: `VER PNA MESSAGE CORE BBS 1`.
 - `QRU [pattern,...]`: what is held here for those calls or RIs (default: the
@@ -2869,6 +2886,21 @@ and on a row with no block (a message this station sent, or one typed in).
 burst", "from the capture's listing", "the station controller gave no
 report of this burst", or, with no block, "the station controller does not
 report data rate or interleave for this row".
+
+### heard: a modem decode's list row
+
+A `list`, `search` and `get` row of a modem decode (`unverified` true) carries
+`heard`, so a screen can name the decode without a `get` per row. Other rows
+carry no `heard`.
+
+```
+"heard":{"waveform":"110A","mode":"600S","channel":"<LABEL>","radio":"<radio table name>","bytes":23,"text":false}
+```
+
+`waveform`, `mode`, `channel` and `radio` are those of the row's `reception`
+block ("" when it has none; `channel` is a table label, never a dial).
+`bytes` is the burst's size in bytes (the escaped `body` is longer). `text` is
+true when every byte is printable ASCII or a line feed, tab or carriage return.
 
 ### reception: how a received burst was heard (Data link, Network management)
 
@@ -3098,7 +3130,8 @@ carries the channel's label. The times are upper bounds until plan D5
 
 Refused without `confirm=Y`: the screen sends it only after the operator's
 `y` on the confirm panel. Goes to `ale` if given, else `to`. `de` must be
-this station or empty (it sends as itself). `lines` picks lines of the
+this station's call, its address in the message's service, or empty (it sends
+as that address). `lines` picks lines of the
 message (`3-5,9`), not of an enciphered one. `key` (an indicator or a net
 name) enciphers in our cipher slot; the message needs a DTG line. `compress`
 is noted and sent uncompressed (no compression yet). `route` is written to

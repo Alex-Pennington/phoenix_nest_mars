@@ -251,6 +251,9 @@ public:
     // Whether a message to `station` would wait for a link now. A broadcast
     // (ALL) never waits: it goes out for whoever is listening.
     bool waits_for_link(const std::string& station) const;
+    // Whole seconds (rounded up) the turnaround gap (tx_gap_s) still holds a
+    // write: 0 when none holds it. Every burst heard restarts it.
+    int tx_gap_left_s();
     // The station book (ops.h): nets hear stations through it. Set before start().
     // The book and plan refuse a service with no table (valid means "has a table").
     void set_ops(std::shared_ptr<Ops> ops);
@@ -360,8 +363,11 @@ public:
 
     // Orderwire: operator-to-operator text, sent as typed with no frame, no
     // serial and no ack, ahead of traffic. Not kept as a message; the log
-    // holds it. Held by EMCON like everything else.
-    bool orderwire(const std::string& to, const std::string& text, std::string* error);
+    // holds it. Held by EMCON like everything else. It goes in `service`, else
+    // the service of the station it goes to in the book, else the service this
+    // station receives in, and from this station's address in that service.
+    bool orderwire(const std::string& to, const std::string& text, std::string* error,
+                   const std::string& service = "");
     // The end of today's raw receive log, at most max bytes, non-printing
     // bytes as dots. Empty when there is no raw log.
     std::string raw_rx_tail(size_t max);

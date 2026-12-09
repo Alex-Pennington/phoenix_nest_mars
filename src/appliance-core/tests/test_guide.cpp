@@ -27,8 +27,12 @@
 #include "check.h"
 #include "services_fixture.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <set>
+#include <sstream>
+#include <vector>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -122,6 +126,47 @@ static bool lines_fit(const JsonValue& page) {
 }
 
 // ---------------------------------------------------------------- the guide
+
+// Text with every run of whitespace made one space, so a reflowed line reads
+// the same.
+static std::string squeezed(const std::string& s) {
+    std::string out;
+    for (char ch : s) {
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+        } else {
+            out += ch;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// A page's text split at blank lines, each paragraph squeezed.
+static std::vector<std::string> paragraphs(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur, line;
+    std::istringstream in(text);
+    auto flush = [&] { if (!squeezed(cur).empty()) out.push_back(squeezed(cur)); cur.clear(); };
+    while (std::getline(in, line)) {
+        if (squeezed(line).empty()) flush();
+        else cur += line + "\n";
+    }
+    flush();
+    return out;
+}
+
+// WORD in TEXT as a whole word (not inside a longer run of letters or digits).
+static bool has_word(const std::string& text, const std::string& word) {
+    auto alnum = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) != 0; };
+    for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) {
+        const bool before = at == 0 || !alnum(text[at - 1]);
+        const size_t end = at + word.size();
+        const bool after = end == text.size() || !alnum(text[end]);
+        if (before && after) return true;
+    }
+    return false;
+}
 
 static void guide(const fs::path& dir) {
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
@@ -228,6 +273,35 @@ static void guide(const fs::path& dir) {
             CHECK(keys.count(key));
         }
         if (std::string(id) == "MSG-COMPOSE") CHECK(!keys.count("F5"));
+    }
+
+    // The text #39 added, checked by meaning: the words that carry it, in one
+    // paragraph of the page, never whole sentences.
+    auto page_text = [&](const char* id) {
+        JsonValue p = call(core, {{"cmd", "guide_get"}, {"id", id}});
+        CHECK(ok(p) && yes(p, "found"));
+        return str(sub(p, "page"), "text");
+    };
+    auto has_para = [&](const char* id, std::initializer_list<const char*> words) {
+        for (const auto& para : paragraphs(page_text(id)))
+            if (std::all_of(words.begin(), words.end(), [&](const char* w) { return has_word(para, w); }))
+                return true;
+        std::cerr << "  " << id << ": no paragraph names all of";
+        for (const char* w : words) std::cerr << " " << w;
+        std::cerr << "\n";
+        return false;
+    };
+    // GW-SCHEDULE: the day syntax, and the Now column with its three states.
+    CHECK(has_para("GW-SCHEDULE", {"DAILY", "WEEKDAYS", "WEEKENDS", "1SAT", "LSUN"}));
+    CHECK(has_para("GW-SCHEDULE", {"Now", "column", "upcoming", "due", "open"}));
+    // RADIO: the radios table and its rows' columns.
+    CHECK(has_para("RADIO", {"table", "name", "role", "keying", "channel", "service", "mode", "state", "claim"}));
+    // CAPTURES: playback is on the screen now, and the page no longer says it isn't.
+    {
+        const std::string t = squeezed(page_text("CAPTURES"));
+        if (t.find("not on this screen") != std::string::npos) std::cerr << "  CAPTURES still says playback is not on this screen\n";
+        CHECK(t.find("not on this screen") == std::string::npos);
+        CHECK(has_para("CAPTURES", {"A", "play"}));
     }
 
     // A form's page is made from the form: edit the form, the page follows.

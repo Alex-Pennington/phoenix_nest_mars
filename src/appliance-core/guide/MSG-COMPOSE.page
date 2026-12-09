@@ -9,6 +9,7 @@ KEY Ctrl+Enter Opens the send question if the message has no errors.
 KEY Alt+T Moves to the template selector.
 KEY Alt+R Moves to the procedure selector.
 KEY Alt+P Moves to the precedence selector.
+KEY Alt+M Opens or closes the rows filled in for you that the standards do not set.
 KEY Ctrl+V Pastes the groups copied from a message into Compose.
 SEE MSG-OUTBOX TRAINING
 BEGIN_TEXT
@@ -18,6 +19,14 @@ precedence, addresses from the station book, date-time groups.
 
 A message is sent only when it has no errors left. Frequencies are never
 sent in the clear: name the channel by its designator.
+
+Under the boxes, the rows filled in for you are shown, not asked. The rows the
+standards set stay in view: the addressees, the precedence, your call sign,
+the from line, the originator, the classification, the date-time group and the
+serial number (AM 6 Net Plan Annex J, J.1.3, Table J-1; ACP 127(G) para 150).
+The rest, such as the route, the service and the key, fold under one line,
+"more, filled in". Alt+M opens that line and closes it again. On the classic
+layout every row is shown and Alt+M does nothing.
 
 Serial numbers are taken only when it is sent, so a message you drop
 leaves no gap.

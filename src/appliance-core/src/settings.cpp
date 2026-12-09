@@ -119,6 +119,16 @@ std::vector<Row> make_table() {
         r.applies = "now";
         t.push_back(r);
     }
+    {
+        // One row selects the screen profile and the language: "<profile>:<lang>" (greybeard-ale #166).
+        // A language is added by one more entry in this list. new:ste is Simplified Technical English (ASD-STE100, #165);
+        // gale-web words it for the new profile only, so classic:ste is not offered.
+        Row r = pick("screen-profile", "Display", "Screen profile and language",
+                     {"new:en", "classic:en", "new:ste"}, "new:en",
+                     "The screens' layout and the language of their words, as profile:language.");
+        r.applies = "now";
+        t.push_back(r);
+    }
     // ---- Traffic ----
     t.push_back(op("no-acks", "Traffic", "Don't answer with ACKs", "bool", "no",
                    "Received messages are not answered with an ACK."));
@@ -217,7 +227,7 @@ Start g_start;
 std::map<std::string, std::string> g_started;  // each value in force at start
 
 const std::set<std::string>& keying_keys() {
-    static const std::set<std::string> k = {"ptt-line", "cat-ptt", "engineering-readouts"};
+    static const std::set<std::string> k = {"ptt-line", "cat-ptt", "engineering-readouts", "screen-profile"};
     return k;
 }
 
@@ -277,6 +287,7 @@ std::string keying_json_locked(int64_t now) {
     else w.field("ptt_line", ptt);
     w.field("cat_ptt", value_locked("cat-ptt", nullptr) == "yes")
         .field("engineering_readouts", value_locked("engineering-readouts", nullptr) == "yes")
+        .field("screen_profile", value_locked("screen-profile", nullptr))
         .field("station", value_locked("station", nullptr))
         .field("updated_at", static_cast<long long>(now))
         .end_object();

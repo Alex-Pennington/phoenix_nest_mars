@@ -121,6 +121,27 @@ int main() {
     CHECK(row(v, "services")->get("choices") && row(v, "services")->get("choices")->arr.size() == 2);
     CHECK(!row(v, "world") && !row(v, "tx-world"));
     CHECK(str(*row(v, "cat-ptt"), "value") == "no" && str(*row(v, "engineering-readouts"), "value") == "no");
+    // screen-profile: one Display row for profile and language (greybeard-ale #166).
+    CHECK(row(v, "screen-profile") && str(*row(v, "screen-profile"), "value") == "new:en" &&
+          str(*row(v, "screen-profile"), "default") == "new:en" && str(*row(v, "screen-profile"), "group") == "Display" &&
+          str(*row(v, "screen-profile"), "type") == "choice" && str(*row(v, "screen-profile"), "class") == "operator");
+    CHECK(row(v, "screen-profile")->get("choices") && row(v, "screen-profile")->get("choices")->arr.size() == 3);
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "fr:en"}});
+    CHECK(!ok(v));
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "classic:ste"}});
+    CHECK(!ok(v));
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "new:ste"}});
+    CHECK(ok(v));
+    v = call({{"cmd", "settings_list"}});
+    CHECK(str(*row(v, "screen-profile"), "value") == "new:ste");
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "classic:en"}});
+    CHECK(ok(v));
+    v = call({{"cmd", "settings_list"}});
+    CHECK(str(*row(v, "screen-profile"), "value") == "classic:en" && str(*row(v, "screen-profile"), "source") == "operator");
+    v = call({{"cmd", "keying_settings"}});
+    CHECK(v.get("keying") && str(*v.get("keying"), "screen_profile") == "classic:en");
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "new:en"}});
+    CHECK(ok(v));
     v = call({{"cmd", "settings_list"}, {"all", "Y"}});
     CHECK(row(v, "api-port") && str(*row(v, "api-port"), "class") == "locked");
     v = call({{"cmd", "settings_list"}, {"group", "keying"}});
