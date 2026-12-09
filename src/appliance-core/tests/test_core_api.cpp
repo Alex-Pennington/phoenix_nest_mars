@@ -418,6 +418,7 @@ const std::map<std::string, std::string> kRefusedHere = {
     {"key_status", "asks the station controller (gale-key), and a test station has none"},
     {"steps", "asks the station controller (gale-key), and a test station has none"},
     {"ale_calls", "asks the station controller, and a test station has none"},
+    {"audio_status", "asks the station controller for the cards and levels, and a test station has none"},
     {"capture_audio", "plays one recording by its id, and a test station has no recordings directory"},
     {"voice_audio", "asks the station controller for a heard clip's speech, and a test station has none"},
 };

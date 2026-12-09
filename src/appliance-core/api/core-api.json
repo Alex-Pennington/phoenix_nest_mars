@@ -20,10 +20,14 @@
   "AleHeardStation": {"open": true, "doc": "The station's highest valid score in the recent word logs, or 31.", "fields": {"best_signal_sinad_score": "number"}},
   "NetCheckIn": {"fields": {"station": "string", "at": "number", "out_at": "number", "via": "string", "traffic": "number", "remark": "string", "in_roster": "bool"}},
   "KeyRow": {"doc": "One net key the station holds (keys_list); never the key itself. compliance is the CNSA 2.0 label in plain words, to show as it is: CNSA 2.0 compliant (AES-256 pna-aes, loaded by hand from a plain tape, no public-key step) or not CNSA 2.0 compliant (it passed X25519 in a sealed tape, was made here by net_tape to be sealed, is for another cipher, or was held before the label). cnsa2_compliant is the same as a bool. The label blocks nothing (docs/crypto.md, CNSA 2.0 label).", "fields": {"indicator": "string", "net": "string", "tape": "string", "from": "string", "until": "string", "state": "string", "check": "string", "cipher": "string", "usable": "bool", "compliance": "string", "cnsa2_compliant": "bool"}},
-  "KeyNow": {"doc": "A key current now (rally_status keys_now), with its CNSA 2.0 label as in KeyRow.", "fields": {"indicator": "string", "net": "string", "check": "string", "compliance": "string", "cnsa2_compliant": "bool"}}
+  "KeyNow": {"doc": "A key current now (rally_status keys_now), with its CNSA 2.0 label as in KeyRow.", "fields": {"indicator": "string", "net": "string", "check": "string", "compliance": "string", "cnsa2_compliant": "bool"}},
+  "AudioLevel": {"doc": "One direction's level on a radio's sound card (audio_status): the control shown, its percent, and the controls the card has for that direction. held is the percent the controller keeps for it and sets again at start, null when none is kept.", "fields": {"control": "string", "percent": "number", "muted": "bool", "balanced": "bool", "controls": "string[]", "held": "number|null"}},
+  "AudioRadio": {"doc": "One radio of the radio table and the sound card that carries its audio (audio_status). kind is card (a sound card on this host), head (the radio head's own card) or none (a radio with no sound card, why says why). where is local or head. capture is the receive level into the modems and playback the transmit drive into the radio, each null when the card has no such control. differs is true when the card named is not the configured audio-card.", "fields": {"radio": "string", "kind": "string", "where": "string|null", "card": "string|null", "source": "string|null", "stream": "string|null", "ok": "bool", "why": "string", "differs": "bool", "capture": "AudioLevel|null", "playback": "AudioLevel|null"}}
  },
  "commands": {
   "activity_counters": {"class": "read"},
+  "audio_set": {"class": "change"},
+  "audio_status": {"class": "read"},
   "ale_call_cancel": {"class": "change"},
   "ale_call_confirm": {"class": "change"},
   "ale_call_prepare": {"class": "change"},

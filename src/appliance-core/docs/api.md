@@ -1680,6 +1680,36 @@ scanner becomes the RSP2's driver under the station controller and takes its
 orders, the trim among them, from the controller. When that lands this call
 goes to the controller instead of the scanner's socket; its fields stay.
 
+### audio_status, audio_set
+
+The sound card that carries each radio's audio, and its levels (greybeard-ale
+issues #122 and #123; greybeard-ale `docs/audio-setup.md`). Both go to the
+station controller's local socket (`controller-socket`) and the core returns the
+controller's reply. The core reads no card and holds no level: the controller
+reads the live system (the radio table, `/proc/asound`, the mixer; on a radio
+head the head's own card over its ssh) and keeps the levels it sets, setting them
+again when it starts.
+
+`{"cmd":"audio_status"}` answers `{ok:true, radios:[AudioRadio]}`, one row per
+radio of the table, in `core-api.json`'s `AudioRadio`: `kind` (`card`, `head`,
+`none`), `where`, `card`, `source`, `stream`, `ok`, `why`, `differs`, and
+`capture` (the receive level into the modems) and `playback` (the transmit
+drive into the radio), each `{control, percent, muted, balanced, controls,
+held}` or `null`. A radio with no sound card (the RSP2) is a row with `kind`
+`none` and the reason. No frequency, call or path is in the reply.
+
+`{"cmd":"audio_set","radio":"ft897d","direction":"capture","percent":20}`
+(`control` optional, a name from `controls`) sets one control and answers what
+the card reads back: `{ok:true, radio, direction, control, percent, card}`, or
+`{ok:false, error}` as the controller gives it: the radio is keyed, the card has
+no such control, the card did not take the level. The controller refuses a set
+while the radio is keyed, and takes it from the core's unit only.
+
+Refused by the core, before anything is sent: a missing or unplain `radio`, a
+`direction` other than `capture` or `playback`, a `percent` that is not a whole
+number from 0 to 100, no `controller-socket`. Training refuses `audio_set`: the
+card is the real station's.
+
 ### settings_list, settings_set, settings_reset, keying_settings
 
 The station's settings as the operator sees them (src/settings.h). Every
