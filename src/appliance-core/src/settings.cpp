@@ -121,9 +121,10 @@ std::vector<Row> make_table() {
     }
     {
         // One row selects the screen profile and the language: "<profile>:<lang>" (greybeard-ale #166).
-        // A language is added by one more entry in this list, e.g. "new:ste".
+        // A language is added by one more entry in this list. new:ste is Simplified Technical English (ASD-STE100, #165);
+        // gale-web words it for the new profile only, so classic:ste is not offered.
         Row r = pick("screen-profile", "Display", "Screen profile and language",
-                     {"new:en", "classic:en"}, "new:en",
+                     {"new:en", "classic:en", "new:ste"}, "new:en",
                      "The screens' layout and the language of their words, as profile:language.");
         r.applies = "now";
         t.push_back(r);
