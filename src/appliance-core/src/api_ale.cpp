@@ -111,6 +111,9 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     const std::string service = req["service"], to = req["to"];
     if (service.empty()) return err("give the service the ALE call is in (service)");
     if (!ale_individual(to)) return err(kNotIndividual);
+    const auto follow_on = req.find("follow_on");
+    if (follow_on != req.end() && follow_on->second != "voice" && follow_on->second != "data")
+        return err("follow_on must be voice or data");
     if (core.emcon()) return err("EMCON is on: no ALE call is placed until it is off; nothing sent");
     JsonValue st;
     std::string why;
@@ -138,6 +141,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     h.item.service = service;
     h.item.to = to;
     h.item.channel = channel;
+    if (follow_on != req.end()) h.follow_on = follow_on->second;
     int expires_s = 0;
     const std::string id = gk.hold_ale_call(h, &expires_s);
     JsonWriter w;
@@ -147,14 +151,15 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("to", to)
         .field("service", service)
         .field("channel", channel)
-        .field("control", "local")
-        .end_object()
-        .end_object();
+        .field("control", "local");
+    if (!h.follow_on.empty()) w.field("follow_on", h.follow_on);
+    w.end_object().end_object();
     core.note("ALE call to " + to + " (" + service + ", " + channel + ") prepared for the operator's y");
     return w.str();
 }
 
 std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    if (req.count("follow_on")) return err("follow_on is set when preparing the ALE call");
     const std::string id = req["prepare_id"];
     if (id.empty()) return err("give prepare_id");
     // The core never makes up a Y: confirm goes as the operator gave it.
@@ -173,8 +178,9 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("service", h.service)
         .field("kind", "operator")
         .field("to", h.item.to)
-        .field("channel", h.item.channel)
-        .end_object();
+        .field("channel", h.item.channel);
+    if (!h.follow_on.empty()) q.field("follow_on", h.follow_on);
+    q.end_object();
     GaleKeyReply r = gk.ask_within(q.str(), kAleClaimMs);
     if (!r.reached) {
         core.note("ALE call to " + h.item.to + " not sent: " + no_frequency(r.reason));
@@ -317,8 +323,19 @@ std::string calls_reply(Core& core, GaleKey& gk) {
         .field("radio", str_of(a, "radio"))
         .field("running", run && run->type == JsonValue::Type::Bool && run->b)
         .field("service", str_of(a, "service"))
-        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st))
-        .end_object();
+        .field("why", no_ale(st).empty() ? str_of(a, "why") : no_ale(st));
+    if (const auto* choices = member(a, "follow_on"); choices && choices->is_array()) {
+        w.begin_array("follow_on");
+        for (const auto& item : choices->arr) {
+            const auto service = no_frequency(str_of(item, "service"));
+            const auto channel = no_frequency(str_of(item, "channel"));
+            const auto role = str_of(item, "role");
+            if (!service.empty() && !channel.empty() && (role == "data" || role == "voice"))
+                w.begin_object().field("service", service).field("channel", channel).field("role", role).end_object();
+        }
+        w.end_array();
+    }
+    w.end_object();
     w.begin_array("calls");
     for (auto& p : placed) write_state(w, p, st);
     w.end_array();

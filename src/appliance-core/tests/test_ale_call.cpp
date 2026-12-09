@@ -195,13 +195,16 @@ int main() {
     ctl->clear();
     std::string pid;
     {
-        pna::JsonValue v = parsed(prepare(*core));
+        auto invalid = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","follow_on":"other"})"));
+        CHECK(!okv(invalid) && contains(err_of(invalid), "follow_on"));
+        pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","follow_on":"data"})"));
         CHECK(okv(v));
         pid = str(v, "prepare_id");
         CHECK(pid.rfind("AC-", 0) == 0 && nm(v, "expires_s") == 120);
         const pna::JsonValue& c = sub(v, "confirm");
         CHECK(str(c, "kind") == "ale_call" && str(c, "to") == "STAB1" && str(c, "service") == "amateur" &&
               str(c, "channel") == "PRAC-SEND" && str(c, "control") == "local");
+        CHECK(str(c, "follow_on") == "data");
         CHECK(ctl->acts() == 0);
     }
 
@@ -244,6 +247,10 @@ int main() {
     // ---- The y places the call: one operator claim with to, on the channel
     // the y showed, owner core; never a standing mode.
     {
+        auto changed = parsed(api(*core, R"({"cmd":"ale_call_confirm","prepare_id":")" + pid +
+                                        R"(","confirm":"Y","follow_on":"voice"})"));
+        CHECK(!okv(changed) && contains(err_of(changed), "follow_on"));
+        CHECK(ctl->count("claim") == 0);
         pna::JsonValue v = parsed(confirm(*core, pid));
         CHECK(okv(v) && str(v, "kind") == "ale_call" && str(v, "claim") == "C-1a2b" && bl(v, "granted"));
         CHECK(str(v, "to") == "STAB1" && str(v, "channel") == "PRAC-SEND");
@@ -251,7 +258,7 @@ int main() {
         pna::JsonValue q = parsed(ctl->last("claim"));
         CHECK(str(q, "owner") == "core" && str(q, "kind") == "operator" && str(q, "service") == "amateur" &&
               str(q, "to") == "STAB1" && str(q, "channel") == "PRAC-SEND");
-        CHECK(!has(q, "standing") && !has(q, "hold_s"));
+        CHECK(!has(q, "standing") && !has(q, "hold_s") && str(q, "follow_on") == "data");
         // Spent: a second y places nothing.
         v = parsed(confirm(*core, pid));
         CHECK(!okv(v) && contains(err_of(v), "no such y dialog"));
@@ -268,6 +275,19 @@ int main() {
         CHECK(calls && calls->is_array() && calls->arr.size() == 1);
         CHECK(str(calls->arr[0], "state") == "calling" && str(calls->arr[0], "to") == "STAB1" &&
               str(calls->arr[0], "claim") == "C-1a2b");
+        auto with_choices = status();
+        with_choices.insert(with_choices.size() - 2,
+            R"(,"follow_on":[{"service":"amateur","channel":"PRAC-SEND","role":"data","dial_hz":100},)"
+            R"({"service":"amateur","channel":"PRAC-SEND","role":"other"}])");
+        ctl->replies["status"] = with_choices;
+        const auto advertised = sub(parsed(api(*core, R"({"cmd":"ale_calls"})")), "ale");
+        const auto* options = advertised.get("follow_on");
+        CHECK(options && options->is_array() && options->arr.size() == 1);
+        if (options && options->arr.size() == 1) {
+            CHECK(str(options->arr[0], "channel") == "PRAC-SEND");
+            CHECK(str(options->arr[0], "role") == "data");
+            CHECK(!has(options->arr[0], "dial_hz"));
+        }
         // Linked: status.linked holds its claim; and the link is listed.
         ctl->replies["status"] = status(
             R"([{"radio":"ft897d","service":"amateur","channel":"PRAC-SEND","to":"STAB1","role":"caller","claim":"C-1a2b",)"

@@ -285,7 +285,7 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
     }
     if (cmd == "standing_off") {
         const std::string mode = req["mode"];
-        if (mode != "all" && !core_standing_mode(mode)) return err("mode is machine, routing, auto_qsl, ale or all");
+        if (mode != "all" && !core_standing_mode(mode)) return err("mode is machine, routing, auto_qsl, ale, ale_follow_on or all");
         GaleKeyReply r = gk->revoke(mode, "turned off by the operator");
         JsonWriter w;
         w.begin_object().field("ok", true).field("mode", mode).field("on", false);

@@ -3583,8 +3583,14 @@ never a group call or AllCall; the controller and gale-key enforce that, not the
 No burst the core writes is marked `ale`, and `ale` alone opens no SAP 14
 connection (Lean SIS link, "Two SAPs").
 
+`ale_follow_on` grants the controller permission to answer a follow-on
+channel proposal within an established AQC link. Its service must list
+the mode. It uses the same prepare, confirmation, status and revoke
+calls. ALE call answers retain their own `ale` grant. Like `ale`,
+`ale_follow_on` never marks a core payload or opens SAP 14 by itself.
+
 `{"cmd":"standing_off","mode":"routing"}` (`mode` is `machine`, `routing`, `auto_qsl`,
-`ale` or `"all"`; no `service`: a mode is on for one service at a time) →
+`ale`, `ale_follow_on` or `"all"`; no `service`: a mode is on for one service at a time) →
 `{"ok":true,"mode":"routing","on":false,"gale_key":{...}}`. The mode is off in
 the core at once, whatever gale-key answers, and gale-key is sent `revoke`.
 EMCON turned on turns every mode off the same way. gale-key also revokes
@@ -3817,6 +3823,14 @@ call, AllCall (`@?@`), AnyCall (`@@?`) or a wildcard (`?`) is refused, and nothi
 widens it only as each JITC call type is built). The service must be one the core has a table for.
 
 ### ale_call_prepare
+
+For an AQC follow-on call, include `"follow_on":"data"` or
+`"follow_on":"voice"` in `ale_call_prepare`. The confirmation summary
+includes the role, and `ale_call_confirm` forwards the prepared role
+to the controller. A confirmation cannot replace it. The controller
+checks the selected calling channel and traffic role against the
+local service and channel tables. Omitting `follow_on` places an
+ordinary ALE call.
 
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>"}`, or with the operator's pick of channel,
 `{"cmd":"ale_call_prepare","service":"S","to":"<ADDRESS>","channel":"<LABEL>"}` →

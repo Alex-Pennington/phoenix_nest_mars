@@ -168,7 +168,7 @@ GaleKeyReply GaleKeySocket::call_within(const std::string& request, int timeout_
 // ------------------------------------------------------------------ helpers
 
 const std::vector<std::string>& core_standing_modes() {
-    static const std::vector<std::string> m = {"machine", "routing", "auto_qsl", "ale"};
+    static const std::vector<std::string> m = {"machine", "routing", "auto_qsl", "ale", "ale_follow_on"};
     return m;
 }
 
@@ -727,7 +727,7 @@ GaleKey::Prepared GaleKey::prepare_standing(const std::string& mode, const std::
     TellGone tg{*this};
     Prepared p;
     if (!core_standing_mode(mode)) {
-        p.error = "mode is machine, routing, auto_qsl or ale";
+        p.error = "mode is machine, routing, auto_qsl, ale or ale_follow_on";
         return p;
     }
     // The table decides (docs/api.md, "Automatic modes come from the table").
@@ -1345,6 +1345,7 @@ std::vector<std::string> GaleKey::standing() {
 }
 
 GaleKeyReply GaleKey::key_standing_now(const KeyItem& it, const std::string& mode) {
+    if (mode == "ale_follow_on") return not_reached("the ALE follow-on grant is for the controller's reply only");
     if (!core_standing_mode(mode) || !standing_on(mode)) return not_reached("standing " + mode + " is off");
     if (sis_) {
         GaleKeyReply r = send_key(it, "", "", mode);
