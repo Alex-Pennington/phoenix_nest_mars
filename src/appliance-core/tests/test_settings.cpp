@@ -125,9 +125,15 @@ int main() {
     CHECK(row(v, "screen-profile") && str(*row(v, "screen-profile"), "value") == "new:en" &&
           str(*row(v, "screen-profile"), "default") == "new:en" && str(*row(v, "screen-profile"), "group") == "Display" &&
           str(*row(v, "screen-profile"), "type") == "choice" && str(*row(v, "screen-profile"), "class") == "operator");
-    CHECK(row(v, "screen-profile")->get("choices") && row(v, "screen-profile")->get("choices")->arr.size() == 2);
+    CHECK(row(v, "screen-profile")->get("choices") && row(v, "screen-profile")->get("choices")->arr.size() == 3);
     v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "fr:en"}});
     CHECK(!ok(v));
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "classic:ste"}});
+    CHECK(!ok(v));
+    v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "new:ste"}});
+    CHECK(ok(v));
+    v = call({{"cmd", "settings_list"}});
+    CHECK(str(*row(v, "screen-profile"), "value") == "new:ste");
     v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "classic:en"}});
     CHECK(ok(v));
     v = call({{"cmd", "settings_list"}});
