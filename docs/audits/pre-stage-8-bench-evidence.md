@@ -234,3 +234,33 @@ At Web `d3a8f26c`, all three local fixture commands exited 0:
 ### Claim 2.16 — behavior without the primary store mount
 
 At Web `d3a8f26c`, `timeout 90s python3 -I -m unittest discover -s tests -p test_ale_scan_gangleri.py -k StationEngine` exited 0 with six passing tests. `StationEngine.test_store_not_mounted` injects a failed mount check and proves the actual launcher invokes its engine fixture with `--captures local/fallback/captures`. The launcher exits successfully. Claim **FAIL** if “its data store” means the configured primary mount. The behavior with no writable fallback at all is a distinct case and this run did not exercise it.
+
+### Claim 1.7 — completed focused T1 controller ARQ run
+
+PASS. Run `20261210T091357Z`, Web `2c7003b033c4ba4e1b5cabadc900b3c94e08ffb8`, Core `a5011b912009762b6a065060db8d148402cb6995`, modem key `7ce18a8261aa1632`.
+
+```sh
+TMPDIR="$scratch" timeout --kill-after=25s 1000s python3 -u tools/agent_walk.py t1 --arq --no-build \
+  --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" \
+  --summary-dir "$base/marscomap-t1-arq"
+```
+
+Exit 0 in 830 seconds. The retained summary names the forced-drop case as passing. The test deliberately loses a data frame, verifies retransmission and reassembly, and reads the delivered result through the Core and browser. The controller stand completed and cleaned up.
+
+### Selected Web browser suite
+
+At Web `d3a8f26c`, the following command exited 0 with 52 tests in about two minutes, in a detached worktree with its own Web build:
+
+```sh
+timeout 420s npm run test:e2e -- e2e/walk.spec.ts e2e/confirm.spec.ts e2e/emcon.spec.ts \
+  e2e/duty-log.spec.ts e2e/monthly-report.spec.ts e2e/chat-plain.spec.ts
+```
+
+- **3.3:** All four browser profiles reported five keystrokes beyond the message text. The harness opens the browser with a stub Core and verifies a queued send. It does not establish physical power-on or a real operator's behavior.
+- **3.4:** Browser task records were produced for the new profiles, but marked partial. In the STE record, task g stopped while the other seven task rows completed.
+- **3.7:** The confirmation fixture accepts a trusted keyboard y and refuses synthetic y or a click. The separate stand round trip verifies the service, channel and ID shown for its covered send paths.
+- **2.6, 3.8:** EMCON, plain chat, duty log and monthly report browser fixtures passed. These are separate from the station and cross-radio workflow requirements.
+
+### WWV retry status
+
+The focused WWV run `20261210T092535Z` passed the scanner build and exited 1 when its replay test produced no clock fix. Inspection found the scanner passed an unquoted WWV executable path to its shell when the worktree has spaces. Web `968862b4` quotes the executable, anchor and log paths. A new focused replay run is live.
