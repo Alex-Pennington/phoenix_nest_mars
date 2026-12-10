@@ -84,3 +84,12 @@ At Web `2ce52d54`, the same full menu fixture command exited 0. All 116 tests pa
 | `20261209T082634Z-6.log` | Web `fefa5ad25cc8`, Core `c2021a0bc418` (206, 208) | T3 passed (511). Stage 5 machine mode and auto-QSL exited 1 (513); voice and payload modes did not run (516, 523). |
 
 The two specifically named logs were recovered. Neither contains the literal aggregate count “371 PASS”. Other landings and the asserted total still need reconciliation before claim 4.7 is closed.
+
+### T1 simulator primitives
+
+Web revision `1b84ee46f07511dba041a289fe4f08914701aa20`. Both commands exited 0.
+
+| Claim | Command | Evidence |
+| --- | --- | --- |
+| 2.18 | `timeout 90s python3 tools/agent_walk.py t1 --power --summary-dir "$base/marscomap-t1-power"` | Run `20261210T084559Z` passed mains, battery, low, and mains recovery on the simulator. Group D must still define the required power report fields and timing. |
+| 2.12 | `timeout 90s python3 tools/agent_walk.py t1 --tuner --summary-dir "$base/marscomap-t1-tuner"` | Run `20261210T084603Z` passed the simulated provider, RF-off refusals and scan-plan handling. The keyed hardware tune remains a station verdict. |
