@@ -158,3 +158,15 @@ timeout 90s python3 -I -m unittest discover -s tests -p test_gale_key.py \
 ```
 
 The focused checks cover simulated PTT line exclusivity, refusal of CAT PTT and an unauthorized controller peer, hourly caps, and maximum key time. This is local evidence for claims 2.1, 2.3 and 2.5. No real devices were opened.
+
+### Claim 1.7 — retransmission on the isolated controller stand
+
+PASS for the planned T1 ARQ case. The short-scratch retry used Core `a5011b912009762b6a065060db8d148402cb6995` and Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` plus the worktree's WWV build path quoting change. The CMake quoting change affects only the later WWV phase. The command was:
+
+```sh
+TMPDIR="$scratch" timeout --kill-after=25s 900s python3 -u tools/agent_walk.py t1 --no-build \
+  --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" \
+  --summary-dir "$base/marscomap-t1-full-retry"
+```
+
+The runner emitted `controller stand ARQ case: PASS in 446 s (wall)`. The controller ARQ case in `tools/agent_walk.py:2773–2804` includes a forced dropped data frame, retransmission, and reassembled delivery. The overall T1 invocation was still running when this phase result was recorded.
