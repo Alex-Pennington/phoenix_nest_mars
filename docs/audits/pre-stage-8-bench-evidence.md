@@ -196,3 +196,21 @@ These component and static guard results support the operator/API claims. Physic
 At Web `67f8ef0a` and Core `a5011b9`, `agent_walk.py t1 --aqc --no-build` reported passing AQC and follow-on checks in both follow-on directions. The AQC phase passed in 197 seconds. The command then fell through to the full controller run despite the documented focused flag. The audit stopped its own simulated run after detecting the fallthrough. It exited 3. Claims 1.10 and 1.12 therefore have passing phase evidence only from that attempt.
 
 Web `8f528edc` returns after the dedicated AQC phase and adds a routing regression test. `python3 -m unittest discover -s tests -p test_agent_walk_run.py -k aqc_flag` exited 0. The corrected focused bench was started with the same Core binary and service fixtures.
+
+### Claims 1.10 and 1.12 — corrected focused AQC run
+
+PASS on the simulated stand. Run `20261210T091246Z` used Web `8f528edc35f72eefa299231ab649211add9d9818`, Core `a5011b912009762b6a065060db8d148402cb6995`, and modem key `7ce18a8261aa1632`.
+
+```sh
+TMPDIR="$scratch" timeout --kill-after=25s 330s python3 -u tools/agent_walk.py t1 --aqc --no-build \
+  --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" \
+  --summary-dir "$base/marscomap-t1-aqc-fixed"
+```
+
+Exit 0 in 200 seconds. The test ran baseline 2G, enabled AQC in a service table, verified AQC resource agreement, and released the link. In each follow-on direction, both ends moved to the follow-on channel, delivered a message and its receipt there, and returned to the calling channel. The summary verifies stand teardown.
+
+### Claim 4.3 — deploy fixtures
+
+At Web `2c7003b0`, `timeout 120s python3 -I tests/test_fresh_station.py` exited 0 with 219 tests, and `timeout 120s python3 -I tests/test_deploy_station.py` exited 0 with 154 tests. These fixture results cover fresh-deploy decisions and manifest handling. No station deployment occurred.
+
+A dedicated T1 ARQ mode, Web `2c7003b0`, now runs only the established controller round trip and ALE/ARQ phases. Its dispatch regression passed and the simulated ARQ run is live.
