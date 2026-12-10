@@ -268,3 +268,16 @@ The focused WWV run `20261210T092535Z` passed the scanner build and exited 1 whe
 ### Claim 2.14 — corrected WWV bench replay
 
 PASS for the focused T1 replay. Run `20261210T092917Z` used Web `968862b424ead002b920fe06a4580b89dcb6ce6b`, Core `a5011b912009762b6a065060db8d148402cb6995`, and modem key `7ce18a8261aa1632`. `TMPDIR="$scratch" timeout --kill-after=25s 210s python3 -u tools/agent_walk.py t1 --wwv-clock --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-wwv-fixed"` exited 0 in 44 seconds. The replay reported a confirmed fix, clock source `wwv`, and one WWV block. Actual reception and current configuration at both stations still require their pinned station record.
+
+### Core contract, service routing and second client checks
+
+At Core `a5011b912009762b6a065060db8d148402cb6995`, the following command exited 0 with three passes in 12.46 seconds:
+
+```sh
+cmake --build "$build" --target test_worlds test_codress test_core_api -j 4
+ctest --test-dir "$build" -R '^test_(worlds|codress|core_api)$' --output-on-failure --no-tests=error --timeout 60
+```
+
+`test_worlds` covers explicit cross-service refusals, automatic paths and plaintext codress refusal. `test_codress` covers synthetic appliance-to-appliance encrypted round trips. `test_core_api` validates the API contract against real Core replies over its fixture. This evidence supports claims 2.4, 6.1 and 6.9. It establishes no cipher-source provenance.
+
+**3.2 — PASS for the second-client check.** A Python smoke script started the same Core binary in temporary storage on a loopback API port and invoked `appliance-cli --port "$port" api status`, `api services_list`, and `api list`. Each exited 0 with an OK JSON response. The initial blank-instance attempt refused `services_list`; the successful run set an explicit synthetic station ID with `--station` and loaded the Core's service fixtures. It used an unused local Appendix A port and sent no traffic. The screen's dependency boundary still requires its own source coverage.
