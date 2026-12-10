@@ -44,3 +44,9 @@ Static review of the 20 contradictions and 13 claims beyond the evidence in the 
 | 11 | 1.1 | ROADMAP:751,780 specifies relevant payload modes. The list lacks the matching completed station walk. | Both modes and both directions where claimed, with recorded payload content checks and revisions. |
 | 12 | 1.22 | ROADMAP:39,43 records two held items. | On that baseline the unrestricted statement is contradicted. A later statement needs a later governing record. |
 | 13 | 5.6 | The list reports a QEMU rehearsal. ROADMAP:810–818 requires a finished clean-box installation and rollback rehearsal. | A real-device record for the image and revisions claimed. |
+
+## December 10 public-page recheck
+
+- **C9 and O12 still disagree with the roadmap.** The public roadmap's Next and How the rest lands sections say nothing is deferred. The repo roadmap at `2a1ea777`, lines 39 and 43, explicitly holds the tuner item and Mercury. [Public roadmap](https://marscom.app/roadmap)
+- **C15 needs an explicit scope distinction.** The public Devices page lists an internet connection under what a person needs to try the device. A factory-image offline installation is a separate claim. The Devices page needs to identify which install workflow the connection requirement applies to. The hardware offline result is still open. [Public Devices page](https://marscom.app/devices)
+- **C13 needs versioned wording.** The public proofs describe recorded WWV fixes. The focused T1 replay now also passed. The site results and replay do not establish that the same WWV configuration is active at both stations at a pinned current tip. [Public proofs](https://marscom.app/skywaves)
