@@ -307,3 +307,7 @@ At Web `46455d7d9e5b84ede631caf9068e1d10e7d8b0ee`, all three offline replay or s
 - `GALE_ALE_SCAN="$PWD/build/ale-scan" timeout 110s python3 -I tests/test_scanner_lag.py`: one pass, with fresh lag published from replay.
 
 The two scanner tests support claim 2.9's retune and lag behavior. The reply window itself is covered separately by the earlier T1 ALE and pinned station evidence.
+
+### Claim 1.14 — acceptance criteria from the authorized standard
+
+MIL-STD-188-141B Appendix A §§A.5.5.4.3–A.5.5.4.5 define distinct star-group, AllCall and AnyCall procedures. A star-group test must include an addressed member and an outside station and verify membership-based behavior. An AllCall test must verify receiver listening behavior with no response. An AnyCall test must exercise its distinct response behavior. A Core change that merely accepts the special address syntax cannot satisfy these checks. The inspected Core API rejects the addresses and the controller transmit branch at Web `46455d7d`, `tools/gale_rx.py:5309,5346`, describes an individual-address call. The planned controller acceptance test remains open under public issue #75.
