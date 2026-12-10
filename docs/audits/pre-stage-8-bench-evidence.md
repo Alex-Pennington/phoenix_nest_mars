@@ -220,3 +220,13 @@ A dedicated T1 ARQ mode, Web `2c7003b0`, now runs only the established controlle
 Web `d3a8f26c` adds a fixture that injects a timeout in the EMCON grant reader. It asserts one attempt, a 60-second subprocess timeout, and a failed read even when the subprocess raises. `timeout 60s python3 -I tests/test_emcon_leg.py` exited 0 with all 26 tests passing. This verifies one production wait. The plan's harness-wide claim remains open.
 
 The separate stage-1 harness fixture at Web `d3a8f26c`, `timeout 60s python3 -I tests/test_run_all_harness.py`, exited 0 with 15 tests. It checks that a regression against the stored baseline causes a failing exit and that mismatched input checksums are refused. This adds an exit-code regression check for claim 4.1.
+
+### Kiosk relay, service LQA and dummy-load interlock fixtures
+
+At Web `d3a8f26c`, all three local fixture commands exited 0:
+
+| Claim | Command | Scope |
+| --- | --- | --- |
+| 3.1 | `timeout 120s python3 -I tests/test_kiosk_walk.py` | 32 passes. Relay and launcher walk mode with a fake browser. Physical startup from power-on was not exercised. |
+| 1.13 | `timeout 120s python3 -I tests/test_lqa_service_leg.py` | 16 passes. Per-service storage and reporting with a fixture LQA database. Polling and channel ranking require their own check. |
+| 2.8 | `timeout 120s python3 -I tests/test_air_steps_leg.py` | 15 passes. Simulated station-step checks include dummy-load refusal. Real loads and transmissions remain part of the station check. |
