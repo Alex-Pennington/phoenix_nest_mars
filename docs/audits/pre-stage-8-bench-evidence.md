@@ -170,3 +170,9 @@ TMPDIR="$scratch" timeout --kill-after=25s 900s python3 -u tools/agent_walk.py t
 ```
 
 The runner emitted `controller stand ARQ case: PASS in 446 s (wall)`. The controller ARQ case in `tools/agent_walk.py:2773–2804` includes a forced dropped data frame, retransmission, and reassembled delivery. The overall T1 invocation was still running when this phase result was recorded.
+
+### Short-scratch T1 retry conclusion
+
+Run `20261210T085143Z` ended with wrapper exit 124 at the 900-second outer timeout. Its retained `last.txt` records an interrupted T1 run. The controller stand passed in 768 seconds, including the ARQ forced-drop check, both-way browser round trip, tested cross-service refusal, and simulated radio-front-end operations. Later phases were interrupted or not reached. Claim 1.7 has a documented passing phase and still needs a qualifying script exit under the audit plan.
+
+The agent-walk fixture suite separately exited 0 with 60 tests. Greybeard-ale commit `67f8ef0a` records the WWV build path quoting fix. A focused AQC run was started to exercise claims 1.10 and 1.12 without repeating the already completed controller phase.
