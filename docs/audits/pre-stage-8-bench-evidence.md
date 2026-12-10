@@ -146,3 +146,15 @@ At Web `dc304135`, both local runs exited 0:
 
 - `timeout 90s python3 -I -m unittest discover -s tests -p 'test_services.py'` passed 49 tests. This covers loader behavior and ownership checks for claims 6.2 and 6.7. It does not verify a shipped appliance's actual permission manifest.
 - `timeout 90s python3 -I -m unittest discover -s tests -p 'test_radio_drivers.py'` passed 36 tests. This covers the software drivers with simulated devices and the addition of a second receiver by a table row. It supplies bench evidence for 2.2, 2.13, 6.3, and 6.5. Real-radio family coverage remains a station check.
+
+### Focused keying checks
+
+At Web `dc304135`, the full fake-device `test_gale_key.py` suite exited 124 at the 180-second outer timeout. A focused rerun exited 0 with all eight selected tests passing in 16.224 seconds:
+
+```sh
+timeout 90s python3 -I -m unittest discover -s tests -p test_gale_key.py \
+  -k line_ptt_never_asserts -k cat_ptt_on_in_the_host_file \
+  -k a_root_peer_outside_the_controller -k hourly_cap -k maximum_key_time
+```
+
+The focused checks cover simulated PTT line exclusivity, refusal of CAT PTT and an unauthorized controller peer, hourly caps, and maximum key time. This is local evidence for claims 2.1, 2.3 and 2.5. No real devices were opened.
