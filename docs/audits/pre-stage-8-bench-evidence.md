@@ -63,3 +63,13 @@ Read-only review of `~/greybeard-ale/local/test-menu/20261210T023359Z-6.log` on 
 ### Full menu fixture retest
 
 At Web `bc1a70f0`, `timeout 150s python3 -m unittest discover -s tests -p 'test_test_menu.py'` exited 1. It ran 116 tests in 66.288 seconds with six failures in the Choice6, TxPathSteps and VoiceStep fixture groups. The focused AleLeg checks passed. Claim 4.1 still needs a green full harness run and confirmation that the fixture expectations cover the intended current order.
+
+### Earlier successful station run
+
+Saga log `~/greybeard-ale/local/test-menu/20261209T220620Z-6.log` identifies Web `4c78e257490678865726b53ec4332a716e57bc11` and Core `936526633f9771f856cb1cb4fa19bdf9b68b6d55` in the manifest checks at lines 227 and 229.
+
+| Claim | Result at those tips | Log lines |
+| --- | --- | --- |
+| 1.1 | PASS for 75S and 75L in both directions with payload checks. The later run stopped before this step, so it supplies no current-tip verdict. | 723–724, 729–730, 826 |
+| 1.15 | MELPe 2400 and the complete voice step passed. The later failure at a different pair of tips remains the latest voice result reviewed. | 649–656, 681–688, 818 |
+| 1.13 | The per-service LQA step passed. This step did not verify polling across channels and choosing the highest-ranked channel. The later polling step is explicitly marked not run in the December 10 log at line 724. | 830 |
