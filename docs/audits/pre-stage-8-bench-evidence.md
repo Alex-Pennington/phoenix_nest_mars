@@ -133,3 +133,9 @@ At Web `ed3cfa12`, `timeout 90s python3 -I -m unittest discover -s tests -p test
 
 - **5.4 FAIL for the allow-list wording.** `tools/public_export.sh:17–24,150–168` archives a selected tree after removing specified paths. The tests confirm this exclude-list workflow and fresh-history behavior. They do not establish an allow-list or approve what a candidate public release contains.
 - **5.5 PASS for the Group A refusal check.** The fixture rejects an exclude entry that is absent from the selected ref. The separate decision authority is a policy-record question.
+
+### Engineering gate fixture and release decision record
+
+At Web `dc304135`, `timeout 180s python3 -I -m unittest discover -s tests -p 'test_eng_gates.py'` exited 0 with 47 passing tests in 9.954 seconds. The fixtures cover engineering key-log accounting, caps, watchdog, and a simulated PTT line. This is evidence for claim 2.5's engineering path. Controller-wide and deployed settings coverage remain separate.
+
+For claim 5.5's policy component, Web baseline `2a1ea777`, `ROADMAP.md:813`, assigns the CUI/FOUO decision to Alex. This record plus the earlier missing-exclude refusal establishes the two stated audit checks. It does not classify any release contents.
