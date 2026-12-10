@@ -230,3 +230,7 @@ At Web `d3a8f26c`, all three local fixture commands exited 0:
 | 3.1 | `timeout 120s python3 -I tests/test_kiosk_walk.py` | 32 passes. Relay and launcher walk mode with a fake browser. Physical startup from power-on was not exercised. |
 | 1.13 | `timeout 120s python3 -I tests/test_lqa_service_leg.py` | 16 passes. Per-service storage and reporting with a fixture LQA database. Polling and channel ranking require their own check. |
 | 2.8 | `timeout 120s python3 -I tests/test_air_steps_leg.py` | 15 passes. Simulated station-step checks include dummy-load refusal. Real loads and transmissions remain part of the station check. |
+
+### Claim 2.16 — behavior without the primary store mount
+
+At Web `d3a8f26c`, `timeout 90s python3 -I -m unittest discover -s tests -p test_ale_scan_gangleri.py -k StationEngine` exited 0 with six passing tests. `StationEngine.test_store_not_mounted` injects a failed mount check and proves the actual launcher invokes its engine fixture with `--captures local/fallback/captures`. The launcher exits successfully. Claim **FAIL** if “its data store” means the configured primary mount. The behavior with no writable fallback at all is a distinct case and this run did not exercise it.
