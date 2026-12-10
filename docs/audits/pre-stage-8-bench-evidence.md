@@ -1,0 +1,46 @@
+# Pre-Stage-8 follow-up bench evidence
+
+The December 10 work order was supplied directly in chat. Runs below use local, isolated worktrees without station hardware. Tyr owns Choice 6 on the stations.
+
+## Claim 1.8 — SIS
+
+Core commit `a5011b912009762b6a065060db8d148402cb6995`.
+
+```sh
+cmake -S "$core/src/appliance-core" -B "$build"
+cmake --build "$build" --target test_sis_controller -j 4
+ctest --test-dir "$build" -R '^test_sis_controller$' --output-on-failure --no-tests=error --timeout 60
+```
+
+The test command exited 0. One test passed in 34.76 seconds. The simulated controller cases in `src/appliance-core/tests/test_sis_controller.cpp:1129–1177` accept a frame above 2048 bytes with a 4096-byte bind and reject it with a 2048-byte bind. This is a **FAIL** for the fixed-ceiling wording and bench evidence for the negotiated ceiling.
+
+The local greybeard-ale commit `147e7492` corrects the roadmap's MTU and ARQ confirmation wording and updates the README's Stage 6 description. It has not been pushed.
+
+## Additional Core T0 checks
+
+The eight targets below were built with `cmake --build "$build" --target test_ale_call test_acp127 test_acp127_ops test_compose test_route_next test_ops test_groundzero test_no_service_names -j 4` at the same Core revision.
+
+```sh
+ctest --test-dir "$build" -R '^test_(ale_call|acp127|acp127_ops|compose|route_next|ops|groundzero|no_service_names)$' --output-on-failure --no-tests=error --timeout 60
+```
+
+Exit 0, eight of eight passed in 18.34 seconds.
+
+| Claim | Evidence |
+| --- | --- |
+| 1.14 | The existing `test_ale_call` verifies address rejection. The test passes and confirms the current API behavior that fails the group-call claim. It does not exercise successful group calls. |
+| 1.17–1.19 | The ACP 127 and compose tests passed. Treat these as fixture evidence. A fixture test alone cannot settle interoperability or standard conformance. |
+| 3.8, 6.1, 6.2 | The Core operations, route selection and service-name tests passed. The full operator workflows and cross-repository behavior still require their own checks. |
+| 5.11 | PASS for the isolated sealed-box rally scenario. `test_groundzero.cpp:550` sets the simulated seal date four years earlier and the test exercises the rally. |
+| 5.10, 6.12 | The Ground Zero fixture passed. The rebuilt hardware and first-start claim still needs its own coverage. |
+
+## Claim 4.1 — menu harness fixture
+
+Web revision `147e7492` has documentation-only changes relative to `2a1ea777`. The menu tests use a dummy repository, fake deployment helpers and fake SSH. No station was accessed.
+
+```sh
+timeout 60s python3 -m unittest discover -s tests -p 'test_test_menu.py'
+timeout 60s python3 -m unittest discover -s tests -p 'test_test_menu.py' -k AleLeg
+```
+
+The full fixture suite exceeded the outer timeout and exited 124. The narrower run exited 1 with two failures out of 12. In `test_choice_6_runs_the_leg_after_t3_then_turns_ale_answers_off_on_both` and `test_the_run_never_asks_anything`, the expected final ALE leg is the reply-window check. The actual final leg polls LQA before cleanup. The menu fixture fails. This result does not establish that the live run or the non-interactivity requirement failed.
