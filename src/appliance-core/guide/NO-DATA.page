@@ -1,0 +1,13 @@
+PAGE NO-DATA
+TITLE When station data is unavailable
+KIND screen
+SCREENS NO-DATA
+HELP Read the status before returning to your work.
+BEGIN_TEXT
+This screen reports when the kiosk has no data from the Core. Read its
+status and wait for the connection to return. Check that the latest
+station and message status appears before continuing.
+
+If the screen stays here, ask the person maintaining the appliance
+to check the Core connection.
+END

@@ -1,0 +1,14 @@
+PAGE FORMS
+TITLE Choosing a station form
+KIND screen
+SCREENS FORMS
+HELP Select a form from the list and open it.
+BEGIN_TEXT
+Choose a form by its name and summary. Open it to see the fields and
+follow its own instructions. Use GUIDE within the form to read the
+help for that particular form.
+
+Template maintenance is separate from filling out a form. Check the
+form name before saving a template change or restoring its built-in
+template.
+END

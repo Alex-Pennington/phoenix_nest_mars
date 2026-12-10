@@ -1,0 +1,13 @@
+PAGE GUIDE
+TITLE Finding help in GUIDE
+KIND screen
+SCREENS GUIDE
+HELP Choose the screen help, a message type, first start, or the page list.
+BEGIN_TEXT
+Choose This screen for the place you came from. In Compose, This message
+type opens help for the selected message type. Use First start to see
+the next setup step, or open All pages to browse the guide.
+
+Follow a related page from the page you're reading when you need another
+part of the task. Use Escape to return to your work.
+END

@@ -1,0 +1,13 @@
+PAGE HELP
+TITLE Reading the keyboard reference
+KIND screen
+SCREENS HELP
+HELP Read the keys and status words, then return to the screen you were using.
+BEGIN_TEXT
+The keyboard reference lists the actions for the previous screen, the
+shared frame keys, and the status words. Read the sections for your
+current layer because the available actions depend on where you are.
+
+Use the return action to leave the reference. Open GUIDE from a working
+screen when you need instructions for a task.
+END

@@ -1,0 +1,14 @@
+PAGE RX-LOG
+TITLE Reading the receive log
+KIND screen
+SCREENS RX-LOG
+HELP Select a receive row to inspect the burst and any available recording.
+BEGIN_TEXT
+The log shows receive events reported by the Core. Use the visible rows
+to find the event you want, then select it to see its details.
+
+A row can report a burst that was heard without a decoded message. When
+the Core names a recording and playback is available, use the playback
+action to listen. If it names no recording, read the reason shown in
+the detail panel.
+END
