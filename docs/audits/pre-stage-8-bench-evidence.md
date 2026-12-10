@@ -285,3 +285,9 @@ ctest --test-dir "$build" -R '^test_(worlds|codress|core_api)$' --output-on-fail
 ### Claim 1.13 — focused polling and LQA channel selection
 
 PASS on T1. Run `20261210T093008Z` used Web `509aa5546af518e666418256ad248c3354fdffb1` and Core `a5011b912009762b6a065060db8d148402cb6995`. `TMPDIR="$scratch" timeout --kill-after=25s 420s python3 -u tools/agent_walk.py t1 --lqa --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-lqa"` exited 0 in 237 seconds. Both Core instances advertised polling and selection. The stand polled both directions, ranked a stronger measurement above a newer weaker one, and called on the higher-ranked channel. Both stand units stopped. This resolves the evaluation's original no-evidence entry for the isolated bench. No current station result was inferred.
+
+### Claim 1.21 and 6.11 — forwarding coverage and remaining stand gap
+
+Core `a5011b912009762b6a065060db8d148402cb6995` has an existing three-Core forwarding fixture. The earlier passing `test_route_next` run exercised three Core instances sharing an in-process modem (`tests/test_route_next.cpp:116–134`), automatic forwarding and gateway fallback (`:146–179`). The fixture verifies delivery to the destination Core after the first candidate does not answer. It does not exercise the ACP 193 ground-routing request or a three-node ALE/controller stand. Web `e816ba91`, `tools/standing_leg.py:50`, explicitly excludes the third-station relay from its two-node walk.
+
+At the same Core revision, `ctest --test-dir "$build" -R '^test_(bbs|receipt_back|qsl_any)$' --output-on-failure --no-tests=error --timeout 60` exited 0 with three passes in 24.21 seconds. This adds Core fixture evidence for automatic message handling and receipt correlation. It does not close the three-controller requirement.
