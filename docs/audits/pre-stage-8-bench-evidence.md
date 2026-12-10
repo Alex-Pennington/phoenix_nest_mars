@@ -110,3 +110,7 @@ Run `20261210T084801Z` at Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` and Cor
 - **1.5:** Appendix A transmit loopback passed 17 tests. The 108-case waveform matrix was not established by this run.
 - **1.3:** The WID 0 Long ITU Poor fixture passed four seeds at −1 dB, with 18,432 bits and no wrong, missing or extra bits. This is a bench result for one mode.
 - The controller-based phases stopped at setup because the Unix socket path exceeded the platform limit. The WWV phase passed an unquoted worktree path to CMake and also stopped at setup. Neither failure establishes a functional defect in the claim under test.
+
+### Claim 1.5 — Appendix A waveform matrix
+
+PASS. At Web `e9d2c2d791d6a1ddca33f009414d862baf66a693`, modem build key `7ce18a8261aa1632`, `ctest --test-dir "$modem_build" -R '^appa_lan_110d$' --output-on-failure --no-tests=error` exited 0 in 30.10 seconds. CTest's `Testing/Temporary/LastTest.log:132` reports 108/108 checks passed. This is the dedicated two-modem loopback matrix, separate from the 17-test transmit loopback above.
