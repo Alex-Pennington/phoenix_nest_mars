@@ -293,3 +293,7 @@ Core `a5011b912009762b6a065060db8d148402cb6995` has an existing three-Core forwa
 At the same Core revision, `ctest --test-dir "$build" -R '^test_(bbs|receipt_back|qsl_any)$' --output-on-failure --no-tests=error --timeout 60` exited 0 with three passes in 24.21 seconds. This adds Core fixture evidence for automatic message handling and receipt correlation. It does not close the three-controller requirement.
 
 The authorized ACP 193(A), paragraphs 105 and 113, defines interoperability for the ground-routing request from a mobile HF user to a compatible ground station. Paragraph 105 leaves the ground station's routing implementation outside the publication's scope. The three-Core forwarding fixture therefore supplies no ACP 193 request evidence. Claim 1.21 needs a request/response test for the named protocol and a separate end-to-end check of forwarding on the controller stand.
+
+### Claim 2.6 — focused EMCON run
+
+PASS on T1. Run `20261210T093430Z` used Web `e816ba91`, Core `a5011b912009762b6a065060db8d148402cb6995`, modem key `7ce18a8261aa1632`. `TMPDIR="$scratch" timeout --kill-after=25s 420s python3 -u tools/agent_walk.py t1 --emcon --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-emcon"` exited 0 in 211 seconds. Both simulated endpoint architectures revoked all applicable grants on EMCON ON. EMCON OFF restored no grant, and teardown verified all owned units stopped. This adds a qualifying bench run to the prior pinned station record.
