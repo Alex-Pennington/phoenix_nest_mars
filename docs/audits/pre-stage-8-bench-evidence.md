@@ -348,3 +348,11 @@ Saga `20261210T083722Z-6.log` records manifest verification for both endpoints a
 The roadmap's November 29 ruling (Web `2a1ea777`, `ROADMAP.md:1864–1875`) also forbids screenshots saved alongside a text-based acceptance walk. The round-trip harness violated that rule through explicit Playwright PNG capture and automatic failure screenshots. Web `4de63474` removes both, disables screenshots in failure traces, and keeps the text and DOM captures. The explicit documentation photography workflow is outside this walk.
 
 On a local loopback pair at Core `a5011b9`, `npx playwright test -c playwright.roundtrip.config.ts --grep 'a failing step captures both stations as text and DOM without images' --output "$results/playwright"` exited 0. The induced failure stopped the walk, left two text and two DOM files, and a recursive PNG check in the isolated output directory found none. PASS for the corrected round-trip capture path. Its captured screen text and Core replies remain available for diagnosis.
+
+### Claim 1.1 — current simulated payload modes
+
+At Web `4de634749c1b209429c8f9be101adc5743fd8dc5`, Core `a5011b912009762b6a065060db8d148402cb6995` and modem key `7ce18a8261aa1632`, `agent_walk.py t1 --payload-modes --no-build` exited 0 in 104 seconds (run `20261210T094939Z`). The self-receive controller check ran every configured Compose payload mode. `apps/gale-web/e2e-roundtrip/payload-modes.spec.ts:44–47` requires both 75S and 75L before testing the mode list. This adds a current bench pass. It does not change which station tips were verified.
+
+### Claim 3.6 — GUIDE coverage failure
+
+At Web `32bd5cb542a237b6de35e4ede608319a5b9594c6`, `GALE_GUIDE_COVERAGE=1 timeout 60s npm test -- src/screens/guide/pages.test.ts` exited 1. The opt-in check maps the registered UI features and routes, first-run mapping, and each listed form to the result of `guide_help`. Ten of 47 routes fell back with `found: false`, including NET, DUTY, MONTHLY, CHAT, RX-LOG, FORMS, and the handout-load form. This is a **FAIL** for the all-features-have-guide coverage claim. Ordinary guide tests exited 0 with five passing and the explicit release audit skipped by default. The route inventory does not certify non-UI features.
