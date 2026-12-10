@@ -59,3 +59,7 @@ Read-only review of `~/greybeard-ale/local/test-menu/20261210T023359Z-6.log` on 
 | 1.15 | FAIL for MELPe 2400. The far Core had no matching decoded clip. The voice step exited 1. | 654, 688, 711 |
 | 6.11 | Machine mode and auto-QSL passed in both directions. This step does not cover three-station routing. | 708 |
 | 1.1, 1.13 | The payload-mode and per-service LQA steps were not run after the voice step stopped the run. | 720, 725 |
+
+### Full menu fixture retest
+
+At Web `bc1a70f0`, `timeout 150s python3 -m unittest discover -s tests -p 'test_test_menu.py'` exited 1. It ran 116 tests in 66.288 seconds with six failures in the Choice6, TxPathSteps and VoiceStep fixture groups. The focused AleLeg checks passed. Claim 4.1 still needs a green full harness run and confirmation that the fixture expectations cover the intended current order.
