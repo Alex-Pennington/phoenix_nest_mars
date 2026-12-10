@@ -315,3 +315,7 @@ MIL-STD-188-141B Appendix A §§A.5.5.4.3–A.5.5.4.5 define distinct star-group
 ### Claim 6.4 — priority arbitration fixture
 
 At Web `46455d7d`, `timeout 90s python3 -I -m unittest discover -s tests -p test_gale_rx.py -k claims_in_priority_order -k tune_never_uses_a_claim -k a_claim_is_never_released` exited 0. The controller fixture shows pending claims sorted by table priority, an existing claim protected from preemption, and the higher-ranked pending claim granted on release. This verifies controller radio-claim arbitration. It leaves simultaneous link establishment ordering open at the full controller stand.
+
+### Claims 1.3 and 1.4 — 110D internal modem round trip
+
+At Web `46455d7d9e5b84ede631caf9068e1d10e7d8b0ee`, modem build key `7ce18a8261aa1632`, `ctest --test-dir "$modem_build" -R '^appd_interop_quick$' --output-on-failure --no-tests=error` exited 0 in 4.59 seconds. Its report records 19/19 exact-message checks across the short-interleaver waveform IDs and variants at one sample rate. The transmitter and receiver were both this project's binaries. This does not establish cross-vendor interoperability, station-to-station 110D operation, or the full receiver condition matrix.
