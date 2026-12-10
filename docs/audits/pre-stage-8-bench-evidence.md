@@ -342,3 +342,9 @@ The local stand script exited 0. The kiosk delivered a clip and played decoded s
 ### Claim 1.15 — latest station voice step retains a failed direction
 
 Saga `20261210T083722Z-6.log` records manifest verification for both endpoints at lines 220 and 222, Web `1360fd3553368cd3ec0ccae092694fc7133c2492`, Core `a5011b912009762b6a065060db8d148402cb6995`. Line 654 classifies missing decoded speech in one MELPe 2400 direction as a known link-quality failure under #190. Lines 681–686 record playback in the reverse direction, with differing clip bytes reported. Line 687 reports overall voice-step exit 0. Claim 1.15 remains **FAIL** because the audit plan requires both directions to pass without a waiver. The rest of this Choice 6 log had no final summary when inspected.
+
+### Claim 4.5 — text-only walk captures
+
+The roadmap's November 29 ruling (Web `2a1ea777`, `ROADMAP.md:1864–1875`) also forbids screenshots saved alongside a text-based acceptance walk. The round-trip harness violated that rule through explicit Playwright PNG capture and automatic failure screenshots. Web `4de63474` removes both, disables screenshots in failure traces, and keeps the text and DOM captures. The explicit documentation photography workflow is outside this walk.
+
+On a local loopback pair at Core `a5011b9`, `npx playwright test -c playwright.roundtrip.config.ts --grep 'a failing step captures both stations as text and DOM without images' --output "$results/playwright"` exited 0. The induced failure stopped the walk, left two text and two DOM files, and a recursive PNG check in the isolated output directory found none. PASS for the corrected round-trip capture path. Its captured screen text and Core replies remain available for diagnosis.
