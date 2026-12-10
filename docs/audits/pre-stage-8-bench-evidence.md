@@ -139,3 +139,10 @@ At Web `ed3cfa12`, `timeout 90s python3 -I -m unittest discover -s tests -p test
 At Web `dc304135`, `timeout 180s python3 -I -m unittest discover -s tests -p 'test_eng_gates.py'` exited 0 with 47 passing tests in 9.954 seconds. The fixtures cover engineering key-log accounting, caps, watchdog, and a simulated PTT line. This is evidence for claim 2.5's engineering path. Controller-wide and deployed settings coverage remain separate.
 
 For claim 5.5's policy component, Web baseline `2a1ea777`, `ROADMAP.md:813`, assigns the CUI/FOUO decision to Alex. This record plus the earlier missing-exclude refusal establishes the two stated audit checks. It does not classify any release contents.
+
+### Service-table loader and simulated radio drivers
+
+At Web `dc304135`, both local runs exited 0:
+
+- `timeout 90s python3 -I -m unittest discover -s tests -p 'test_services.py'` passed 49 tests. This covers loader behavior and ownership checks for claims 6.2 and 6.7. It does not verify a shipped appliance's actual permission manifest.
+- `timeout 90s python3 -I -m unittest discover -s tests -p 'test_radio_drivers.py'` passed 36 tests. This covers the software drivers with simulated devices and the addition of a second receiver by a table row. It supplies bench evidence for 2.2, 2.13, 6.3, and 6.5. Real-radio family coverage remains a station check.
