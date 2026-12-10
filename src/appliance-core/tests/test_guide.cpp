@@ -227,6 +227,13 @@ static void guide(const fs::path& dir) {
     CHECK(ok(r) && str(sub(r, "page"), "id") == "MSG-COMPOSE" && str(sub(r, "type"), "id") == "TYPE-FREE_FORM");
     r = call(core, {{"cmd", "guide_help"}, {"screen", "FORM-BOOK"}});
     CHECK(ok(r) && str(sub(r, "page"), "kind") == "form");
+    // The release audit's newly covered screens use built-in pages.
+    for (const char* screen : {"NET", "DUTY", "MONTHLY", "CHAT", "RX-LOG", "FORMS", "HELP", "NO-DATA", "GUIDE"}) {
+        r = call(core, {{"cmd", "guide_help"}, {"screen", screen}});
+        CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == screen);
+    }
+    r = call(core, {{"cmd", "guide_help"}, {"screen", "FORM-HANDOUT_LOAD"}});
+    CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "kind") == "form");
     // A screen with no page yet: the main screen's page, never nothing.
     r = call(core, {{"cmd", "guide_help"}, {"screen", "NO-SUCH-SCREEN"}});
     CHECK(ok(r) && !yes(r, "found") && str(sub(r, "page"), "id") == "MAIN");
