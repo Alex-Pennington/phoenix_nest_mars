@@ -319,3 +319,9 @@ At Web `46455d7d`, `timeout 90s python3 -I -m unittest discover -s tests -p test
 ### Claims 1.3 and 1.4 — 110D internal modem round trip
 
 At Web `46455d7d9e5b84ede631caf9068e1d10e7d8b0ee`, modem build key `7ce18a8261aa1632`, `ctest --test-dir "$modem_build" -R '^appd_interop_quick$' --output-on-failure --no-tests=error` exited 0 in 4.59 seconds. Its report records 19/19 exact-message checks across the short-interleaver waveform IDs and variants at one sample rate. The transmitter and receiver were both this project's binaries. This does not establish cross-vendor interoperability, station-to-station 110D operation, or the full receiver condition matrix.
+
+### Claims 5.10 and 6.12 — Ground Zero controller stand
+
+PASS for the planned simulated Ground Zero workflow. Run `20261210T093802Z` used Web `46455d7d9e5b84ede631caf9068e1d10e7d8b0ee`, Core `a5011b912009762b6a065060db8d148402cb6995`, and modem key `7ce18a8261aa1632`. `TMPDIR="$scratch" timeout --kill-after=25s 480s python3 -u tools/agent_walk.py t1 --groundzero --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-groundzero"` exited 0 in 475 seconds.
+
+Both instances took turns as member and keymaster. The four legs covered simulated over-the-air and USB delivery, card exchange, fingerprint checks, keymaster acceptance, a synthetic encrypted round trip, and fingerprint-verified restoration of each pre-test identity. This proves the controller-stand scenario through the line API. It does not prove a physical rebuild and first-start USB load or the full operator forms experience.
