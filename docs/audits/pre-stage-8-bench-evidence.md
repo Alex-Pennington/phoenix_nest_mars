@@ -93,3 +93,12 @@ Web revision `1b84ee46f07511dba041a289fe4f08914701aa20`. Both commands exited 0.
 | --- | --- | --- |
 | 2.18 | `timeout 90s python3 tools/agent_walk.py t1 --power --summary-dir "$base/marscomap-t1-power"` | Run `20261210T084559Z` passed mains, battery, low, and mains recovery on the simulator. Group D must still define the required power report fields and timing. |
 | 2.12 | `timeout 90s python3 tools/agent_walk.py t1 --tuner --summary-dir "$base/marscomap-t1-tuner"` | Run `20261210T084603Z` passed the simulated provider, RF-off refusals and scan-plan handling. The keyed hardware tune remains a station verdict. |
+
+### GPS/PPS bench evidence
+
+Claim 2.17. Web revision `1b84ee46f07511dba041a289fe4f08914701aa20` for the host run. The firmware run used `e9d2c2d791d6a1ddca33f009414d862baf66a693`, which changes the T1 browser resolver and its regression test only.
+
+- `python3 -m unittest discover -s tests -p 'test_gps_pps_host.py'` exited 0 with 10 passing tests in 117.071 seconds. The test feeds synthetic serial traces to the host utility.
+- `timeout 60s python3 -m unittest discover -s tests -p 'test_gps_pps_firmware.py'` exited 0 with 25 passing tests in 9.347 seconds. The test runs the portable firmware harness on the host.
+
+PASS for the planned GPS/PPS bench checks. The run did not validate physical GPS timing at a station.
