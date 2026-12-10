@@ -161,7 +161,7 @@ The focused checks cover simulated PTT line exclusivity, refusal of CAT PTT and 
 
 ### Claim 1.7 — retransmission on the isolated controller stand
 
-PASS for the planned T1 ARQ case. The short-scratch retry used Core `a5011b912009762b6a065060db8d148402cb6995` and Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` plus the worktree's WWV build path quoting change. The CMake quoting change affects only the later WWV phase. The command was:
+The planned T1 ARQ phase reported a pass. The short-scratch retry used Core `a5011b912009762b6a065060db8d148402cb6995` and Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` plus the worktree's WWV build path quoting change. The CMake quoting change affects only the later WWV phase. The command was:
 
 ```sh
 TMPDIR="$scratch" timeout --kill-after=25s 900s python3 -u tools/agent_walk.py t1 --no-build \
