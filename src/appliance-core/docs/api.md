@@ -3853,6 +3853,15 @@ call, AllCall (`@?@`), AnyCall (`@@?`) or a wildcard (`?`) is refused, and nothi
 widens it only as each JITC call type is built). The service must be one the core has a table for.
 
 ### ale_call_prepare
+If `ale_calls.ale` advertises the corresponding capability, prepare accepts
+`lqa_poll` Y for a link quality poll or `lqa_select` Y to ask the
+controller to choose a channel (each Y or N, as every flag; true and false
+are read the same). LQA selection and an explicit `channel` are
+mutually exclusive. The summary includes `lqa_poll`, `lqa_select`, and
+`lqa_ranked`. If selection falls back to the configured send channel,
+`lqa_ranked` is false. The prepare holds the exact channel and poll choice
+for operator confirmation.
+
 
 For an AQC follow-on call, include `"follow_on":"data"` or
 `"follow_on":"voice"` in `ale_call_prepare`. The confirmation summary
@@ -3914,18 +3923,21 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
 `{"cmd":"ale_calls"}` (read only) → the controller's `status`, read for the kiosk:
 
     {"ok":true,
-     "ale":{"radio":"ft897d","running":true,"service":"S","why":""},
+     "ale":{"radio":"ft897d","running":true,"lqa_poll":true,"lqa_select":true,"service":"S","why":"",
+            "lqa":[{"service":"S","to":"<ADDRESS>","channel":"<LABEL>","failed":false,
+                    "lqa":{"rx_ber":2,"rx_sinad":18,"tx_ber":4,"tx_sinad":15}}]},
      "calls":[{"claim":"C-1a2b","to":"<ADDRESS>","service":"S","channel":"<LABEL>","placed":"...Z",
                "state":"linked","why":"","since":"...Z","at":"",
                "reply_ms":1043.5,"twr_ms":1306.7,"reply_early_ms":4.0,
-               "reply_unmeasured":["rx_path","tx_start"],"reply_tx_start_ms":45.2,"reply_rx_path_ms":12.3}],
+               "reply_unmeasured":["rx_path","tx_start"],"reply_tx_start_ms":45.2,"reply_rx_path_ms":12.3,
+               "lqa":null}],
      "linked":[{"to":"<ADDRESS>","role":"caller","service":"S","channel":"<LABEL>","since":"...Z"}],
      "answers":[{"from":"<ADDRESS>","service":"S","channel":"<LABEL>","result":"linked","why":"","at":"...Z",
                  "answer_tx_ms":802.0,"answer_order_ms":3.1,"answer_gate_ms":63.0,"answer_send_ms":7.0,
-                 "answer_ptt_ms":175.0,"answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9},
+                 "answer_ptt_ms":175.0,"answer_play_ms":null,"answer_sum_ms":1050.1,"answer_rx_ms":104.9,"lqa":null},
                 {"from":"<ADDRESS>","service":"S","channel":"","result":"refused","why":"...","at":"...Z",
                  "answer_tx_ms":null,"answer_order_ms":null,"answer_gate_ms":null,"answer_send_ms":null,
-                 "answer_ptt_ms":null,"answer_play_ms":null,"answer_sum_ms":null,"answer_rx_ms":null}]}
+                 "answer_ptt_ms":null,"answer_play_ms":null,"answer_sum_ms":null,"answer_rx_ms":null,"lqa":null}]}
 
 - `calls`: the last 8 calls placed here, newest first, kept in memory (a restart forgets them).
   `state` is `linked` while `status.linked` holds the call's claim; otherwise the newest outcome
@@ -3948,7 +3960,12 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
   start"). `reply_ms` is not moved by them. All six come from the newest outcome of the call in
   `status.ale.last` that carries `reply_ms`, so they stay after the link ends. Before the
   controller gives them, `reply_ms`, `twr_ms`, `reply_early_ms` and the two measured terms are null
-  and `reply_unmeasured` is empty. A row is the contract's `AleCallState`.
+  and `reply_unmeasured` is empty. `state` is `polled` for an individual LQA poll that completed
+  (greybeard-ale `docs/ale-link.md`, "Individual LQA polling"), and `lqa` is its measurement both
+  ways from that outcome: `rx_ber` and `rx_sinad`, how this station heard the called station, and
+  `tx_ber` and `tx_sinad`, how the called station heard this station, as it reported them (BER the
+  MIL-STD-188-141B Table A-XIII code, SINAD in dB, each 0 to 30, null for 31 or none). `lqa` is
+  null in every other state. A row is the contract's `AleCallState`.
 - `linked`: every link now, those this station called (`caller`) and those it answered (`called`).
 - `answers`: the controller's outcomes for calls to this station (`role` `called` in
   `status.ale.last`), newest first: `linked` when it answered, and `refused` when it would not
@@ -3962,8 +3979,13 @@ dialog held by another connection is refused. `key_cancel` never drops an ALE ca
   attestation read back, `answer_send_ms` to draws-send's start and `answer_ptt_ms` to the Pi's PTT on
   (a radio head, the Pi's clock), `answer_play_ms` to gale-key's player start, `answer_sum_ms` the
   call's decoded end to the last of them, and `answer_rx_ms` the receive path's least lag to ale-link,
-  on the sender's clock. Each is null where the controller gave none; a refused call has none. A row
-  is the contract's `AleAnswer`.
+  on the sender's clock. Each is null where the controller gave none; a refused call has none.
+  `result` `polled` is an LQA poll this station answered, with `lqa` its measurement both ways as
+  in `calls`; `lqa` is null for every other result. A row is the contract's `AleAnswer`.
+- `ale.lqa`: the controller's LQA store (`status.ale.lqa`), read only: per service, station
+  (`to`) and channel label, the newest measurement both ways (`lqa`, as in `calls`), or `failed`
+  true with `lqa` null when the newest outcome there was no response. BOOK's pick shows it beside
+  each channel. A row is the contract's `AleLqaStored`.
 - `ale.why` says why there is no ALE link control (`ale.radio` empty).
 
 Labels and addresses only: no dial and no frequency. A controller that refuses or does not answer
