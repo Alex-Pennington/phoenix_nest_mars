@@ -190,3 +190,9 @@ At Web `67f8ef0a`, `npm test` exited 1 with 59 failures confined to the API-call
 - `timeout 180s npm test` exited 0 with **1,582 tests in 86 files** passing in 62.17 seconds.
 
 These component and static guard results support the operator/API claims. Physical kiosk startup and the full end-to-end walk require their own runs.
+
+### AQC and follow-on focused runner
+
+At Web `67f8ef0a` and Core `a5011b9`, `agent_walk.py t1 --aqc --no-build` reported passing AQC and follow-on checks in both follow-on directions. The AQC phase passed in 197 seconds. The command then fell through to the full controller run despite the documented focused flag. The audit stopped its own simulated run after detecting the fallthrough. It exited 3. Claims 1.10 and 1.12 therefore have passing phase evidence only from that attempt.
+
+Web `8f528edc` returns after the dedicated AQC phase and adds a routing regression test. `python3 -m unittest discover -s tests -p test_agent_walk_run.py -k aqc_flag` exited 0. The corrected focused bench was started with the same Core binary and service fixtures.
