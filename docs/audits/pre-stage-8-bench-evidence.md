@@ -122,3 +122,7 @@ Claim 3.5. At Web `1d8ffa73`, `python3 -I tests/test_ste_check.py` exited 0 with
 ### Claim 2.15 — recorded-decode bench collision
 
 The recorded-decode fixture reached its worker-start assertion. At Web `1d8ffa73` plus a local diagnostic-only assertion change, `RECORDED_DECODE_BIN="$modem_build/bin" RECORDED_DECODE_WORK="$scratch" timeout 150s python3 -I tests/test_recorded_decode.py` exited 1 with one failure and one skip. The diagnostic confirmed that an already-running local decoder owns the worker's host-wide abstract Unix socket. The worker refused a second instance. Namespace creation was unavailable to the current user. The existing worker was left running. This attempt did not reach the fixture's merge and recorded-recovery assertions. The independent vector case was skipped because no vector directory was supplied.
+
+### Claim 2.16 — store setup and catch-up
+
+At Web `ed3cfa12`, `timeout 60s python3 -I tests/test_store_first_run.py` exited 0 with 20 tests, and `timeout 60s python3 -I tests/test_store_catchup.py` exited 0 with 28 tests. The fixtures cover store provisioning with fake disk commands and recovery of buffered data. The assertion that the engine stops without its data store still needs an engine-level check.
