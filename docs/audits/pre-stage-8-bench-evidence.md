@@ -264,3 +264,7 @@ timeout 420s npm run test:e2e -- e2e/walk.spec.ts e2e/confirm.spec.ts e2e/emcon.
 ### WWV retry status
 
 The focused WWV run `20261210T092535Z` passed the scanner build and exited 1 when its replay test produced no clock fix. Inspection found the scanner passed an unquoted WWV executable path to its shell when the worktree has spaces. Web `968862b4` quotes the executable, anchor and log paths. A new focused replay run is live.
+
+### Claim 2.14 — corrected WWV bench replay
+
+PASS for the focused T1 replay. Run `20261210T092917Z` used Web `968862b424ead002b920fe06a4580b89dcb6ce6b`, Core `a5011b912009762b6a065060db8d148402cb6995`, and modem key `7ce18a8261aa1632`. `TMPDIR="$scratch" timeout --kill-after=25s 210s python3 -u tools/agent_walk.py t1 --wwv-clock --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-wwv-fixed"` exited 0 in 44 seconds. The replay reported a confirmed fix, clock source `wwv`, and one WWV block. Actual reception and current configuration at both stations still require their pinned station record.
