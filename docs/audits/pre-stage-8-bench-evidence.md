@@ -214,3 +214,7 @@ Exit 0 in 200 seconds. The test ran baseline 2G, enabled AQC in a service table,
 At Web `2c7003b0`, `timeout 120s python3 -I tests/test_fresh_station.py` exited 0 with 219 tests, and `timeout 120s python3 -I tests/test_deploy_station.py` exited 0 with 154 tests. These fixture results cover fresh-deploy decisions and manifest handling. No station deployment occurred.
 
 A dedicated T1 ARQ mode, Web `2c7003b0`, now runs only the established controller round trip and ALE/ARQ phases. Its dispatch regression passed and the simulated ARQ run is live.
+
+### Claim 4.4 — 60-second EMCON grant-read cap
+
+Web `d3a8f26c` adds a fixture that injects a timeout in the EMCON grant reader. It asserts one attempt, a 60-second subprocess timeout, and a failed read even when the subprocess raises. `timeout 60s python3 -I tests/test_emcon_leg.py` exited 0 with all 26 tests passing. This verifies one production wait. The plan's harness-wide claim remains open.
