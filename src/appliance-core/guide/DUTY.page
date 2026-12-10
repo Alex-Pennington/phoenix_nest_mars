@@ -1,0 +1,15 @@
+PAGE DUTY
+TITLE Duty and station log
+KIND screen
+SCREENS DUTY
+HELP Read the current shift, start or end duty, or add a log entry.
+BEGIN_TEXT
+Read the current operator and the last turnover note before taking duty.
+Use the on-duty action to enter your operator name and an optional note.
+When you leave duty, use the off-duty action and record any turnover note
+the next operator needs.
+
+To write a station log entry, select its kind, enter the note and confirm
+the entry. Read the duty log below the shift panel to check what was saved.
+Use the screen's read-again action to refresh the shift and log.
+END

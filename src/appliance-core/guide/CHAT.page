@@ -1,0 +1,18 @@
+PAGE CHAT
+TITLE Plain chat
+KIND screen
+SCREENS CHAT
+HELP Pick the station and service, enter a line, then review the send question.
+BEGIN_TEXT
+Choose the destination and service first. The link to that station must
+already be set to plain. If the screen cannot confirm that setting or the
+link uses another format, it refuses the send without changing the link.
+
+Enter one short line and open the send question with the on-screen action.
+Review the destination and service before you press y. This is plain
+traffic. Leave out sensitive content and use channel labels in place of
+frequencies.
+
+The recent chat list shows sent and received lines. Use read again to
+refresh the list.
+END

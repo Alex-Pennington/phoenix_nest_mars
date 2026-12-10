@@ -1,0 +1,14 @@
+PAGE MONTHLY
+TITLE Reading the monthly traffic report
+KIND screen
+SCREENS MONTHLY
+HELP Enter a month as YYYY-MM, or leave it blank, then read the report.
+BEGIN_TEXT
+Enter the year and month you need in YYYY-MM form. Leave the month blank
+to let the Core choose its default. Press Enter in the month field or use
+the read action shown on the screen.
+
+Read the returned report and check that it covers the intended month
+before using the figures. If the report cannot be read, the screen shows
+the error. Correct the month or reconnect to the Core and try again.
+END

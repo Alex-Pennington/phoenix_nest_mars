@@ -1,0 +1,18 @@
+PAGE NET
+TITLE Working a net
+KIND screen
+SCREENS NET
+HELP Pick a schedule slot or open a net by hand. Use the keys shown on screen.
+BEGIN_TEXT
+Select a schedule slot to open its net. Use the manual open action when
+there is no slot for the net you are running. Check the channel label and
+net control station before you confirm the action.
+
+Select the open net to view its roster and check-ins. Use check-in to add an
+arrival. To record a departure, select the station and use check-out. The
+net view distinguishes the current check-ins from roster members who have
+not checked in.
+
+Use the close action when the net is finished. Read the confirmation before
+accepting it. Closed nets remain available for review.
+END
