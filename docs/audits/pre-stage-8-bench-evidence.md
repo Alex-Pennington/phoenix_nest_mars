@@ -44,3 +44,18 @@ timeout 60s python3 -m unittest discover -s tests -p 'test_test_menu.py' -k AleL
 ```
 
 The full fixture suite exceeded the outer timeout and exited 124. The narrower run exited 1 with two failures out of 12. In `test_choice_6_runs_the_leg_after_t3_then_turns_ale_answers_off_on_both` and `test_the_run_never_asks_anything`, the expected final ALE leg is the reply-window check. The actual final leg polls LQA before cleanup. The menu fixture fails. This result does not establish that the live run or the non-interactivity requirement failed.
+
+The focused menu fixture was fixed in local greybeard-ale commit `bc1a70f0`. The same `-k AleLeg` command then exited 0 with 12 passing tests in 9.115 seconds. That result covers the modeled ordering and non-interactivity cases. A full suite result is separate.
+
+## Station evidence from saga
+
+Read-only review of `~/greybeard-ale/local/test-menu/20261210T023359Z-6.log` on saga. No station command was run by Codex. Manifest verification for both endpoints identifies Web `7666153cda17` and Core `a5011b912009` at lines 220 and 222. The full hashes resolve to `7666153cda17b471a27f417d550bc43ab271cbfb` and `a5011b912009762b6a065060db8d148402cb6995`. Web predates PR 189, so the run is pinned historical evidence.
+
+| Claim | Station result | Log line |
+| --- | --- | --- |
+| 1.9 | PASS for live reply windows and SIS delivery in both directions | 707 |
+| 2.6 | PASS for EMCON grant revocation on both endpoints | 709 |
+| 1.11 | PASS for the RLSU and 5066 ARQ step in both directions | 710 |
+| 1.15 | FAIL for MELPe 2400. The far Core had no matching decoded clip. The voice step exited 1. | 654, 688, 711 |
+| 6.11 | Machine mode and auto-QSL passed in both directions. This step does not cover three-station routing. | 708 |
+| 1.1, 1.13 | The payload-mode and per-service LQA steps were not run after the voice step stopped the run. | 720, 725 |
