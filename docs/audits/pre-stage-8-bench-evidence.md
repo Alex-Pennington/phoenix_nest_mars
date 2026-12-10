@@ -176,3 +176,8 @@ The runner emitted `controller stand ARQ case: PASS in 446 s (wall)`. The contro
 Run `20261210T085143Z` ended with wrapper exit 124 at the 900-second outer timeout. Its retained `last.txt` records an interrupted T1 run. The controller stand passed in 768 seconds, including the ARQ forced-drop check, both-way browser round trip, tested cross-service refusal, and simulated radio-front-end operations. Later phases were interrupted or not reached. Claim 1.7 has a documented passing phase and still needs a qualifying script exit under the audit plan.
 
 The agent-walk fixture suite separately exited 0 with 60 tests. Greybeard-ale commit `67f8ef0a` records the WWV build path quoting fix. A focused AQC run was started to exercise claims 1.10 and 1.12 without repeating the already completed controller phase.
+
+### Tiers and service-name fixtures
+
+- Claim 4.2. At Web `382b0a80`, `GALE_CORE_SERVICES="$core/src/appliance-core/tests/fixtures/services" timeout 90s python3 -I tests/test_agent_walk_tiers.py` exited 0 with 118 tests in 7.875 seconds. These fixtures cover the modeled T2/T3 boundaries and preflight rules. No deployment occurred, and equivalence between T1 and actual station environments still requires evidence.
+- Claim 6.2. At Web `67f8ef0a`, `timeout 120s python3 -I tests/test_no_service_names.py` exited 0 with 13 tests. The Web guard tracks a legacy baseline, so this result verifies the regression rule against new service literals. Core's separate no-service-names fixture and the service-table loader checks also passed earlier.
