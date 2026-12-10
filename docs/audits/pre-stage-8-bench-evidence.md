@@ -297,3 +297,13 @@ The authorized ACP 193(A), paragraphs 105 and 113, defines interoperability for 
 ### Claim 2.6 — focused EMCON run
 
 PASS on T1. Run `20261210T093430Z` used Web `e816ba91`, Core `a5011b912009762b6a065060db8d148402cb6995`, modem key `7ce18a8261aa1632`. `TMPDIR="$scratch" timeout --kill-after=25s 420s python3 -u tools/agent_walk.py t1 --emcon --no-build --core "$build/appliance-core" --services-from "$core/src/appliance-core/tests/fixtures/services" --summary-dir "$base/marscomap-t1-emcon"` exited 0 in 211 seconds. Both simulated endpoint architectures revoked all applicable grants on EMCON ON. EMCON OFF restored no grant, and teardown verified all owned units stopped. This adds a qualifying bench run to the prior pinned station record.
+
+### Radio front end, scanner retune and lag checks
+
+At Web `46455d7d9e5b84ede631caf9068e1d10e7d8b0ee`, all three offline replay or simulated-device commands exited 0:
+
+- `timeout 110s python3 -I tests/test_radio_frontend.py`: 37 passes. Combined with the earlier radio-driver suite's forbidden-byte insertion checks, this supports the guarded driver paths in claim 2.2. It does not establish coverage of every hardware route.
+- `timeout 110s python3 -I tests/scan_retune_test.py "$PWD/build/ale-scan"`: passed retune recovery, exhaustion, and stop during backoff.
+- `GALE_ALE_SCAN="$PWD/build/ale-scan" timeout 110s python3 -I tests/test_scanner_lag.py`: one pass, with fresh lag published from replay.
+
+The two scanner tests support claim 2.9's retune and lag behavior. The reply window itself is covered separately by the earlier T1 ALE and pinned station evidence.
