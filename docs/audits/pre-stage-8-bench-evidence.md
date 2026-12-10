@@ -356,3 +356,7 @@ At Web `4de634749c1b209429c8f9be101adc5743fd8dc5`, Core `a5011b912009762b6a06506
 ### Claim 3.6 — GUIDE coverage failure
 
 At Web `32bd5cb542a237b6de35e4ede608319a5b9594c6`, `GALE_GUIDE_COVERAGE=1 timeout 60s npm test -- src/screens/guide/pages.test.ts` exited 1. The opt-in check maps the registered UI features and routes, first-run mapping, and each listed form to the result of `guide_help`. Ten of 47 routes fell back with `found: false`, including NET, DUTY, MONTHLY, CHAT, RX-LOG, FORMS, and the handout-load form. This is a **FAIL** for the all-features-have-guide coverage claim. Ordinary guide tests exited 0 with five passing and the explicit release audit skipped by default. The route inventory does not certify non-UI features.
+
+### Claim 1.1 — newer pinned station payload result
+
+Saga Choice 6 log `20261210T083722Z-6.log`, Web `1360fd3553368cd3ec0ccae092694fc7133c2492` and Core `a5011b912009762b6a065060db8d148402cb6995` (manifest checks at 220 and 222), records PASS for 75S and 75L in both directions (721–722, 727–728), and the payload-mode step exits 0 (730). This is a passing station payload step. The complete Choice 6 run had not yet posted a final summary at the time of review.
