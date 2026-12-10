@@ -118,3 +118,7 @@ PASS. At Web `e9d2c2d791d6a1ddca33f009414d862baf66a693`, modem build key `7ce18a
 ### STE checker evidence
 
 Claim 3.5. At Web `1d8ffa73`, `python3 -I tests/test_ste_check.py` exited 0 with nine passing tests. The checker output explicitly reports warnings only and no ASD-STE100 dictionary validation. These tests support the UI language-sheet and checker components. They do not establish a single Core row selects the language across the Core text and guides.
+
+### Claim 2.15 — recorded-decode bench collision
+
+The recorded-decode fixture reached its worker-start assertion. At Web `1d8ffa73` plus a local diagnostic-only assertion change, `RECORDED_DECODE_BIN="$modem_build/bin" RECORDED_DECODE_WORK="$scratch" timeout 150s python3 -I tests/test_recorded_decode.py` exited 1 with one failure and one skip. The diagnostic confirmed that an already-running local decoder owns the worker's host-wide abstract Unix socket. The worker refused a second instance. Namespace creation was unavailable to the current user. The existing worker was left running. This attempt did not reach the fixture's merge and recorded-recovery assertions. The independent vector case was skipped because no vector directory was supplied.
