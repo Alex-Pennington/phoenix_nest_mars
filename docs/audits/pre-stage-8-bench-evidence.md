@@ -360,3 +360,7 @@ At Web `32bd5cb542a237b6de35e4ede608319a5b9594c6`, `GALE_GUIDE_COVERAGE=1 timeou
 ### Claim 1.1 — newer pinned station payload result
 
 Saga Choice 6 log `20261210T083722Z-6.log`, Web `1360fd3553368cd3ec0ccae092694fc7133c2492` and Core `a5011b912009762b6a065060db8d148402cb6995` (manifest checks at 220 and 222), records PASS for 75S and 75L in both directions (721–722, 727–728), and the payload-mode step exits 0 (730). This is a passing station payload step. The complete Choice 6 run had not yet posted a final summary at the time of review.
+
+### GUIDE coverage follow-up
+
+Core `b83547e` adds pages for NET, DUTY, MONTHLY, and CHAT. Web `b02046e3` synchronizes those four pages. `node scripts/core-guide.mjs check "$core"` exited 0 and confirmed identical page copies. At the new Core revision, `ctest --test-dir "$build" -R '^test_guide$' --output-on-failure --no-tests=error --timeout 60` exited 0. The Web opt-in coverage audit still exits 1, reduced from ten missing routes to six: RX-LOG, FORMS, FORM-HANDOUT_LOAD, HELP, NO-DATA, and GUIDE. Claim 3.6 remains FAIL until the gaps in the checked inventory are resolved.
