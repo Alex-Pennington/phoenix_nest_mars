@@ -126,3 +126,10 @@ The recorded-decode fixture reached its worker-start assertion. At Web `1d8ffa73
 ### Claim 2.16 — store setup and catch-up
 
 At Web `ed3cfa12`, `timeout 60s python3 -I tests/test_store_first_run.py` exited 0 with 20 tests, and `timeout 60s python3 -I tests/test_store_catchup.py` exited 0 with 28 tests. The fixtures cover store provisioning with fake disk commands and recovery of buffered data. The assertion that the engine stops without its data store still needs an engine-level check.
+
+### Claims 5.4 and 5.5 — public export fixture
+
+At Web `ed3cfa12`, `timeout 90s python3 -I -m unittest discover -s tests -p test_public_export.py -v` exited 0 with all 18 tests passing in 3.531 seconds. The fixture uses temporary Git repositories and does not publish.
+
+- **5.4 FAIL for the allow-list wording.** `tools/public_export.sh:17–24,150–168` archives a selected tree after removing specified paths. The tests confirm this exclude-list workflow and fresh-history behavior. They do not establish an allow-list or approve what a candidate public release contains.
+- **5.5 PASS for the Group A refusal check.** The fixture rejects an exclude entry that is absent from the selected ref. The separate decision authority is a policy-record question.
