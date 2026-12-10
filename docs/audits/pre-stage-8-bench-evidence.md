@@ -114,3 +114,7 @@ Run `20261210T084801Z` at Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` and Cor
 ### Claim 1.5 — Appendix A waveform matrix
 
 PASS. At Web `e9d2c2d791d6a1ddca33f009414d862baf66a693`, modem build key `7ce18a8261aa1632`, `ctest --test-dir "$modem_build" -R '^appa_lan_110d$' --output-on-failure --no-tests=error` exited 0 in 30.10 seconds. CTest's `Testing/Temporary/LastTest.log:132` reports 108/108 checks passed. This is the dedicated two-modem loopback matrix, separate from the 17-test transmit loopback above.
+
+### STE checker evidence
+
+Claim 3.5. At Web `1d8ffa73`, `python3 -I tests/test_ste_check.py` exited 0 with nine passing tests. The checker output explicitly reports warnings only and no ASD-STE100 dictionary validation. These tests support the UI language-sheet and checker components. They do not establish a single Core row selects the language across the Core text and guides.
