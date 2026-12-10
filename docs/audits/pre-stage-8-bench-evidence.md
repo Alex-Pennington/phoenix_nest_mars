@@ -73,3 +73,14 @@ Saga log `~/greybeard-ale/local/test-menu/20261209T220620Z-6.log` identifies Web
 | 1.1 | PASS for 75S and 75L in both directions with payload checks. The later run stopped before this step, so it supplies no current-tip verdict. | 723–724, 729–730, 826 |
 | 1.15 | MELPe 2400 and the complete voice step passed. The later failure at a different pair of tips remains the latest voice result reviewed. | 649–656, 681–688, 818 |
 | 1.13 | The per-service LQA step passed. This step did not verify polling across channels and choosing the highest-ranked channel. The later polling step is explicitly marked not run in the December 10 log at line 724. | 830 |
+
+At Web `2ce52d54`, the same full menu fixture command exited 0. All 116 tests passed in 67.589 seconds. Only test expectations changed. The tests check the new LQA poll position and retain coverage of fail-fast cleanup. Claim 4.1 passes for this local menu fixture.
+
+### Claim 4.7 — recovered Choice 6 landing records
+
+| Saga log | Manifest pins | Evidence |
+| --- | --- | --- |
+| `20261209T071929Z-6.log` | Web `5926d93d543c`, Core `c2021a0bc418` (203, 205) | The step summary starts at 761 and has no nonzero exits. T3 (766), voice (771), and payload modes (778) report exit 0. |
+| `20261209T082634Z-6.log` | Web `fefa5ad25cc8`, Core `c2021a0bc418` (206, 208) | T3 passed (511). Stage 5 machine mode and auto-QSL exited 1 (513); voice and payload modes did not run (516, 523). |
+
+The two specifically named logs were recovered. Neither contains the literal aggregate count “371 PASS”. Other landings and the asserted total still need reconciliation before claim 4.7 is closed.
