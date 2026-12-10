@@ -311,3 +311,7 @@ The two scanner tests support claim 2.9's retune and lag behavior. The reply win
 ### Claim 1.14 — acceptance criteria from the authorized standard
 
 MIL-STD-188-141B Appendix A §§A.5.5.4.3–A.5.5.4.5 define distinct star-group, AllCall and AnyCall procedures. A star-group test must include an addressed member and an outside station and verify membership-based behavior. An AllCall test must verify receiver listening behavior with no response. An AnyCall test must exercise its distinct response behavior. A Core change that merely accepts the special address syntax cannot satisfy these checks. The inspected Core API rejects the addresses and the controller transmit branch at Web `46455d7d`, `tools/gale_rx.py:5309,5346`, describes an individual-address call. The planned controller acceptance test remains open under public issue #75.
+
+### Claim 6.4 — priority arbitration fixture
+
+At Web `46455d7d`, `timeout 90s python3 -I -m unittest discover -s tests -p test_gale_rx.py -k claims_in_priority_order -k tune_never_uses_a_claim -k a_claim_is_never_released` exited 0. The controller fixture shows pending claims sorted by table priority, an existing claim protected from preemption, and the higher-ranked pending claim granted on release. This verifies controller radio-claim arbitration. It leaves simultaneous link establishment ordering open at the full controller stand.
