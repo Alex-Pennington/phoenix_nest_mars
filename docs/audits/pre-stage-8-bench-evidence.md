@@ -102,3 +102,11 @@ Claim 2.17. Web revision `1b84ee46f07511dba041a289fe4f08914701aa20` for the host
 - `timeout 60s python3 -m unittest discover -s tests -p 'test_gps_pps_firmware.py'` exited 0 with 25 passing tests in 9.347 seconds. The test runs the portable firmware harness on the host.
 
 PASS for the planned GPS/PPS bench checks. The run did not validate physical GPS timing at a station.
+
+### First full T1 attempt
+
+Run `20261210T084801Z` at Web `e9d2c2d791d6a1ddca33f009414d862baf66a693` and Core `a5011b912009762b6a065060db8d148402cb6995` exited 1. The browser-path parsing fix allowed the runner to find Playwright. Input resolution, build, browser loopback and the simulator primitives passed.
+
+- **1.5:** Appendix A transmit loopback passed 17 tests. The 108-case waveform matrix was not established by this run.
+- **1.3:** The WID 0 Long ITU Poor fixture passed four seeds at −1 dB, with 18,432 bits and no wrong, missing or extra bits. This is a bench result for one mode.
+- The controller-based phases stopped at setup because the Unix socket path exceeded the platform limit. The WWV phase passed an unquoted worktree path to CMake and also stopped at setup. Neither failure establishes a functional defect in the claim under test.
