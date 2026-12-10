@@ -181,3 +181,12 @@ The agent-walk fixture suite separately exited 0 with 60 tests. Greybeard-ale co
 
 - Claim 4.2. At Web `382b0a80`, `GALE_CORE_SERVICES="$core/src/appliance-core/tests/fixtures/services" timeout 90s python3 -I tests/test_agent_walk_tiers.py` exited 0 with 118 tests in 7.875 seconds. These fixtures cover the modeled T2/T3 boundaries and preflight rules. No deployment occurred, and equivalence between T1 and actual station environments still requires evidence.
 - Claim 6.2. At Web `67f8ef0a`, `timeout 120s python3 -I tests/test_no_service_names.py` exited 0 with 13 tests. The Web guard tracks a legacy baseline, so this result verifies the regression rule against new service literals. Core's separate no-service-names fixture and the service-table loader checks also passed earlier.
+
+### Web component suite and path fix
+
+At Web `67f8ef0a`, `npm test` exited 1 with 59 failures confined to the API-call guard file. The guard constructed a TypeScript source path from a URL pathname, leaving the space percent-encoded. Web commit `382b0a80` converts the file URL to a filesystem path. With Node 22.23.5 and npm 10.9.9:
+
+- `timeout 150s npm test -- src/core/calls.guard.test.ts` exited 0 with all 185 focused checks passing.
+- `timeout 180s npm test` exited 0 with **1,582 tests in 86 files** passing in 62.17 seconds.
+
+These component and static guard results support the operator/API claims. Physical kiosk startup and the full end-to-end walk require their own runs.
