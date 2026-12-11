@@ -40,6 +40,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <tuple>
 
 using namespace pna;
 namespace fs = std::filesystem;
@@ -466,15 +467,30 @@ int main() {
             CHECK(parse_json(reception_json(reception_none("mars", kHeardNoAnswer)), n) && str(n, "report") == "none" &&
                   str(n, "waveform") == "110A (assumed)" && str(n, "why") == kHeardNoAnswer);
         }
-        {
-            const std::string metadata = R"(,"waveform":"110A","mode":"1200S","voice":{"profile":"codec2-700c","seconds":0.04})";
+        for (const auto& [profile, mode, accepted] : {
+                 std::tuple<const char*, const char*, bool>{"codec2-700c", "1200S", true},
+                 {"codec2-700c", "1200H", false},
+                 {"melpe-600", "600S", true},
+                 {"melpe-600", "600H", true},
+                 {"melpe-600", "1200H", false},
+                 {"melpe-1200", "1200S", true},
+                 {"melpe-1200", "1200H", true},
+                 {"melpe-2400", "2400S", true},
+                 {"melpe-2400", "2400V", true},
+             }) {
+            const std::string metadata = std::string(R"(,"waveform":"110A","mode":")") + mode +
+                                         R"(","voice":{"profile":")" + profile + R"(","seconds":0.04})";
             const auto voice = heard({entry(7, "BENCHBOOT", "test", "voice-bench", 1, metadata)});
             JsonValue report;
             CHECK(voice.size() == 1 && parse_json(reception_json(reception_of(voice[0])), report));
             const auto* audio = report.get("voice");
-            CHECK(audio && str(*audio, "profile") == "codec2-700c" && str(*audio, "boot") == "BENCHBOOT" &&
-                  audio->get("seq") && audio->get("seq")->n == 7 && audio->get("seconds") &&
-                  audio->get("seconds")->n == 0.04);
+            if (accepted) {
+                CHECK(audio && str(*audio, "profile") == profile && str(*audio, "boot") == "BENCHBOOT" &&
+                      audio->get("seq") && audio->get("seq")->n == 7 && audio->get("seconds") &&
+                      audio->get("seconds")->n == 0.04);
+            } else {
+                CHECK(!audio);
+            }
         }
         // At start the newest delivered seq is the floor: an older entry is never taken.
         {
