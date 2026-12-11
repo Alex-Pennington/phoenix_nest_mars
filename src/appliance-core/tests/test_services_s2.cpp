@@ -135,15 +135,40 @@ int main() {
             return replace_all(third_table(name, true), R"("waveforms": ["110a"])",
                                R"("waveforms": ["110a"], "payload_modes": )" + modes);
         };
+        const std::vector<std::string> expected{"75S", "D0S", "C12800US"};
+        std::vector<std::string> all;
+        for (const char* rate : {"75", "150", "300", "600", "1200", "2400"})
+            for (const char* suffix : {"S", "L"}) all.push_back(std::string(rate) + suffix);
+        all.push_back("4800S");
+        for (const char* suffix : {"S", "M", "L"}) all.push_back(std::string("D0") + suffix);
+        for (int width = 1; width <= 13; ++width)
+            for (const char* suffix : {"U", "S", "M", "L"}) all.push_back("D" + std::to_string(width) + suffix);
+        for (const char* rate : {"3200", "4800", "6400", "8000", "9600"})
+            for (const char* suffix : {"US", "VS", "S", "M", "L", "VL"}) all.push_back(std::string("C") + rate + suffix);
+        all.push_back("C12800US");
+        CHECK(all.size() == 99);
+        std::string full = "[";
+        for (const auto& mode : all) {
+            if (full.size() > 1) full += ", ";
+            full += "\"" + mode + "\"";
+        }
+        full += "]";
+
         std::vector<std::string> r;
-        auto modes = pna::Services::from_texts({{"payload", table("payload", R"(["75S", "75L", "600S"])")},
-                                               {"invalid", table("invalid", R"(["ale"])")},
+        auto modes = pna::Services::from_texts({{"payload", table("payload", R"(["75S", "D0S", "C12800US"])")},
+                                               {"full", table("full", full)},
                                                {"legacy", third_table("legacy", true)}}, &r);
-        CHECK(modes->valid("payload") && modes->valid("legacy") && !modes->valid("invalid"));
-        CHECK(r.size() == 1 && contains(r.front(), "radio.payload_modes"));
-        const std::vector<std::string> expected{"75S", "75L", "600S"};
+        CHECK(r.empty());
         CHECK(modes->find("payload") && modes->find("payload")->payload_modes == expected);
+        CHECK(modes->find("full") && modes->find("full")->payload_modes == all);
         CHECK(modes->find("legacy") && modes->find("legacy")->payload_modes.empty());
+
+        for (const char* invalid : {R"(["D14S"])", R"(["D0U"])", R"(["C12800L"])", R"(["600X"])",
+                                    R"(["ale"])", R"(["75S", "75S"])"}) {
+            r.clear();
+            auto bad = pna::Services::from_texts({{"invalid", table("invalid", invalid)}}, &r);
+            CHECK(!bad->valid("invalid") && r.size() == 1 && contains(r.front(), "radio.payload_modes"));
+        }
     }
 
     // Voice requires an explicit, ordered list of supported profiles.
