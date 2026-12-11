@@ -2910,8 +2910,9 @@ with `decoded_note` "No key for this message on this station.") and
 
 `data_rate` and `interleave` come from the row's `reception` block:
 `data_rate` is its `rate_bps` as `"600 bps"`, and `interleave` is `"short"`
-for `S` and `"long"` for `L`. Each is `""` when the block does not give it,
-and on a row with no block (a message this station sent, or one typed in).
+for `S`, `"long"` for `L`, `"ultra short"` for `U` and `"medium"` for `M`.
+Each is `""` when the block does not give it and on a row with no block
+(a message this station sent, or one typed in).
 `props_note` says which: "from the station controller's report of this
 burst", "from the capture's listing", "the station controller gave no
 report of this burst", or, with no block, "the station controller does not
@@ -2942,8 +2943,8 @@ table label or null, never a dial.
 
 ```
 "reception":{"report":"controller"|"capture"|"none","why":"…"?,"service":"S"|null,
-  "channel":"<LABEL>"|null,"radio":"<radio table name>"|null,"waveform":"110A",
-  "mode":"600S"|null,"rate_bps":600|null,"interleave":"S"|"L"|null,
+  "channel":"<LABEL>"|null,"radio":"<radio table name>"|null,"waveform":"110A"|"110D"|…,
+  "mode":"600S"|"D13M"|…|null,"rate_bps":600|null,"interleave":"U"|"S"|"M"|"L"|null,
   "quality_db":X|null,"quality_note":"…"?,"start_utc":"…Z"|null,"end_utc":"…Z"|null}
 ```
 
@@ -2954,13 +2955,18 @@ table label or null, never a dial.
 | `service` | The service the burst was heard in. For SIS this is the socket's service. For a capture it is the one Services, "Received traffic", gives: the sidecar's `service`, else the service of the plan channel the sidecar's `label` names. It is null when the burst has no service, as when a capture's sidecar names neither. |
 | `channel` | The channel table's label, or null. Never a dial: a value that reads as a frequency is null. |
 | `radio` | The radio table's name for the receiver, or null. |
-| `waveform` | `110A`, as reported. With no report it is `"110A (assumed)"`, because SIS carries only 110A bursts. |
-| `mode` | The modem's mode name, for example `600S`, or null. |
+| `waveform` | The reported waveform, for example `110A` or `110D`. With no controller waveform it is `"110A (assumed)"` for SIS. |
+| `mode` | The modem's mode name, for example `600S`, `1200H`, `2400V` or `D13M`, or null. |
 | `rate_bps` | The data rate in bits per second, or null. |
-| `interleave` | `S` (short) or `L` (long), or null. |
+| `interleave` | `U` (ultra short), `S` (short), `M` (medium), `L` (long), or null. |
 | `quality_db` | The modem's quality figure in dB, or null. It is a number only when the report or listing gives one as a number. The core never reads it from free text. |
 | `quality_note` | Present when `quality_db` is null: "the modem does not report quality". |
 | `start_utc`, `end_utc` | ISO 8601 UTC with milliseconds, or null. |
+
+For 110D, a mode of `D<wid><il>` supplies the interleaver when the report
+omits it. The WID is 0 through 13. The data rate comes from the report or
+listing and is null when it is missing. For 110A H and V modes, the digits
+supply the rate when the report or listing omits it.
 
 **Sources.**
 
@@ -3389,13 +3395,13 @@ This is the core's 5066 client (docs/stanag-5066-client.md) with `link = control
   reads the burst as it reads a decode from the captures. It makes an UNVERIFIED `DEC-` row of
   the whole burst, then reads the messages its bytes hold, so ACP 127 plain traffic makes its
   own `PLAIN-` row. The `DEC-` row's source names the live stream,
-  `SIS sis-<service>.sock SAP <n>`, and its waveform is 110A. The core reads neither the source
+  `SIS sis-<service>.sock SAP <n>`. The core reads neither the source
   SAP nor the source address. A connection reads only an indication for the SAP it bound
   (A.2.1.9 (3)): one for any other SAP, 14 on a SAP 13 connection included, is logged and
   dropped. So is a malformed one. In both cases the connection stays up and stays bound. Row ids
   come from the bytes, so a burst that arrives both over SIS and in a captures listing makes one
-  row of each kind. How the burst was heard (channel label, radio, mode, data rate, interleave,
-  times) comes afterwards from gale-rx's `status.heard`, and goes into the row's `reception`
+  row of each kind. How the burst was heard (channel label, radio, waveform, mode, data rate,
+  interleave, times) comes afterwards from gale-rx's `status.heard` and goes into the row's `reception`
   block (In box, "reception").
 - **The captures stay alongside it,** for nets and for debugging: the modems' captures are read
   as `link = burst` reads them, into the same rows.

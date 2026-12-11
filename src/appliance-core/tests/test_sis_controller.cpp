@@ -257,8 +257,9 @@ struct FakeController {
                 .field("service", h.service);
             if (h.channel.empty()) e.field_null("channel");
             else e.field("channel", h.channel);
-            e.field("radio", h.radio).field("waveform", h.waveform).field("mode", h.mode).field("rate_bps", h.rate_bps)
-                .field("interleave", h.interleave).raw("quality_db", h.quality).field("carrier_utc", h.carrier)
+            e.field("radio", h.radio).field("waveform", h.waveform).field("mode", h.mode);
+            if (h.rate_bps > 0) e.field("rate_bps", h.rate_bps);
+            e.field("interleave", h.interleave).raw("quality_db", h.quality).field("carrier_utc", h.carrier)
                 .field("last_data_utc", h.last_data).field("no_carrier_utc", h.no_carrier).field("time_basis", "rtcp")
                 .field("delivered", h.delivered)
                 .end_object();
@@ -1620,10 +1621,63 @@ int main() {
         CHECK(str(sub(get(dec_id(capd)), "props"), "props_note") == "from the capture's listing");
         CHECK(wait_for([&] { return !plain_of("RECEPTION BY CAPTURE").empty(); }, 5000));
         CHECK(str(rec(plain_of("RECEPTION BY CAPTURE")), "report") == "capture");
+        // An Appendix D capture uses the interleaver suffix and the listing's rate.
+        const std::string cap110d = "APPENDIX D CAPTURE";
+        {
+            const fs::path cap(st->gc.captures_dir);
+            const std::string nm = "20990102T030406Z_appendix-d";
+            std::ofstream(cap / (nm + ".m110d.0.bin"), std::ios::binary) << cap110d;
+            std::ofstream(cap / (nm + ".modems.json"), std::ios::binary)
+                << "{\"files\":[{\"file\":\"" << nm << ".m110d.0.bin\",\"mode\":\"D13U\",\"rate_bps\":9600}]}";
+        }
+        CHECK(wait_for([&] { return rec(dec_id(cap110d)).is_object(); }, 6000));
+        const auto rd = rec(dec_id(cap110d));
+        CHECK(str(rd, "report") == "capture" && str(rd, "waveform") == "110D");
+        CHECK(str(rd, "mode") == "D13U" && num(rd, "rate_bps") == 9600 && str(rd, "interleave") == "U");
+        CHECK(str(sub(get(dec_id(cap110d)), "props"), "interleave") == "ultra short");
+
         // A row with no block: a message this station sent.
         const std::string out_id = st->written("FARSTN", "SENT FROM HERE");
         CHECK(is_null(get(out_id), "reception"));
         CHECK(str(sub(get(out_id), "props"), "data_rate").empty());
+
+        // The mode names survive SIS reception and its controller report.
+        long long seq = 2;
+        auto check_mode = [&](const char* waveform, const char* mode, long long reported_rate,
+                              const char* reported_il, long long rate, const char* il, const char* props_il) {
+            FakeController::Heard h;
+            h.seq = ++seq;
+            h.boot = "BOOT-2";
+            h.data = std::string("MODE BURST ") + mode;
+            h.waveform = waveform;
+            h.mode = mode;
+            h.rate_bps = reported_rate;
+            h.interleave = reported_il;
+            f.put_heard(h);
+            CHECK(f.indicate("mars", 13, ind(13, h.data)));
+            const auto id = dec_id(h.data);
+            CHECK(settled(id));
+            const auto r = rec(id);
+            CHECK(str(r, "report") == "controller" && str(r, "waveform") == waveform && str(r, "mode") == mode);
+            if (rate > 0) CHECK(num(r, "rate_bps") == rate);
+            else CHECK(is_null(r, "rate_bps"));
+            if (*il) CHECK(str(r, "interleave") == il);
+            else CHECK(is_null(r, "interleave"));
+            const auto props = sub(get(id), "props");
+            CHECK(str(props, "data_rate") == (rate > 0 ? std::to_string(rate) + " bps" : ""));
+            CHECK(str(props, "interleave") == props_il);
+            if (*il) CHECK(has(dec_events(id), std::string(", interleave ") + il));
+        };
+        check_mode("110D", "D0U", 3200, "", 3200, "U", "ultra short");
+        check_mode("110D", "D13M", 9600, "M", 9600, "M", "medium");
+        check_mode("110D", "D1S", 2400, "", 2400, "S", "short");
+        check_mode("110D", "D2L", 4800, "L", 4800, "L", "long");
+        check_mode("110D", "D12M", 0, "", 0, "M", "medium");
+        check_mode("110A", "600H", 650, "", 650, "", "");
+        check_mode("110A", "1200H", 0, "", 1200, "", "");
+        check_mode("110A", "600V", 0, "", 600, "", "");
+        check_mode("110A", "1200V", 1250, "", 1250, "", "");
+        check_mode("110A", "2400V", 0, "", 2400, "", "");
 
         // The block survives a restart.
         const std::string block_before = json_text(rec(dec_id(a)));

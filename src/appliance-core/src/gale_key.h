@@ -284,8 +284,9 @@ std::string heard_none_why(const std::string& service);
 std::string reception_json(const Reception& r);
 Reception reception_of(const HeardEntry& e);  // report controller
 Reception reception_none(const std::string& service, const std::string& why);
-// rate_bps and interleave from a mode of digits and S or L ("600S"); false when it is not one.
+// Rate from digits followed by S, L, H or V. Only S and L supply an interleaver.
 bool mode_rate(const std::string& mode, double* rate_bps, std::string* interleave);
+void complete_reception_mode(Reception& r);
 // Text another program gave as a label or name: itself, or "" when it names a frequency.
 std::string label_only(const std::string& s);
 // unix seconds as "YYYY-MM-DDTHH:MM:SS.mmmZ"; "" for none (t <= 0).
