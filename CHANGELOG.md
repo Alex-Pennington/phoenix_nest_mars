@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed QTextToSpeech dependency (unused)
 
 ### Fixed
+- appliance-core retains MELPe voice profiles when the station controller reports 600H, 1200H, or 2400V preamble modes.
 - appliance-core accepts all 99 station-controller payload modes in service tables.
 - QtConcurrent::run syntax for Qt6
 - Removed deprecated AA_EnableHighDpiScaling

@@ -353,9 +353,9 @@ std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
             num(*voice, "seconds", &v) && v > 0 && v <= 120) {
             const auto profile = text_of(*voice, "profile");
             if ((profile == "codec2-700c" && x.mode == "1200S") ||
-                (profile == "melpe-600" && x.mode == "600S") ||
-                (profile == "melpe-1200" && x.mode == "1200S") ||
-                (profile == "melpe-2400" && x.mode == "2400S"))
+                (profile == "melpe-600" && (x.mode == "600S" || x.mode == "600H")) ||
+                (profile == "melpe-1200" && (x.mode == "1200S" || x.mode == "1200H")) ||
+                (profile == "melpe-2400" && (x.mode == "2400S" || x.mode == "2400V")))
                 x.voice = VoiceReception{profile, x.boot, x.seq, v};
         }
         out.push_back(std::move(x));
