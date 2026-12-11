@@ -88,6 +88,13 @@ std::string scrub(const std::string& s, size_t max) {
     return cut(out, max);
 }
 
+std::string model_name(const std::string& s, size_t max) {
+    static const std::regex freq(R"(\d+([.,]\d+)?\s*[kKMG]?[Hh][Zz]\b)");
+    std::string t;
+    for (unsigned char c : s) t += (c < 0x20 || c == 0x7f) ? ' ' : static_cast<char>(c);
+    return cut(std::regex_replace(t, freq, "[x]"), max);
+}
+
 bool build_question(const std::string& unit, int64_t now, const std::string& question, const std::string& screen_json,
                     const Facts& f, std::string* out, std::string* why) {
     auto fail = [&](const char* m) {

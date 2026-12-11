@@ -72,7 +72,8 @@ std::vector<guide::Step> steps_of(Core& core) {
 }
 
 // The station's read-only facts for the help runner (help_ask.h): what the
-// core already holds, each string scrubbed, nothing written.
+// core already holds, each string scrubbed (radio and receiver models only
+// stripped and cut: configured data, kept whole), nothing written.
 help::Facts facts_of(Core& core) {
 #ifndef PNA_BUILD_ID
 #define PNA_BUILD_ID "unknown"
@@ -96,7 +97,7 @@ help::Facts facts_of(Core& core) {
         return nullptr;
     };
     auto add = [](std::vector<std::string>& v, const std::string& s) {
-        const std::string c = help::scrub(s, 80);
+        const std::string c = help::model_name(s, 80);
         if (!c.empty() && std::find(v.begin(), v.end(), c) == v.end()) v.push_back(c);
     };
     if (GaleKey* gk = core.gale_key()) {

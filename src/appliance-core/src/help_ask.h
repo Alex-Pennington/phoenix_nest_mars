@@ -28,6 +28,12 @@ std::string utc_iso(int64_t t);
 // sends on the screen is passed as given.
 std::string scrub(const std::string& s, size_t max = 200);
 
+// A radio or receiver model name from the core's radio table, which is
+// configured data and not operator text: control characters become spaces, a
+// frequency pattern becomes "[x]" as a guard, at most `max` bytes. Letters
+// mixed with digits are kept ("FT-897D"), so the help agent can tell the radio.
+std::string model_name(const std::string& s, size_t max = 80);
+
 // The question JSON: exactly the schema's fields, in the schema's order.
 // `screen_json` is the text of {id, lines[], elements[{testid, text}]}: any
 // other member, at any level, is dropped. False with *why for an empty

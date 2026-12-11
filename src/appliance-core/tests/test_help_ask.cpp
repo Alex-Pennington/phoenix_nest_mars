@@ -168,6 +168,25 @@ void question_shape() {
     // What the core gathers itself is scrubbed: a frequency, a call-like word.
     CHECK(help::scrub("tuned 7.102 MHz for TEST-A1") == "tuned [x] for TEST-[x]");
     CHECK(help::scrub("modem not ready") == "modem not ready");
+    // Radio and receiver models are configured data: kept whole, control
+    // characters stripped, a frequency pattern still removed.
+    CHECK(help::model_name("FT-897D") == "FT-897D");
+    CHECK(help::model_name("RSPdx-R2") == "RSPdx-R2");
+    CHECK(help::model_name("IC-746PRO") == "IC-746PRO");
+    CHECK(help::model_name("FT-8\x01" "57") == "FT-8 57");
+    CHECK(help::model_name("RSP2 7.102 MHz") == "RSP2 [x]");
+    CHECK(help::model_name(std::string(200, 'a'), 80).size() == 80);
+    help::Facts mf;
+    mf.radios = {help::model_name("FT-897D")};
+    mf.receivers = {help::model_name("FT-897D"), help::model_name("RSP2")};
+    CHECK(help::build_question("har", 0, "q", kScreen, mf, &q, &why));
+    v = parsed(q);
+    CHECK(v.get("station")->get("radios")->arr[0].s == "FT-897D");
+    CHECK(v.get("station")->get("receivers")->arr[0].s == "FT-897D");
+    CHECK(v.get("station")->get("receivers")->arr[1].s == "RSP2");
+    // An error line keeps the full scrub.
+    mf.errors = {help::scrub("station controller: FT-897D 7.102 MHz fault")};
+    CHECK(mf.errors[0] == "station controller: FT-[x] [x] fault");
 }
 
 void ask_through_core() {
