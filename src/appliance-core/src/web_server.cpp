@@ -71,7 +71,8 @@ bool waits_on_controller(const std::string& frame) {
     if (!parse_flat_object(frame, req) || !req.count("rid")) return false;
     const std::string& cmd = req["cmd"];
     return cmd == "key_confirm" || cmd == "step_prepare" || cmd == "step_confirm" || cmd == "ale_call_prepare" ||
-           cmd == "ale_call_confirm" || cmd == "ale_call_release";
+           cmd == "ale_call_confirm" || cmd == "ale_call_release" ||
+           cmd == "help_ask";
 }
 
 bool peer_is_loopback(int fd) {

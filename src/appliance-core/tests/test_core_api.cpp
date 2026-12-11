@@ -421,6 +421,7 @@ const std::map<std::string, std::string> kRefusedHere = {
     {"audio_status", "asks the station controller for the cards and levels, and a test station has none"},
     {"capture_audio", "plays one recording by its id, and a test station has no recordings directory"},
     {"voice_audio", "asks the station controller for a heard clip's speech, and a test station has none"},
+    {"help_ask", "asks the local help runner, and a test station has no help-unit set and no runner"},
 };
 
 void reads_change_nothing(const Contract& c, const fs::path& dir) {

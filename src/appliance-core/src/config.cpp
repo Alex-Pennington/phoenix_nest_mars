@@ -45,7 +45,8 @@ const std::vector<std::string>& config_keys() {
         "engine-status", "lqa-db",    "favourites",    "own-address", "scan-plan",  "radio-file", "radio-recordings", "radio-table", "store-root",
         "terminal-dir", "scan-via", "modem-rx", "modem-rx-fallback", "keying-file",
         "world",       "tx-world",    "services",      "ptt-line",      "cat-ptt",     "engineering-readouts", "screen-profile",
-        "book-auto-add-heard", "rx-schedule-dir", "roundtrip-dir", "roundtrip-trigger", "lock"};
+        "book-auto-add-heard", "rx-schedule-dir", "roundtrip-dir", "roundtrip-trigger", "lock",
+        "help-unit", "help-runner", "help-timeout-s"};
     return k;
 }
 

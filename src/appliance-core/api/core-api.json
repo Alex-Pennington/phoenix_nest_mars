@@ -99,6 +99,7 @@
   "guide_start": {"class": "read"},
   "handout_import": {"class": "change", "reply": {"open": true, "fields": {"ok": "bool", "store_mode": "string", "tape_opened": "bool", "compliance": "string", "cnsa2_compliant": "bool"}, "optional": ["compliance", "cnsa2_compliant"], "doc": "compliance and cnsa2_compliant come with an opened tape: a handout's tape is sealed with X25519, so not CNSA 2.0 compliant."}},
   "heard_stations": {"class": "read", "reply": {"open": true, "fields": {"stations": "AleHeardStation[]"}}},
+  "help_ask": {"class": "read"},
   "hold": {"class": "change"},
   "identity_get": {"class": "read"},
   "identity_set": {"class": "change"},
