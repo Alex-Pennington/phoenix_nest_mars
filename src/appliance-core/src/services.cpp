@@ -132,7 +132,11 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::StrList: ok = is_str_list(v); break;
     case K::PayloadModes: {
         if (!is_str_list(v)) break;
-        static const std::regex mode("^(75|150|300|600|1200|2400)[SL]$|^4800S$");
+        // Match the station controller's tools/services.py payload mode names.
+        static const std::regex mode(
+            "(?:75|150|300|600|1200|2400)[SL]|4800S|"
+            "D(?:0[SML]|(?:[1-9]|1[0-3])[USML])|"
+            "C(?:(?:3200|4800|6400|8000|9600)(?:US|VS|S|M|L|VL)|12800US)");
         std::set<std::string> seen;
         ok = std::all_of(v.arr.begin(), v.arr.end(), [&](const auto& item) {
             return std::regex_match(item.s, mode) && seen.insert(item.s).second;
