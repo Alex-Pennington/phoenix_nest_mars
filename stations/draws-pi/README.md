@@ -1,6 +1,7 @@
-# DRAWS Pi station (second HF station)
+# DRAWS Pi station (second HF station): the 857Draws unit
 
-A Raspberry Pi 4 with the NW Digital Radio DRAWS hat, driving a Yaesu radio
+The Pi 4, the DRAWS hat and the FT-857D together are the **857Draws unit**
+(Alex, 2026-11-29: *"its not just a radio"*). A Raspberry Pi 4 with the NW Digital Radio DRAWS hat, driving a Yaesu radio
 from the FT-817/818/857/897 family. The FT-857D is the worked example; the
 plan does not depend on which of these radios is on the DRAWS.
 It is the RF end of the second test station (two real stations on the air, or
@@ -16,26 +17,32 @@ Hands-on steps are in [CHECKLIST.md](CHECKLIST.md).
 ## The role: the Pi is the RF end
 
 The Pi is the second station's RF end, under the station controller on the
-upstream host. The upstream host is munin today and Har later. Har is an HP
-EliteDesk 800 G5 Mini, the second terminal. It will run the appliance,
-installed by the installers only and booting to the kiosk [1].
+upstream host. The upstream host is Har, the second terminal, an HP EliteDesk
+800 G5 Mini, in place of munin (Alex, 2026-11-29) [1]. munin's copies of the
+upstream helpers are left as they were.
 
-The Pi does four things, and nothing else:
+The Pi does five things, and nothing else:
 
 - **It plays the WAV it is handed.** The upstream host makes the burst
   (`gale-tx` on munin today) and copies the file whole to the Pi. The Pi plays
   it from its own disk, so PTT timing does not depend on the LAN [1], [2].
 - **It records what the radio hears and passes it up.** `draws-rxrec` writes
   8 kHz mono files, and the upstream host pulls them off the Pi.
+- **It streams what the radio hears, live.** `draws-rtp send` sends the
+  port's receive audio as RTP, and `draws-rtp recv` on the upstream host plays
+  it into an ALSA loopback, so the upstream host's programs see a sound card
+  ("Live receive over RTP").
 - **It keys PTT.** The Pi keys the radio itself, on the DRAWS hardware PTT
   line, not through gale-key. Every keying guard is on the Pi.
 - **It sets the channel.** It writes the frequency its caller gives it through
-  CAT and reads it back.
+  CAT and reads it back, and only a frequency on the station's authorised
+  channel list.
 
 **The Pi is never a compute target.** No modem, no ALE, no core and no
 decoding run on it [1]. Everything above the RF end runs on the upstream host.
 The only processing on the Pi is the resample between the file rate (8 kHz
-mono) and the card rate (48 kHz).
+mono) and the card rate (48 kHz), and picking the port's channel for the
+live stream.
 
 Keying stays a deliberate act. The TX helper refuses to key unless the file
 `/etc/draws-station/tx-enabled` exists on the Pi. Each file is keyed by one
@@ -43,8 +50,9 @@ explicit order from the upstream host: there is no spool watcher, no
 automatic keying and no daemon that keys. Nothing here changes the core: the
 core stays pinned to gale-tx/WAV.
 
-**Not done: streaming audio over the LAN.** It would put the network inside
-the PTT timing and the 5066 ARQ turnaround. The file is moved whole instead.
+**Transmit audio is never streamed.** It would put the network inside the PTT
+timing and the 5066 ARQ turnaround. The burst file is moved whole instead.
+Only receive audio streams (Alex, 2026-11-29).
 
 ## Hardware
 
@@ -242,14 +250,29 @@ limit and its watchdog.
 ## Setting the channel
 
 `draws-setfreq HZ` runs on the Pi. It takes a frequency from its caller, and
-only a frequency. There is no channel table on the Pi: where the table of
-record lives is an open point in the roadmap [1], so the caller says which
-frequency. It talks to rigctld on localhost and sends exactly three commands:
-`F HZ`, then `f` and `m` to read the frequency and the mode back.
+only a frequency. Its command line, output and exit codes 0 to 7 are as they
+were; the authorised list adds exit 8. It talks to rigctld on localhost and
+sends exactly three commands: `F HZ`, then `f` and `m` to read the frequency
+and the mode back.
 
-- It never sets the mode. The DIG sideband is the operator's panel setting
-  [1] (checklist step 9: mode DIG, DIG MODE = USER-U). Hamlib reads DIG with
-  USER-U as `PKTUSB` [6, `rigs/yaesu/ft857.c:724-737`].
+- First, it refuses any frequency that is not on the authorised channel list,
+  `/etc/draws-station/channels` (exit 8), before it takes the transmit lock,
+  reads PTT or talks to rigctld. A list that is missing, unreadable, over
+  64 KiB or holds a line that does not parse refuses every frequency (exit 8
+  too). The message never carries the frequency. See "The authorised channel
+  list".
+
+- With `HZ` alone it never sets the mode. `draws-setfreq HZ DIG` also sets the
+  mode to DIG by CAT, which is how the station controller tunes the unit. Mode
+  is part of each channel's setup, set by CAT (roadmap D12; Alex, 2026-11-29:
+  *"you can set that thru cat"*). It sends `F HZ`, `M PKTUSB 0`, `F HZ` again,
+  then `f` and `m`. That is the FT-857D's tune order, the one in greybeard-ale
+  `plans/radios/ft857d.json`: a frequency on another band loads that band's
+  stored mode. `M PKTUSB` is Hamlib's DIG, the radio's one mode-set frame
+  (below). No menu or EEPROM is written. The DIG sideband stays the operator's
+  panel setting [1] (checklist step 9: DIG MODE = USER-U). Hamlib reads DIG
+  with USER-U as `PKTUSB` [6, `rigs/yaesu/ft857.c:724-737`]. The rigctld
+  client takes no other argument to `M` than `PKTUSB 0`.
 - It refuses, and says why, if the frequency read back is not the one asked
   for (exit 4) or the mode read back is not `PKTUSB` (exit 5). It does not put
   anything back.
@@ -285,6 +308,7 @@ Pi reports). It is not measured on the radio. Where 4.5.5 differs, it says so.
 | Command | Frames on the CAT line |
 |---|---|
 | `F` (set frequency) | Read TX status `00 00 00 00 F7` (`ft857.c:840-859`), repeated up to 10 times 100 ms apart while it reads PTT on (`:988-996`); then `P1 P2 P3 P4 01`, the frequency in BCD (`:999`, `:1004`), and a 1-byte ack (`ft817.c:1520-1551`). In 4.6.2 the ack is read but its value is not checked (`:1540-1547` is `#if 0`); 4.5.5 refused a non-zero ack. The read-back is what catches a frequency that did not take |
+| `M PKTUSB 0` (set mode DIG, with `HZ DIG` only) | `0A 00 00 00 07`: set mode, mode byte DIG (`ft857.c:190`, `ft857_set_mode` `:1035-1038`, sent by `ft857_send_cmd` `:586-598`), and a 1-byte ack. The frontend sends it only when PTT is not on in its cache (`src/rig.c:2795-2801`). Width 0 is `RIG_PASSBAND_NORMAL`, so the frontend does not read the mode first (`:2827`) |
 | `f` (read frequency), `m` (read mode) | Read frequency and mode `00 00 00 00 03`, then the EEPROM read `00 78 00 00 BB` for the DIG submode (`ft857.c:517-580`, `:569`, `:487-515`). Two reads within 50 ms share one reply (`ft857.h:70`) |
 
 `rig_set_freq` in 4.6.2 also checks for a band change. Its hook,
@@ -298,7 +322,9 @@ byte, the opcode, from the command table `ncmd` (`:176-218`). That table has no
 0xBE, and it is byte for byte the 4.5.5 table. The other four bytes are BCD
 digits (at most 0x99), the EEPROM addresses 0x00, 0x68, 0x78 and 0x8C
 (`:497-498`), or zero. So 0xBE cannot be in any byte of a frame for set
-frequency, read frequency or read mode. 4.0, 4.5.4 and 4.5.5 are the same.
+frequency, read frequency or read mode. 4.0, 4.5.4 and 4.5.5 are the same. The
+set-mode frame `HZ DIG` adds is the table's own complete row, `0A 00 00 00 07`
+(`:190`). It holds no 0xBE, and no 0x08 (PTT on).
 
 **At rigctld's start** (`src/rig.c:1486-1592`) Hamlib also reads the VFO
 (EEPROM `00 68 00 00 BB`, `ft857.c:624-649`), the split state (`F7`, and
@@ -366,6 +392,70 @@ whatever bytes the client gives straight to the radio
 127.0.0.1:4532 could send any CAT byte that way, 0xBE or PTT on included.
 `draws-setfreq` sends only `F`, `f` and `m`, and nothing on the Pi sends `w`.
 
+## The authorised channel list
+
+Alex, 2026-11-29: *"presumed to be on a closed lan so at this time security is
+for our own saftey, to avoid transmitting on the wrong freq, but it need to be
+a simple surgical check"*.
+
+- **Where it is:** `/etc/draws-station/channels` on the Pi, root:audio 0640,
+  outside any repo. The station's users (rayven, draws) are in audio. Nothing
+  on the Pi writes it.
+- **What it is:** one line per channel, `HZ LABEL SERVICE`. Lines starting with
+  `#` and blank lines are skipped. `draws-setfreq` takes a frequency only when
+  it equals an `HZ` on the list exactly.
+- **Where it comes from:** the link controller's channel table of record on the
+  upstream host (greybeard-ale `docs/station-controller.md`, "The channel
+  table"), by `tools/channels.py draws-list`. A row goes on the list when it
+  is a USB channel of a service with a table, its passband is inside that
+  service's data segments (`services.key_refusal`, gale-key's own check), it
+  is on a 10 Hz step and its label has no space.
+- **How it gets to the Pi:** `draws-chanload`, on the upstream host. It checks
+  every line, refuses an empty list, copies the list over ssh into a root-only
+  temporary file, compares its SHA-256, and only then sets root:audio 0640 and
+  renames it into place. On any failure the Pi keeps the list it had. It
+  prints a count and the SHA-256, never a frequency. On Har:
+
+  ```
+  cd ~/greybeard-ale && python3 -I tools/channels.py draws-list --out - | ~/.local/bin/draws-chanload -
+  ```
+
+  Run it again whenever the channel table changes.
+- **Exit 8** is new: off the list, or no readable list. Before it,
+  `draws-setfreq` used 0, 1, 2 and 4 to 7, `draws-txwav` and `draws-ptt` 0 to 3,
+  `draws-send` those and 10 and 11, `draws-pull` 0 to 2 and 255, `draws-findcat`
+  0 to 4 and `draws-findport` 0 to 2. No helper used 8.
+
+Never put a frequency on the list by hand. A frequency on it authorises a
+transmit there; a receive-only test uses a scratch list through
+`DRAWS_CHANNELS`, deleted after.
+
+## Live receive over RTP
+
+Alex, 2026-11-29: the 857Draws unit's receive audio reaches Har live, as RTP
+over UDP with L16 audio: lossless, multicast on the closed LAN, timestamped
+against the Pi's GPS PPS clock, into an ALSA loopback on Har so gale-rx, the
+scanner and the modems see a sound card. Transmit is unchanged.
+
+| Part | What |
+|---|---|
+| Transport | RTP (RFC 3550) over UDP. Multicast to 239.192.85.7 (organisation-local scope, RFC 2365), port 5004, RTCP on 5005, TTL 1. A unicast address works in `RTP_DEST` too |
+| Payload | L16 (RFC 3551 section 4.5.11), payload type 96, `a=rtpmap:96 L16/48000/1`: 16-bit, network byte order, 48 kHz, one channel, 480 samples (10 ms) per packet, 972 bytes of UDP payload, no IP fragments. The samples are the codec's, bit for bit |
+| Format | 48 kHz S16 mono: what gale-rx captures (greybeard-ale `tools/gale_rx.py`, `recorder_argv`: arecord `-f S16_LE -r 48000 -c 1`). The DRAWS port in `station.env` picks the channel |
+| Capture on the Pi | `RX_PCM` (`draws_rx`), the dsnoop in `asound.conf`, so `draws-rxrec` and `draws-findport` run beside it. The sender opens the card through alsa-lib, with no arecord |
+| The interface | `RTP_IFACE` in `rtp.env` (eth0): the sockets are bound to that device and the multicast interface is set by index, so a second route on the same subnet (wlan0) is never used |
+| Time | RTCP sender reports every 5 s: the Pi's clock against the RTP timestamp, so the receiver maps RTP time to UTC. The SDES NOTE says `time=PPS` when chrony has PPS selected, `time=NTP` or `time=none` otherwise |
+| Capture times | dsnoop's `snd_pcm_htimestamp` returns a stale stamp near 0 on the Pi (alsa-lib 1.2.14), so a sample's capture time is the read time less the frames still buffered, kept as the smallest offset over 10 s. A jump over 0.5 s is a clock step (the Pi has no RTC, and chrony steps its clock a few seconds after boot) and starts the window again (`clock_steps` in the sender's log). A timestamp is the sampling instant (RFC 3550 5.1); after a capture overrun it jumps by the frames lost and the marker bit is set |
+| Receiver | `draws-rtp recv` on the upstream host. It places audio by timestamp and locks to one SSRC (a new one is a new stream). When the loopback is down to half the target and the next packet is not in, it plays silence to keep the loopback running but holds the timeline, so a late packet still plays; a slot counts as lost, and is skipped against that silence, only once a later packet is in. A gone sender (over 1 s) leaves the loopback running on silence. A loopback underrun is recovered at once (`sink_xruns`). A fill held more than 150 ms over the target (a sender catching up a backlog, as after the Pi boots) is trimmed back to the target (`trimmed_frames`), since the steering drains only 1 ms a second; over 2 s queued is a resync |
+| Socket buffer | The receiver asks for 1 MiB; the kernel doubles it, up to `net.core.rmem_max`, which `config/draws-rtp-sysctl.conf` raises to 1 MiB on the upstream host (the default, 212992, is about 0.9 s of the stream). The start line logs what the kernel gave (`rcvbuf_bytes`) |
+| The loopback | snd-aloop with id `Draws857` (`config/snd-aloop.conf`; an ALSA id starts with a letter). The receiver plays into `DEV=1` on 4 subdevices; a program captures `hw:CARD=Draws857,DEV=0`, mono S16_LE 48 kHz, gale-rx's form. Each capture opens the first free subdevice, so up to 4 programs read the stream at once |
+| Clocks | The receiver holds 80 ms (`RTP_TARGET_MS`) between the LAN and the capture side by steering snd-aloop's "PCM Rate Shift 100000" control: the loopback's clock moves to the Pi's codec clock, and no sample is added or dropped. For a playback substream, snd-aloop reads the control of the other device of the pair, and the value acts inversely (measured on Har: 101000 consumed 47526.7 frames/s, 99000 48483.1, 100000 48001.2) |
+| Status | The receiver rewrites `/run/draws-rtp/status.json` every 5 s (packets, lost, late, reordered, duplicates, silence, fill, rate shift, sender time source) and logs a line every 60 s with network latency and latency into the loopback, both by the RTCP mapping. The sender logs a line every 60 s (packets, overruns, time source, codec clock against the Pi's clock) |
+| Units | `draws-rtpsend.service` on the Pi (draws:audio, pulls in gpsd), `draws-rtprecv.service` on the upstream host (a dynamic user in audio). Both are enabled, so both start at boot |
+
+Nothing in `draws-rtp` keys, reads or drives PTT, talks CAT or opens a
+transmit device (`tests/dry-run.sh` checks the source).
+
 ## Levels and sample rate
 
 - `gale-tx` writes 8 kHz, 16-bit mono (see `src/appliance-core/src/greybeard_modem.h`).
@@ -381,8 +471,16 @@ whatever bytes the client gives straight to the radio
 
 The DRAWS GNSS gives NMEA on `/dev/ttySC0` and PPS on BCM7 (`/dev/pps0`).
 gpsd plus chrony turn that into a stratum 1 clock. This matters for 3G ALE
-(synchronous scanning) and for lining up logs between the two stations.
+(synchronous scanning), for lining up logs between the two stations, and for
+the live stream's timestamps.
 Without a GPS antenna the Pi falls back to network time.
+
+gpsd must run for chrony to see PPS. The install block does not enable
+`gpsd.service`; it is socket-activated, so after a reboot it does not start
+until a client connects, and chrony stays on the network pool. Read on the Pi
+on 2026-11-29: after the 03:42Z boot, `#? PPS` with reach 0. `draws-rtpsend.service`
+pulls gpsd in at boot (`Wants=gpsd.service`), so with the stream enabled the
+Pi comes up on PPS.
 
 ## CPU and memory (Pi 4, 1 GB)
 
@@ -426,8 +524,8 @@ sending.
   `/sys/class/gpio/gpio12` scripts from the vendor fail). The helpers use
   `pinctrl`, which takes plain BCM numbers.
 - **One user of the card.** Only one program can open `hw:udrc` at a time.
-  `asound.conf` puts dmix and dsnoop in front so TX and RX helpers can run
-  together.
+  `asound.conf` puts dmix and dsnoop in front so TX and RX helpers, and the
+  live stream, can run together.
 - **The 120 Hz buzz** seen on munin's FT-897D receive audio is a PC sound card
   and ground issue. The DRAWS on the same 13.8 V supply as the radio avoids
   that path. Measure it on the first recording; do not assume it.
@@ -436,13 +534,14 @@ sending.
 
 The DRAWS Pi is the RF end of the second station: the edge of the Physical
 layer, below the modem and below ALE [2]. It is the only thing that keys the
-radio on the DRAWS. Above it is the upstream host (munin today, Har later),
-which runs everything that computes. The Pi holds no permanent data.
+radio on the DRAWS. Above it is the upstream host (Har), which runs
+everything that computes. The Pi holds no permanent data.
 
 Open points about the RF end (keying by CAT or GPIO, who writes CAT, where the
 channel table lives, the names) are asked when stage 2 of the roadmap is done
 [1]. Until then the Pi keys on the hardware line only and takes a frequency,
-not a channel designation, from its caller.
+not a channel designation, from its caller, and only one on its authorised
+list.
 
 ## Files
 
@@ -451,18 +550,27 @@ not a channel designation, from its caller.
 | `CHECKLIST.md` | Alex's hands-on steps, in order |
 | `config/boot-config.txt` | lines to add to `/boot/firmware/config.txt` |
 | `config/station.env` | DRAWS port, PTT pins, rig model, CAT port and rate, TX time limit |
-| `config/upstream.env` | on the upstream host: the Pi's ssh name and the Pi's spool paths, for `draws-send` and `draws-pull` |
+| `config/upstream.env` | on the upstream host: the Pi's ssh name and the Pi's spool paths, for `draws-send`, `draws-pull` and `draws-chanload` |
 | `config/gpsd` and `config/chrony-draws.conf` | GPS and PPS time |
 | `alsa/asound.conf` | named devices for both ports, with dmix and dsnoop |
 | `alsa/yaesu-data.amixer` | starting codec levels for the 817/857/897 DATA jack, fed to `amixer -s` |
 | `bin/draws-ptt` | key, unkey or show the PTT line |
 | `bin/draws-txwav` | send one WAV: key, play, unkey, with a hard time limit |
 | `bin/draws-send` | on the upstream host: copy one WAV to the Pi, verify it, and have the Pi send exactly that file |
-| `bin/draws-setfreq` | set the frequency through rigctld and read frequency and mode back; never sets the mode |
+| `bin/draws-setfreq` | set the frequency through rigctld and read frequency and mode back; only a frequency on the authorised list; never sets the mode |
 | `bin/draws-rxrec` | record the port to 8 kHz mono files |
 | `bin/draws-pull` | on the upstream host: copy the finished recordings off the Pi, verify each, delete from the Pi only what verified |
 | `bin/draws-findport` | find which DRAWS port the radio is on (receive only) |
 | `bin/draws-findcat` | find which USB serial port answers CAT (one read-only query) |
+| `bin/draws-rtp` | live receive: `send` on the Pi (capture to RTP), `recv` on the upstream host (RTP into the Draws857 loopback) |
+| `bin/draws-chanload` | on the upstream host: check the authorised channel list and install it on the Pi, verified |
+| `config/rtp.env` | the stream's settings, on the Pi and on the upstream host, as `/etc/draws-station/rtp.env` |
+| `config/snd-aloop.conf`, `config/snd-aloop.modules-load` | on the upstream host: the Draws857 loopback, loaded at boot |
+| `config/draws-rtp-sysctl.conf` | on the upstream host: `net.core.rmem_max` for the receiver's socket buffer |
+| `systemd/draws-rtpsend.service` | the sender on the Pi, enabled |
+| `systemd/draws-rtprecv.service` | the receiver on the upstream host, enabled |
+| `tests/chanlist-test.py` | the authorised channel list in `draws-setfreq` |
+| `tests/rtp-test.py` | the RTP sender and receiver over 127.0.0.1: packet format, continuity, reorder, loss, wrap, bit-for-bit round trip, clock skew |
 | `systemd/draws-ptt-safe.service` | PTT low at boot and at shutdown |
 | `systemd/rigctld-draws.service` | Hamlib CAT daemon, localhost only, PTT type None, no frontend cache |
 | `systemd/draws-rxrec.service` | receive recorder, off until enabled |
