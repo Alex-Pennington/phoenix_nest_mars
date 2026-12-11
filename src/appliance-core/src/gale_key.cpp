@@ -254,11 +254,11 @@ std::string iso_utc_ms(double t) {
 bool mode_rate(const std::string& mode, double* rate_bps, std::string* interleave) {
     if (mode.size() < 2) return false;
     const char il = static_cast<char>(std::toupper(static_cast<unsigned char>(mode.back())));
-    if (il != 'S' && il != 'L') return false;
+    if (il != 'S' && il != 'L' && il != 'H' && il != 'V') return false;
     const std::string digits = mode.substr(0, mode.size() - 1);
     if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return false;
     if (rate_bps) *rate_bps = std::stod(digits);
-    if (interleave) *interleave = std::string(1, il);
+    if (interleave) *interleave = (il == 'S' || il == 'L') ? std::string(1, il) : std::string();
     return true;
 }
 
@@ -267,6 +267,10 @@ std::string heard_none_why(const std::string& service) {
 }
 
 namespace {
+bool reception_interleave(const std::string& waveform, const std::string& il) {
+    return il == "S" || il == "L" || (waveform == "110D" && (il == "U" || il == "M"));
+}
+
 bool hex64(const std::string& s) {
     return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
@@ -277,6 +281,31 @@ std::string number_text(double v, bool whole) {
     return buf;
 }
 }  // namespace
+
+void complete_reception_mode(Reception& r) {
+    if (!reception_interleave(r.waveform, r.interleave)) r.interleave.clear();
+    if (r.waveform == "110D") {
+        if (r.interleave.empty() && (r.mode.size() == 3 || r.mode.size() == 4) && r.mode.front() == 'D') {
+            const std::string wid = r.mode.substr(1, r.mode.size() - 2);
+            const std::string il(1, r.mode.back());
+            if (wid.find_first_not_of("0123456789") == std::string::npos &&
+                (wid.size() == 1 || (wid >= "10" && wid <= "13")) &&
+                reception_interleave(r.waveform, il))
+                r.interleave = il;
+        }
+        return;
+    }
+    double rate = 0;
+    std::string il;
+    if (!mode_rate(r.mode, &rate, &il)) return;
+    // Controller S/L reports keep their own fields. Capture listings may omit them.
+    if (il.empty() ? r.waveform != "110A" : r.report != "capture") return;
+    if (!r.has_rate) {
+        r.has_rate = true;
+        r.rate_bps = rate;
+    }
+    if (r.interleave.empty()) r.interleave = il;
+}
 
 std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
     std::vector<HeardEntry> out;
@@ -308,7 +337,7 @@ std::vector<HeardEntry> heard_entries(const JsonValue& body, bool* has_list) {
         x.waveform = label_only(text_of(e, "waveform"));
         x.mode = label_only(text_of(e, "mode"));
         const std::string il = text_of(e, "interleave");
-        if (il == "S" || il == "L") x.interleave = il;
+        if (reception_interleave(x.waveform, il)) x.interleave = il;
         if (num(e, "rate_bps", &v) && v > 0) {
             x.has_rate = true;
             x.rate_bps = v;
@@ -350,6 +379,7 @@ Reception reception_of(const HeardEntry& e) {
     r.quality_db = e.quality_db;
     r.start_utc = e.carrier_utc;
     r.end_utc = !e.no_carrier_utc.empty() ? e.no_carrier_utc : e.last_data_utc;
+    complete_reception_mode(r);
     return r;
 }
 
@@ -378,7 +408,7 @@ std::string reception_json(const Reception& r) {
     text("mode", r.mode);
     if (r.has_rate) w.raw("rate_bps", number_text(r.rate_bps, true));
     else w.field_null("rate_bps");
-    text("interleave", r.interleave == "S" || r.interleave == "L" ? r.interleave : std::string());
+    text("interleave", reception_interleave(r.waveform, r.interleave) ? r.interleave : std::string());
     if (r.has_quality) w.raw("quality_db", number_text(r.quality_db, false));
     else w.field_null("quality_db").field("quality_note", kNoQuality);
     text("start_utc", r.start_utc);

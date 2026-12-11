@@ -1566,15 +1566,10 @@ void Core::decode_in(const ModemDecode& d) {
         r.radio = label_only(d.radio.empty() ? scanner : d.radio);
         r.waveform = label_only(d.waveform);
         r.mode = label_only(d.mode);
-        if (d.interleave == "S" || d.interleave == "L") r.interleave = d.interleave;
+        r.interleave = d.interleave;
         r.has_rate = d.has_rate;
         r.rate_bps = d.rate_bps;
-        double rate = 0;
-        std::string il;
-        if (mode_rate(r.mode, &rate, &il)) {
-            if (!r.has_rate) r.has_rate = true, r.rate_bps = rate;
-            if (r.interleave.empty()) r.interleave = il;
-        }
+        complete_reception_mode(r);
         r.has_quality = d.has_quality;
         r.quality_db = d.quality_db;
         r.start_utc = iso_utc_ms(d.start_unix);

@@ -1904,8 +1904,12 @@ void write_inbox_extras(JsonWriter& w, Core& core, const Message& m, bool read) 
         if (rec && parse_json(rec->block, rb) && rb.is_object()) {
             if (const JsonValue* x = rb.get("rate_bps"); x && x->type == JsonValue::Type::Number)
                 data_rate = std::to_string(static_cast<long long>(x->n + 0.5)) + " bps";
-            if (const JsonValue* x = rb.get("interleave"); x && x->type == JsonValue::Type::String)
-                interleave = x->s == "S" ? "short" : x->s == "L" ? "long" : "";
+            if (const JsonValue* x = rb.get("interleave"); x && x->type == JsonValue::Type::String) {
+                if (x->s == "U") interleave = "ultra short";
+                else if (x->s == "S") interleave = "short";
+                else if (x->s == "M") interleave = "medium";
+                else if (x->s == "L") interleave = "long";
+            }
             props_note = rec->report == "controller" ? "from the station controller's report of this burst"
                          : rec->report == "capture"  ? "from the capture's listing"
                                                      : "the station controller gave no report of this burst";
