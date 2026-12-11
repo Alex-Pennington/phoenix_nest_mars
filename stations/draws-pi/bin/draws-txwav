@@ -342,7 +342,9 @@ else
     PLAYER=aplay
 fi
 [[ "$PLAY_START" =~ $STAMP_RE ]] || PLAY_START=""
-sleep "$(awk -v m="$PTT_TAIL_MS" 'BEGIN { printf "%.3f", m / 1000 }')"
+# No tail: the held player says DONE when its last frame has reached the DAC, and aplay returns once its output has
+# drained, so PTT drops with the last sample (MIL-STD-188-141B 5.3.5.2: release within 10 ms of keying off).
+# PTT_TAIL_MS only reserves time in the TX_MAX_SECONDS budget above.
 "$PTT" off
 END="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 
