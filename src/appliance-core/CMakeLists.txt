@@ -214,6 +214,7 @@ set_tests_properties(test_steps_long_tmpdir PROPERTIES
   ENVIRONMENT "TMPDIR=${PNA_LONG_TMPDIR}"
   FIXTURES_REQUIRED long_tmpdir)
 
+add_dependencies(test_greybeard appliance-core)
 add_dependencies(test_firststart appliance-core appliance-cli)
 # test_bbs_migrate starts and stops the real service.
 add_dependencies(test_bbs_migrate appliance-core)

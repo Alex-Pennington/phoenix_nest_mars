@@ -77,6 +77,7 @@ void usage() {
         "One station, greybeard-ale as the modem (separate programs, files only):\n"
         "  --station NAME        this station's call (A-Z 0-9 -)\n"
         "  --tx-mode MODE        gale-tx --mode, e.g. 600S (required)\n"
+        "  --tx-level-dbfs N     test peak for gale-tx (-60 to 0, default set by gale-tx)\n"
         "  --tx-cmd PROG         gale-tx, or a stand-in (default gale-tx)\n"
         "  --tx-arg ARG          an argument put before gale-tx's own (repeatable)\n"
         "  --captures DIR        greybeard-ale's capture directory (watched; each service's\n"
@@ -427,7 +428,7 @@ int main(int argc, char** argv) {
         }
         return refused.empty() ? 0 : 1;
     }
-    std::string pair, db_dir = ".", station, tx_mode, captures, captures_fallback, outbox;
+    std::string pair, db_dir = ".", station, tx_mode, tx_level_dbfs, captures, captures_fallback, outbox;
     std::string tx_prog = "gale-tx";
     std::vector<std::string> tx_args;
     std::string advisor_prog;
@@ -521,7 +522,15 @@ int main(int argc, char** argv) {
             else if (a == "--loopback-pair") pair = next();
             else if (a == "--station") station = next();
             else if (a == "--tx-mode") tx_mode = next();
-            else if (a == "--tx-cmd") tx_prog = next();
+            else if (a == "--tx-level-dbfs") {
+                tx_level_dbfs = next();
+                std::istringstream in(tx_level_dbfs);
+                double level;
+                if (!(in >> level) || !in.eof() || !(level >= -60 && level <= 0)) {
+                    std::cerr << "--tx-level-dbfs: a number from -60 to 0\n";
+                    return 2;
+                }
+            } else if (a == "--tx-cmd") tx_prog = next();
             else if (a == "--tx-arg") tx_args.push_back(next());
             else if (a == "--captures") captures = next();
             else if (a == "--captures-fallback") captures_fallback = next();
@@ -832,6 +841,7 @@ int main(int argc, char** argv) {
             } else {
                 std::cout << "  modem          greybeard-ale, gale-tx mode " << (tx_mode.empty() ? "(not set)" : tx_mode)
                           << "\n";
+                if (!tx_level_dbfs.empty()) std::cout << "  tx-level-dbfs  " << tx_level_dbfs << "\n";
                 if (tx_mode.empty()) problems.push_back("tx-mode isn't set (the gale-tx mode, like 600S)");
                 std::string tx = find_program(tx_prog);
                 std::cout << "  gale-tx        " << (tx.empty() ? tx_prog + " (not found)" : tx) << "\n";
@@ -1044,6 +1054,7 @@ int main(int argc, char** argv) {
                 g.tx_cmd = {tx_prog};
                 g.tx_cmd.insert(g.tx_cmd.end(), tx_args.begin(), tx_args.end());
                 g.mode = tx_mode;
+                g.tx_level_dbfs = tx_level_dbfs;
                 g.captures_dir = captures;
                 g.captures_fallback_dir = captures_fallback;
                 g.work_dir = db_dir + "/" + station + "-work";

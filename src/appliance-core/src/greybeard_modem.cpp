@@ -227,6 +227,7 @@ void GreybeardModem::tx_loop() {
             for (const std::string& a : {std::string("--waveform"), cfg_.waveform, std::string("--mode"), cfg_.mode,
                                          std::string("--in"), payload.string(), std::string("--out"), part.string()})
                 argv.push_back(a);
+            if (!cfg_.tx_level_dbfs.empty()) argv.insert(argv.end(), {"--level-dbfs", cfg_.tx_level_dbfs});
             RunResult r = run_program(argv, cfg_.tx_timeout_ms);
             std::error_code ec;
             if (!r.started) why = "cannot start " + cfg_.tx_cmd.back() + ": " + r.err;

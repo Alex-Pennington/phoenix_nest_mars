@@ -3345,6 +3345,8 @@ handed down a second time by any of this.
 `link = burst`, with no controller, is unchanged: practice, test stands, and
 `tools/stub_channel.py --key-results`. The core runs gale-tx into the outbox and reads
 `BURST.key.json` beside each WAV.
+For greybeard-ale #231 tests only, `tx-level-dbfs` (or `--tx-level-dbfs`) sets the gale-tx peak
+from -60 to 0 dBFS. Leave it unset for gale-tx's default. No design decision has been made.
 
 *Until 2026-11-27 (D11) the core built every burst itself and learnt the result only from
 `BURST.key.json`. That text was then replaced by a version that also sent a control part on the

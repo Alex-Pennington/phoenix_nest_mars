@@ -71,6 +71,7 @@ struct GreybeardConfig {
     std::vector<std::string> tx_cmd = {"gale-tx"};  // program, plus any leading arguments
     std::string waveform = "110a";
     std::string mode;            // gale-tx --mode: 75S..4800L, 600H, 1200H. Required.
+    std::string tx_level_dbfs;  // empty leaves the peak to gale-tx
     std::string work_dir;        // payload files go here
     std::string outbox_dir;      // BURST.wav files go here, for the transmit stage
     std::string captures_dir;    // greybeard-ale's capture directory, watched

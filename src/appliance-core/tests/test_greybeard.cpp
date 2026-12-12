@@ -218,11 +218,36 @@ int main() {
         m.stop();
     }
 
-    // Send: a failing gale-tx is reported, not hidden.
+    // The config file and command line use the same peak check. The command line wins.
     {
+        const auto conf = dir / "appliance.conf";
+        write(conf, "tx-level-dbfs = -10.5\n");
+        auto check_level = [&](const std::string& level) {
+            std::vector<std::string> args = {PNA_BUILD_DIR "/appliance-core", "--check", "--config", conf.string(),
+                                             "--station", "TEST", "--tx-mode", "600S", "--tx-cmd", "sh",
+                                             "--captures", dir.string(), "--db-dir", dir.string(),
+                                             "--services-dir", test_services_dir(), "--services-unlocked"};
+            if (!level.empty()) args.insert(args.end(), {"--tx-level-dbfs", level});
+            return run_program(args, 5000);
+        };
+        for (std::string level : {"", "-60", "0"}) {
+            auto r = check_level(level);
+            CHECK(r.exit_code == 0);
+            CHECK(r.out.find("tx-level-dbfs  " + (level.empty() ? "-10.5" : level)) != std::string::npos);
+        }
+        for (std::string level : {"-60.1", "0.1", "bad", "-10dB", "nan", "inf"}) {
+            auto r = check_level(level);
+            CHECK(r.exit_code == 2 && r.err.find("--tx-level-dbfs") != std::string::npos);
+        }
+    }
+
+    // Check the actual arguments and that a failing gale-tx is reported.
+    for (std::string level : {"", "-10.5"}) {
         GreybeardConfig c;
         c.mode = "600S";
-        c.tx_cmd = {"sh", "-c", "echo broken >&2; exit 4", "gale-tx"};
+        c.tx_level_dbfs = level;
+        const auto args = dir / "argv";
+        c.tx_cmd = {"sh", "-c", R"(printf '%s\n' "$@" > "$0"; exit 4)", args.string()};
         c.work_dir = (dir / "w2").string();
         c.outbox_dir = (dir / "o2").string();
         GreybeardModem m(c);
@@ -240,6 +265,16 @@ int main() {
         CHECK(!ok && why.find("exited 4") != std::string::npos);
         CHECK(fs::is_empty(c.outbox_dir));
         m.stop();
+        std::ifstream f(args);
+        std::vector<std::string> actual;
+        for (std::string a; std::getline(f, a);) actual.push_back(a);
+        CHECK(actual.size() == (level.empty() ? 8 : 10));
+        if (actual.size() >= 8) {
+            CHECK(actual[0] == "--waveform" && actual[1] == "110a" && actual[2] == "--mode" && actual[3] == "600S");
+            CHECK(actual[4] == "--in" && fs::path(actual[5]).extension() == ".bin");
+            CHECK(actual[6] == "--out" && fs::path(actual[7]).extension() == ".wav");
+        }
+        if (!level.empty()) CHECK(actual.size() == 10 && actual[8] == "--level-dbfs" && actual[9] == level);
     }
 
     // Two cores, out and back, through the stand-in gale-tx and channel.
