@@ -212,13 +212,20 @@ static void guide(const fs::path& dir) {
     std::set<std::string> ids;
     for (auto& p : arr(r, "pages")) ids.insert(str(p, "id"));
     for (const char* want : {"START", "MAIN", "TRAINING", "MSG-INBOX", "MSG-COMPOSE", "MSG-SENDING", "EMCON", "KEYS",
-                             "RESENDS", "FORM-SETUP", "FORM-BOOK", "FORM-NET_TAPE", "FORM-PARTS_QUEUE", "TYPE-FREE_FORM"})
+                             "RESENDS", "GUIDE-ASK", "FORM-SETUP", "FORM-BOOK", "FORM-NET_TAPE", "FORM-PARTS_QUEUE", "TYPE-FREE_FORM"})
         CHECK(ids.count(want));
     for (auto& i : ids) {
         JsonValue p = call(core, {{"cmd", "guide_get"}, {"id", i}});
         CHECK(ok(p) && lines_fit(sub(p, "page")));
         if (!lines_fit(sub(p, "page"))) std::cerr << "  page doesn't fit: " << i << "\n";
     }
+
+    // The Ask page: listed, a topic page, found by its screen id, with its keys.
+    r = call(core, {{"cmd", "guide_help"}, {"screen", "GUIDE-ASK"}});
+    CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "GUIDE-ASK" && str(sub(r, "page"), "kind") == "topic" &&
+          arr(sub(r, "page"), "keys").size() >= 5);
+    r = call(core, {{"cmd", "guide_get"}, {"id", "GUIDE-ASK"}});
+    CHECK(ok(r) && str(sub(r, "page"), "title") == "Ask for help");
 
     // ? on a screen: the page that lists it; on compose, the type's page too.
     r = call(core, {{"cmd", "guide_help"}, {"screen", "msg-inbox"}});
