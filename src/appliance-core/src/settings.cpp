@@ -177,6 +177,10 @@ std::vector<Row> make_table() {
                    "s5066-confirm", "s5066-broadcast", "loopback-pair", "loopback-bps"})
         t.push_back(locked(k, "Link", k));
     for (auto k : {"tx-cmd", "tx-arg", "advisor", "advisor-arg"}) t.push_back(locked(k, "Programs", k));
+    // GUIDE's Ask (help_ask): this unit's name for the help runner (alpha-NN, gangleri or har; the core never
+    // sends its call), where the runner listens (default 127.0.0.1:7381) and how long to wait for it (default 330 s).
+    for (auto k : {"help-unit", "help-runner"}) t.push_back(locked(k, "Programs", k));
+    t.push_back(locked("help-timeout-s", "Programs", "help-timeout-s", "int"));
     // Ask 26: the kinds of record the host locked (records.h).
     t.push_back(locked("lock", "Records", "Locked records", "list"));
     return t;

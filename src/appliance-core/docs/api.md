@@ -199,6 +199,31 @@ to draw. These answer in setup mode too, from the built-in pages.
 - `guide_start`: the walkthrough. `steps` (each `n`, `id`, `title`, `form`,
   `screen`, `how`, `done`), `done`, `of`, `next`, `next_title`,
   `next_screen`, and the START page.
+- `help_ask {question, screen}`: GUIDE's Ask (greybeard-ale #167). Read only:
+  it changes nothing on the station, keys nothing and sends no message. The
+  `question` is what the operator typed. The `screen` is the snapshot gale-web
+  took, as the JSON text of `{id, lines[], elements[{testid, text}]}` (a request
+  is one flat object, so the lists ride in a string); any other member is
+  dropped. The core builds the help runner's question from them (greybeard-guide-agent
+  docs/protocol.md): `version` "1", `unit`, `asked_at` (UTC), `question`,
+  `screen`, and `station` with `build`, `version`, `profile`, `language`,
+  `services`, `emcon` (`on` or `off`), `radios`, `receivers` and `errors`, all
+  from what the core holds, nothing else. It posts that to the runner and
+  returns the runner's answer as it came: `ok`, `version`, `question_id`,
+  `status` (`answered`, `refused` or `not-reachable`), `lines`, and `highlights`
+  and `draft_issue` when the runner gave them. The runner not answering (not
+  listening, no answer in time, or not an answer) is `status` `not-reachable`
+  with no `lines`; the runner turning the question's shape down is `refused`
+  with none: the words for both come from the language sheet. A call with no
+  question, a snapshot without the shape, or no `help-unit` set is `ok` false
+  with `error`, and nothing is sent. The core never puts message text, keys,
+  recordings, frequencies, channel ids, call signs or serials in what it
+  gathers; the screen's lines and elements go on as gale-web gave them, so
+  gale-web leaves those out of the snapshot. Settings (appliance.conf, locked):
+  `help-unit` (`alpha-NN`, `gangleri` or `har`; the core never sends its call),
+  `help-runner` (`HOST:PORT`, default `127.0.0.1:7381`, POST `/ask`) and
+  `help-timeout-s` (default 330, over the runner's own 300). While training is
+  on, it answers as it does at other times (the facts are the real station's).
 - `guide_page_get {id}`, `guide_page_put {text}`, `guide_page_reset {id}`:
   edit a written page, as `form_template_*` do for forms. A page holding a
   frequency is refused, and so is a FORM- or TYPE- id.

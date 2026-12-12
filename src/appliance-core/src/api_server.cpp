@@ -2981,7 +2981,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     }
     if (auto t = training_for(core)) {
         // The guide speaks of training while it is on.
-        if (cmd.rfind("guide_", 0) == 0)
+        if (cmd.rfind("guide_", 0) == 0 || cmd == "help_ask")
             if (auto r = handle_guide(core, cmd, req, true)) return mark_training(*r);
         // The station's steps key the real station's radio: refused, nothing sent.
         if (is_step_call(cmd)) return mark_training(error_reply(kStepsTraining));

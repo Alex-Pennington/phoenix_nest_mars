@@ -109,6 +109,7 @@ add_library(pna_core STATIC
     ${PNA_FORMS_CPP}
     src/guide.cpp
     src/api_guide.cpp
+    src/help_ask.cpp
     ${PNA_PAGES_CPP}
     src/training.cpp
     ${PNA_SAMPLES_CPP}
@@ -134,6 +135,24 @@ add_library(pna_core STATIC
   src/api_inbox.cpp
   modules/pna_aes.cpp)
 target_link_libraries(pna_core PUBLIC SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
+# The build and version GUIDE's Ask tells the help runner (help_ask): the git
+# commit and its description at configure time, "unknown" outside a checkout.
+find_package(Git QUIET)
+set(PNA_BUILD_ID unknown)
+set(PNA_VERSION_ID unknown)
+if(GIT_FOUND)
+  execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                  OUTPUT_VARIABLE _id OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _id)
+    set(PNA_BUILD_ID ${_id})
+  endif()
+  execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                  OUTPUT_VARIABLE _ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _ver)
+    set(PNA_VERSION_ID ${_ver})
+  endif()
+endif()
+set_source_files_properties(src/api_guide.cpp PROPERTIES COMPILE_DEFINITIONS "PNA_BUILD_ID=\"${PNA_BUILD_ID}\";PNA_VERSION_ID=\"${PNA_VERSION_ID}\"")
 
 # Our own cipher as a loadable module (docs/cipher-slot.md), to prove the
 # slot and the harness on a real shared library.
@@ -165,7 +184,7 @@ add_library(test_template_module MODULE sdk/cipher_template.c)
 set_target_properties(test_template_module PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
 target_include_directories(test_template_module PRIVATE sdk)
 
-foreach(t test_frame test_core test_greybeard test_acp127 test_received test_templates test_compose test_link test_ops test_sched test_config test_crypto test_codress test_station test_badday test_import test_s5066 test_appa test_appa_m110 test_cipher_slot test_cp_link test_acp127_ops test_groundzero test_firststart test_forms test_parts test_guide test_bbs test_inbox test_web test_tuner test_training test_station_view test_settings test_worlds test_route_next test_bbs_worlds test_gale_key test_records test_bbs_migrate test_sis_controller test_setup_status test_scanner_trim test_audio_levels test_capture_audio test_flac test_recordings test_rx_log test_receivers_status test_station_shapes test_recordings_map test_services_s2 test_channels_record test_steps test_ale_call test_roundtrip test_no_service_names test_all_captures test_qsl_any test_receipt_back test_receipt_address test_core_api test_rx_service_link test_standing_busy test_key_cnsa test_send_payload_mode)
+foreach(t test_frame test_core test_greybeard test_acp127 test_received test_templates test_compose test_link test_ops test_sched test_config test_crypto test_codress test_station test_badday test_import test_s5066 test_appa test_appa_m110 test_cipher_slot test_cp_link test_acp127_ops test_groundzero test_firststart test_forms test_parts test_guide test_bbs test_inbox test_web test_tuner test_training test_station_view test_settings test_worlds test_route_next test_bbs_worlds test_gale_key test_records test_bbs_migrate test_sis_controller test_setup_status test_scanner_trim test_audio_levels test_capture_audio test_flac test_recordings test_rx_log test_receivers_status test_station_shapes test_recordings_map test_services_s2 test_channels_record test_steps test_ale_call test_roundtrip test_no_service_names test_all_captures test_qsl_any test_receipt_back test_receipt_address test_core_api test_rx_service_link test_standing_busy test_key_cnsa test_send_payload_mode test_help_ask)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE pna_core)
   target_compile_definitions(${t} PRIVATE PNA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" PNA_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")

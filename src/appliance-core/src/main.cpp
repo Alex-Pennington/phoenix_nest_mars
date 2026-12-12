@@ -177,6 +177,10 @@ void usage() {
         "                        cards, handouts, forms, guide, bbs-rules\n"
         "  --book-auto-add-heard yes|no  add stations heard to the book, in the service of\n"
         "                        the channel heard on (default no; the operator sets it)\n"
+        "  --help-unit NAME      this unit's name for GUIDE's Ask: alpha-NN, gangleri or har\n"
+        "                        (help_ask is refused until it is set)\n"
+        "  --help-runner HOST:PORT  the local help runner (default 127.0.0.1:7381)\n"
+        "  --help-timeout-s N    seconds to wait for the help runner (default 330)\n"
         "  --scan-via controller|scanner  with --link controller, the scan is asked of the\n"
         "                        station controller (default) or, until it carries it,\n"
         "                        of ale-scan's own --link-socket\n"
@@ -532,7 +536,8 @@ int main(int argc, char** argv) {
             else if (a == "--roundtrip-trigger") g_roundtrip.trigger = next();
             else if (a == "--lock") g_lock_kinds.push_back(next());
             else if (a == "--world" || a == "--tx-world" || a == "--services" || a == "--ptt-line" || a == "--cat-ptt" ||
-                     a == "--engineering-readouts" || a == "--keying-file" || a == "--book-auto-add-heard") {
+                     a == "--engineering-readouts" || a == "--keying-file" || a == "--book-auto-add-heard" ||
+                     a == "--help-unit" || a == "--help-runner" || a == "--help-timeout-s") {
                 // Read by settings.h (the keying rows are gale-key's): checked below.
                 std::string v = next(), norm, why;
                 if (const settings::Row* r = settings::find(a.substr(2)); r && r->cls == "operator" &&
