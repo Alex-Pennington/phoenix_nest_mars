@@ -1225,7 +1225,7 @@ int main() {
         };
 
         // SAP 13 on the MARS socket: an UNVERIFIED decode row in mars, its source the live
-        // stream and its waveform 110A; and plain ACP 127 in it makes a PLAIN- row qsl takes.
+        // stream with no waveform report; and plain ACP 127 in it makes a PLAIN- row qsl takes.
         const std::string t1 = "VZCZC\r\nRR AAA DE FARSTN #0031 3280300\r\nBT\r\nUNCLAS\r\nHEARD OVER SIS\r\nBT\r\nNNNN\r\n";
         CHECK(f.indicate("mars", 13, ind(13, t1)));
         CHECK(wait_for([&] { return s.core->get(dec_id(t1)).has_value(); }, 5000));
@@ -1233,8 +1233,10 @@ int main() {
             CHECK(m->direction == "in" && m->state == "unverified" && m->world == "mars");
             CHECK(has(m->body, "HEARD OVER SIS"));
         }
-        CHECK(has(s.events_text(), "UNVERIFIED modem decode: 110A, " + std::to_string(t1.size()) +
-                                       " bytes from SIS sis-mars.sock SAP 13, sha256 " + sha256_hex(t1)));
+        CHECK(wait_for([&] {
+            return has(s.events_text(), "UNVERIFIED modem decode: waveform not known, " + std::to_string(t1.size()) +
+                                            " bytes from SIS sis-mars.sock SAP 13, sha256 " + sha256_hex(t1));
+        }, 6000));
         CHECK(wait_for([&] { return plain_of("HEARD OVER SIS").has_value(); }, 5000));
         if (auto p = plain_of("HEARD OVER SIS")) {
             CHECK(p->state == "received" && p->src == "FARSTN" && p->dst == "AAA" && p->world == "mars");
@@ -1249,7 +1251,7 @@ int main() {
         CHECK(f.indicate("mars", 14, ind(14, t14)));
         CHECK(wait_for([&] { return s.core->get(dec_id(t14)).has_value(); }, 5000));
         CHECK(s.core->get(dec_id(t14)) && s.core->get(dec_id(t14))->world == "mars");
-        CHECK(has(s.events_text(), "from SIS sis-mars.sock SAP 14"));
+        CHECK(wait_for([&] { return has(s.events_text(), "from SIS sis-mars.sock SAP 14"); }, 6000));
         // SAP 14 on a SAP 13 connection (MARS's operator one, and amateur's) is dropped and said.
         const std::string tm = "FOURTEEN ON THE MARS OPERATOR SOCKET";
         CHECK(f.indicate("mars", 13, ind(14, tm)));
@@ -1511,6 +1513,7 @@ int main() {
             CHECK(n == 1);
         }
         const std::string te = dec_events(dec_id(twice));
+        CHECK(count_in(te, "UNVERIFIED modem decode:") == 1);
         CHECK(count_in(te, "report controller") == 2 && has(te, "reception: a second report of the same bytes"));
         CHECK(has(te, "radio rx-3") && str(rec(dec_id(twice)), "radio") == "rx-1");
 
@@ -1633,8 +1636,19 @@ int main() {
         CHECK(wait_for([&] { return rec(dec_id(cap110d)).is_object(); }, 6000));
         const auto rd = rec(dec_id(cap110d));
         CHECK(str(rd, "report") == "capture" && str(rd, "waveform") == "110D");
+        CHECK(has(dec_events(dec_id(cap110d)), "UNVERIFIED modem decode: 110D D13U, "));
         CHECK(str(rd, "mode") == "D13U" && num(rd, "rate_bps") == 9600 && str(rd, "interleave") == "U");
         CHECK(str(sub(get(dec_id(cap110d)), "props"), "interleave") == "ultra short");
+
+        // A capture without waveform evidence cannot use the configured transmit waveform.
+        const std::string unknown = "UNLABELLED CAPTURE";
+        {
+            const fs::path cap(st->gc.captures_dir);
+            std::ofstream(cap / "unknown.bin", std::ios::binary) << unknown;
+            std::ofstream(cap / "unknown.modems.json") << R"({"files":[{"file":"unknown.bin"}]})";
+        }
+        CHECK(wait_for([&] { return rec(dec_id(unknown)).is_object(); }, 6000));
+        CHECK(has(dec_events(dec_id(unknown)), "UNVERIFIED modem decode: waveform not known, "));
 
         // A row with no block: a message this station sent.
         const std::string out_id = st->written("FARSTN", "SENT FROM HERE");
@@ -1659,6 +1673,7 @@ int main() {
             CHECK(settled(id));
             const auto r = rec(id);
             CHECK(str(r, "report") == "controller" && str(r, "waveform") == waveform && str(r, "mode") == mode);
+            CHECK(has(dec_events(id), std::string("UNVERIFIED modem decode: ") + waveform + " " + mode + ", "));
             if (rate > 0) CHECK(num(r, "rate_bps") == rate);
             else CHECK(is_null(r, "rate_bps"));
             if (*il) CHECK(str(r, "interleave") == il);
@@ -1668,6 +1683,8 @@ int main() {
             CHECK(str(props, "interleave") == props_il);
             if (*il) CHECK(has(dec_events(id), std::string(", interleave ") + il));
         };
+        check_mode("110D", "D6S", 3200, "S", 3200, "S", "short");
+        check_mode("App C", "C1S", 600, "S", 600, "S", "short");
         check_mode("110D", "D0U", 3200, "", 3200, "U", "ultra short");
         check_mode("110D", "D13M", 9600, "M", 9600, "M", "medium");
         check_mode("110D", "D1S", 2400, "", 2400, "S", "short");

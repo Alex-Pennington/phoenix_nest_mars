@@ -530,6 +530,8 @@ private:
     // now and of the bare text held in loose_ ("" for bytes with no decode).
     std::map<std::thread::id, std::string> pending_sha_;
     std::string rx_sha_, loose_sha_;
+    // First live decode's log detail until its service and sha256 get a reception report.
+    std::map<std::pair<std::string, std::string>, std::string> pending_decode_log_;
     // The service of the bare text held in loose_: a capture of another
     // service flushes it first, so two captures' text is never mixed.
     std::string loose_service_;
