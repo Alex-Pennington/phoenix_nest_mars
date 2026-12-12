@@ -276,6 +276,45 @@ void ask_through_core() {
     CHECK(took < std::chrono::milliseconds(2500));
     slow.stop();
 
+    FakeRunner runner2;
+    runner2.answer = kAnswer;
+    runner2.start();
+    // Threads (#167): thread and choice are forwarded; the answer's thread and choices come back unchanged.
+    set({{"help-unit", "alpha-07"}, {"help-runner", "127.0.0.1:" + std::to_string(runner2.port)}});
+    const std::string tcall = R"({"cmd":"help_ask","question":"The first one","thread":"t-AB_12","choice":2,"screen":")" +
+                              quoted(kScreen) + "\"}";
+    runner2.answer = R"({"version":"1","question_id":"q-9","status":"answered","thread":"t-AB_12","lines":["Which?"],"choices":[{"n":1,"label":"One"},{"n":2,"label":"Two"}]})";
+    r = parsed(ApiServer::handle(core, tcall));
+    CHECK(runner2.asked == 1);
+    JsonValue tq = parsed(runner2.body);
+    CHECK(keys_of(tq) == (std::set<std::string>{"version", "unit", "asked_at", "question", "thread", "choice", "screen", "station"}));
+    CHECK(tq.get("thread")->s == "t-AB_12" && tq.get("choice")->n == 2 && tq.get("question")->s == "The first one");
+    CHECK(r.get("thread") && r.get("thread")->s == "t-AB_12");
+    CHECK(r.get("choices") && json_text(*r.get("choices")) == json_text(*parsed(runner2.answer).get("choices")));
+    // A thread alone is forwarded without a choice.
+    r = parsed(ApiServer::handle(core, R"({"cmd":"help_ask","question":"more","thread":"t1","screen":")" + quoted(kScreen) + "\"}"));
+    tq = parsed(runner2.body);
+    CHECK(runner2.asked == 2 && tq.get("thread")->s == "t1" && !tq.get("choice"));
+    // An old-style call carries neither.
+    r = parsed(ApiServer::handle(core, call));
+    tq = parsed(runner2.body);
+    CHECK(runner2.asked == 3 && !tq.get("thread") && !tq.get("choice"));
+    // Bad thread, bad choice, choice without thread: refused, the runner is not asked.
+    const std::string tail = R"(,"screen":")" + quoted(kScreen) + "\"}";
+    for (const char* bad : {R"({"cmd":"help_ask","question":"q","thread":"a b")", R"({"cmd":"help_ask","question":"q","thread":"a/b")",
+                            R"({"cmd":"help_ask","question":"q","thread":"x\u00e9")",
+                            R"({"cmd":"help_ask","question":"q","thread":"t","choice":0)", R"({"cmd":"help_ask","question":"q","thread":"t","choice":10)",
+                            R"({"cmd":"help_ask","question":"q","thread":"t","choice":"x")",
+                            R"({"cmd":"help_ask","question":"q","choice":3)"}) {
+        r = parsed(ApiServer::handle(core, std::string(bad) + tail));
+        CHECK(r.get("ok") && !r.get("ok")->b);
+    }
+    r = parsed(ApiServer::handle(core, R"({"cmd":"help_ask","question":"q","thread":")" + std::string(65, 'a') + "\"" + tail));
+    CHECK(!r.get("ok")->b);
+    r = parsed(ApiServer::handle(core, R"({"cmd":"help_ask","question":"q","thread":")" + std::string(64, 'a') + "\"" + tail));
+    CHECK(r.get("ok")->b && runner2.asked == 4);
+    runner2.stop();
+
     // A bad snapshot is refused before anything is sent.
     set({{"help-unit", "har"}});
     r = parsed(ApiServer::handle(core, R"({"cmd":"help_ask","question":"q","screen":"nope"})"));

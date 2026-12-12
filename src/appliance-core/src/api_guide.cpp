@@ -122,7 +122,7 @@ help::Facts facts_of(Core& core) {
     return f;
 }
 
-// help_ask {question, screen}: GUIDE's Ask. `screen` is the JSON text of
+// help_ask {question, screen, thread?, choice?}: GUIDE's Ask. `screen` is the JSON text of
 // {id, lines[], elements[{testid, text}]} (a request is one flat object, so the
 // lists ride in a string). Read-only on the station: nothing is changed, keyed
 // or sent; the one outward act is the question to the local help runner.
@@ -153,8 +153,16 @@ std::string help_ask(Core& core, std::map<std::string, std::string>& req) {
     question = req["question"];
     if (!req.count("screen")) return err("help_ask needs question and screen");
     std::string body;
+    // thread and choice are optional; a choice is a digit string (a JSON number arrives as its text).
+    const std::string thread = req.count("thread") ? req["thread"] : "";
+    int choice = 0;
+    if (req.count("choice")) {
+        const std::string& c = req["choice"];
+        if (c.size() != 1 || c[0] < '1' || c[0] > '9') return err("not asked: choice is 1 to 9");
+        choice = c[0] - '0';
+    }
     if (!help::build_question(unit, static_cast<int64_t>(std::time(nullptr)), question, req["screen"], facts_of(core),
-                              &body, &why))
+                              &body, &why, thread, choice))
         return err("not asked: " + why);
     int status = 0;
     std::string reply;
