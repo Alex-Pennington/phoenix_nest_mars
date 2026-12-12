@@ -519,7 +519,10 @@ bool GreybeardModem::handle_listing(const std::string& key, const std::string& n
         if (wf && wf->type == JsonValue::Type::String) d.waveform = wf->s;
         else if (f->s.find(".m110d.") != std::string::npos) d.waveform = "110D";
         else if (f->s.find(".m110a.") != std::string::npos) d.waveform = "110A";
-        else d.waveform = cfg_.waveform;
+        else {
+            d.waveform = cfg_.waveform;
+            d.waveform_assumed = true;
+        }
         for (auto& c : d.waveform) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         d.sha256 = sha256_hex(data);
         d.bytes = std::move(data);

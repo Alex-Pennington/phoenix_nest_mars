@@ -23,6 +23,7 @@ struct ModemDecode {
     bool has_rate = false, has_quality = false;
     double rate_bps = 0, quality_db = 0;
     double start_unix = -1, end_unix = -1;  // the burst in the capture; -1 not known
+    bool waveform_assumed = false;  // only the configured transmit waveform was available
 };
 
 class ModemDriver {

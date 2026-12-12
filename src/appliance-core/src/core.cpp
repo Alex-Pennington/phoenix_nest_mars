@@ -1580,10 +1580,13 @@ void Core::decode_in(const ModemDecode& d) {
         if (!d.live) put_reception(sha, r, "from the capture's listing (" + d.source + ")");
         return;
     }
+    std::string label = r.waveform;
+    if (d.live) label = "waveform not known yet (see reception)";
+    else if (d.waveform_assumed || label.empty() || label == "110A (assumed)") label = "waveform not known";
+    if (!r.mode.empty()) label += " " + r.mode;
     store_in(id, "", "", 'R', decode_text(d.bytes), "unverified",
-             "UNVERIFIED modem decode: " + (d.waveform.empty() ? std::string("modem") : d.waveform) + ", " +
-                 std::to_string(d.bytes.size()) + " bytes from " + d.source + ", sha256 " + sha +
-                 "; not checked by the core, shown whole");
+             "UNVERIFIED modem decode: " + label + ", " + std::to_string(d.bytes.size()) + " bytes from " + d.source +
+                 ", sha256 " + sha + "; not checked by the core, shown whole");
     if (d.live) {
         // Its block until the controller's status says: never logged as a report.
         store_.put_reception(Store::ReceptionRow{id, sha, r.report, reception_json(r), now_utc()});
@@ -1670,7 +1673,6 @@ void Core::sis_in(const SisIndication& in) {
     ModemDecode d;
     d.bytes = in.data;
     d.source = "SIS sis-" + in.service + ".sock SAP " + std::to_string(in.sap);
-    d.waveform = "110A";
     d.sha256 = sha256_hex(in.data);
     d.service = in.service;
     d.live = true;  // its reception report comes from the controller's status (GaleKey::set_sis_heard)
