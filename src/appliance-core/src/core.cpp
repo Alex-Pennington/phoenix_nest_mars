@@ -1521,13 +1521,6 @@ std::string decode_text(const std::string& bytes) {
     return out;
 }
 
-static std::string decode_log(const Reception& r, const std::string& detail, bool assumed = false) {
-    std::string label = r.waveform;
-    if (assumed || label.empty() || label == "110A (assumed)") label = "waveform not known";
-    if (!r.mode.empty()) label += " " + r.mode;
-    return "UNVERIFIED modem decode: " + label + detail;
-}
-
 // A modem decode, into the inbox as it came: state "unverified", nothing
 // checked, nothing acked, no byte left out. The core still reads the same
 // bytes as usual (handle_rx), so a message found in them is its own row too.
@@ -1587,12 +1580,14 @@ void Core::decode_in(const ModemDecode& d) {
         if (!d.live) put_reception(sha, r, "from the capture's listing (" + d.source + ")");
         return;
     }
-    const std::string detail = ", " + std::to_string(d.bytes.size()) + " bytes from " + d.source + ", sha256 " + sha +
-                               "; not checked by the core, shown whole";
+    std::string label = r.waveform;
+    if (d.live) label = "waveform not known yet (see reception)";
+    else if (d.waveform_assumed || label.empty() || label == "110A (assumed)") label = "waveform not known";
+    if (!r.mode.empty()) label += " " + r.mode;
     store_in(id, "", "", 'R', decode_text(d.bytes), "unverified",
-             d.live ? "" : decode_log(r, detail, d.waveform_assumed));
+             "UNVERIFIED modem decode: " + label + ", " + std::to_string(d.bytes.size()) + " bytes from " + d.source +
+                 ", sha256 " + sha + "; not checked by the core, shown whole");
     if (d.live) {
-        pending_decode_log_[{d.service, sha}] = detail;
         // Its block until the controller's status says: never logged as a report.
         store_.put_reception(Store::ReceptionRow{id, sha, r.report, reception_json(r), now_utc()});
     } else {
@@ -1622,13 +1617,6 @@ void Core::tie_reception(const std::string& id) {
 
 void Core::put_reception(const std::string& sha256, const Reception& r, const std::string& how) {
     const std::string dec = "DEC-" + sha256.substr(0, 12);
-    if (r.report != "capture") {
-        auto it = pending_decode_log_.find({r.service, sha256});
-        if (it != pending_decode_log_.end()) {
-            log(dec, decode_log(r, it->second));
-            pending_decode_log_.erase(it);
-        }
-    }
     auto rows = store_.receptions_of(sha256);
     if (std::none_of(rows.begin(), rows.end(), [&](const Store::ReceptionRow& x) { return x.msg_id == dec; }) &&
         store_.exists(dec))
@@ -2137,7 +2125,7 @@ void Core::store_in(const std::string& id, const std::string& src, const std::st
     m.created_at = m.updated_at = now_utc();
     store_.insert(m);
     tie_reception(id);
-    if (!what.empty()) log(id, what);
+    log(id, what);
     if (state == "received") note_file(id, body);
 }
 

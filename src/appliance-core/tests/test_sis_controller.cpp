@@ -1233,10 +1233,9 @@ int main() {
             CHECK(m->direction == "in" && m->state == "unverified" && m->world == "mars");
             CHECK(has(m->body, "HEARD OVER SIS"));
         }
-        CHECK(wait_for([&] {
-            return has(s.events_text(), "UNVERIFIED modem decode: waveform not known, " + std::to_string(t1.size()) +
-                                            " bytes from SIS sis-mars.sock SAP 13, sha256 " + sha256_hex(t1));
-        }, 6000));
+        CHECK(has(s.events_text(), "UNVERIFIED modem decode: waveform not known yet (see reception), " +
+                                       std::to_string(t1.size()) + " bytes from SIS sis-mars.sock SAP 13, sha256 " +
+                                       sha256_hex(t1)));
         CHECK(wait_for([&] { return plain_of("HEARD OVER SIS").has_value(); }, 5000));
         if (auto p = plain_of("HEARD OVER SIS")) {
             CHECK(p->state == "received" && p->src == "FARSTN" && p->dst == "AAA" && p->world == "mars");
@@ -1505,7 +1504,7 @@ int main() {
         CHECK(f.indicate("mars", 13, ind(13, twice)));
         CHECK(wait_for([&] { return st->core->get(dec_id(twice)).has_value(); }, 5000));
         CHECK(f.indicate("mars", 13, ind(13, twice)));
-        CHECK(wait_for([&] { return count_in(dec_events(dec_id(twice)), "reception") == 2; }, 6000));
+        CHECK(wait_for([&] { return count_in(dec_events(dec_id(twice)), "report controller") == 2; }, 6000));
         {
             size_t n = 0;
             for (auto& m : st->core->list(500))
@@ -1636,7 +1635,10 @@ int main() {
         CHECK(wait_for([&] { return rec(dec_id(cap110d)).is_object(); }, 6000));
         const auto rd = rec(dec_id(cap110d));
         CHECK(str(rd, "report") == "capture" && str(rd, "waveform") == "110D");
-        CHECK(has(dec_events(dec_id(cap110d)), "UNVERIFIED modem decode: 110D D13U, "));
+        const auto capture_events = dec_events(dec_id(cap110d));
+        CHECK(count_in(capture_events, "UNVERIFIED modem decode:") == 1);
+        CHECK(has(capture_events, "UNVERIFIED modem decode: 110D D13U, "));
+        CHECK(!has(capture_events, "110A"));
         CHECK(str(rd, "mode") == "D13U" && num(rd, "rate_bps") == 9600 && str(rd, "interleave") == "U");
         CHECK(str(sub(get(dec_id(cap110d)), "props"), "interleave") == "ultra short");
 
@@ -1673,7 +1675,11 @@ int main() {
             CHECK(settled(id));
             const auto r = rec(id);
             CHECK(str(r, "report") == "controller" && str(r, "waveform") == waveform && str(r, "mode") == mode);
-            CHECK(has(dec_events(id), std::string("UNVERIFIED modem decode: ") + waveform + " " + mode + ", "));
+            const auto events = dec_events(id);
+            CHECK(count_in(events, "UNVERIFIED modem decode:") == 1);
+            CHECK(has(events, "UNVERIFIED modem decode: waveform not known yet (see reception), "));
+            CHECK(has(events, std::string(", ") + waveform + " " + mode));
+            if (std::string(waveform) != "110A") CHECK(!has(events, "110A"));
             if (rate > 0) CHECK(num(r, "rate_bps") == rate);
             else CHECK(is_null(r, "rate_bps"));
             if (*il) CHECK(str(r, "interleave") == il);

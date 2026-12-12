@@ -269,6 +269,15 @@ static void decode_path(const fs::path& dir) {
     air_w->hear("e_9999kHz.m110a.0.bin", encode(f));
     CHECK(wait_for([&] { return w.get("TEST-FAR-9").has_value(); }));
     CHECK(w.get("TEST-FAR-9") && w.get("TEST-FAR-9")->world.empty());
+
+    // No controller will ever report this live burst. The store event stands alone.
+    ModemDecode live;
+    live.live = true;
+    live.service = "mars";
+    live.source = "SIS test";
+    live.bytes = "LIVE BURST";
+    air_w->cb.on_decode(live);
+    CHECK(logged(w, "UNVERIFIED modem decode: waveform not known yet (see reception), 10 bytes from SIS test"));
     w.stop();
     air_w->stop();
 }
