@@ -107,7 +107,7 @@ int main() {
     settings::Start st;
     st.db_dir = db.string();
     st.gale_dir = gale.string();
-    st.config = {{"station", "CFG"}, {"api-port", "4100"}};
+    st.config = {{"station", "CFG"}, {"api-port", "4100"}, {"tx-level-dbfs", "-10.5"}};
     st.op = op;
     settings::init(st);
     JsonValue v = call({{"cmd", "settings_list"}});
@@ -143,6 +143,8 @@ int main() {
     v = call({{"cmd", "settings_set"}, {"key", "screen-profile"}, {"value", "new:en"}});
     CHECK(ok(v));
     v = call({{"cmd", "settings_list"}, {"all", "Y"}});
+    CHECK(row(v, "tx-level-dbfs") && str(*row(v, "tx-level-dbfs"), "value") == "-10.5" &&
+          str(*row(v, "tx-level-dbfs"), "class") == "locked");
     CHECK(row(v, "api-port") && str(*row(v, "api-port"), "class") == "locked");
     v = call({{"cmd", "settings_list"}, {"group", "keying"}});
     CHECK(v.get("settings") && v.get("settings")->arr.size() == 2);
