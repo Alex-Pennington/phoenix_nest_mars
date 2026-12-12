@@ -96,12 +96,19 @@ std::string model_name(const std::string& s, size_t max) {
 }
 
 bool build_question(const std::string& unit, int64_t now, const std::string& question, const std::string& screen_json,
-                    const Facts& f, std::string* out, std::string* why) {
+                    const Facts& f, std::string* out, std::string* why, const std::string& thread, int choice) {
     auto fail = [&](const char* m) {
         if (why) *why = m;
         return false;
     };
     if (question.empty()) return fail("the question is empty");
+    if (!thread.empty()) {
+        if (thread.size() > 64) return fail("thread is at most 64 characters");
+        for (unsigned char c : thread)
+            if (!std::isalnum(c) && c != '_' && c != '-') return fail("thread is letters, digits, _ and -");
+    }
+    if (choice != 0 && (choice < 1 || choice > 9)) return fail("choice is 1 to 9");
+    if (choice != 0 && thread.empty()) return fail("choice needs a thread");
     JsonValue sv;
     if (!parse_json(screen_json, sv) || !sv.is_object()) return fail("screen is not a JSON object");
     std::string id;
@@ -131,6 +138,8 @@ bool build_question(const std::string& unit, int64_t now, const std::string& que
         .field("unit", unit)
         .field("asked_at", utc_iso(now))
         .field("question", cut(question, kMaxQuestion));
+    if (!thread.empty()) w.field("thread", thread);
+    if (choice != 0) w.field("choice", choice);
     w.begin_object("screen").field("id", cut(id, kMaxText));
     strings(w, "lines", ls);
     w.begin_array("elements");

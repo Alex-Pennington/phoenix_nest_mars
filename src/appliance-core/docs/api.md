@@ -199,7 +199,7 @@ to draw. These answer in setup mode too, from the built-in pages.
 - `guide_start`: the walkthrough. `steps` (each `n`, `id`, `title`, `form`,
   `screen`, `how`, `done`), `done`, `of`, `next`, `next_title`,
   `next_screen`, and the START page.
-- `help_ask {question, screen}`: GUIDE's Ask (greybeard-ale #167). Read only:
+- `help_ask {question, screen, thread?, choice?}`: GUIDE's Ask (greybeard-ale #167). Read only:
   it changes nothing on the station, keys nothing and sends no message. The
   `question` is what the operator typed. The `screen` is the snapshot gale-web
   took, as the JSON text of `{id, lines[], elements[{testid, text}]}` (a request
@@ -216,7 +216,18 @@ to draw. These answer in setup mode too, from the built-in pages.
   with no `lines`; the runner turning the question's shape down is `refused`
   with none: the words for both come from the language sheet. A call with no
   question, a snapshot without the shape, or no `help-unit` set is `ok` false
-  with `error`, and nothing is sent. The core never puts message text, keys,
+  with `error`, and nothing is sent. Ask keeps a conversation going
+  (greybeard-ale #167, "Build both"): `thread` (optional, 1 to 64 of
+  `A-Za-z0-9_-`) is the `thread` of the previous answer, and absent starts a
+  new conversation; `choice` (optional, an integer 1 to 9) is the number the
+  operator picked from the previous answer's `choices`, needs `thread`, and
+  `question` then holds that choice's label. Both go to the runner when given;
+  a `thread` or `choice` of another shape is `ok` false with `error` and
+  nothing is sent. The runner's answer carries `thread` (on every `answered`;
+  send it back with the next question) and, when the question was unclear,
+  `choices` (1 to 9 of `{n, label}`, `n` in order from 1, `label` at most 120
+  characters), and both reach the caller as the runner gave them. A call
+  without them is as before. The core never puts message text, keys,
   recordings, frequencies, channel ids, call signs or serials in what it
   gathers; the screen's lines and elements go on as gale-web gave them, so
   gale-web leaves those out of the snapshot. Settings (appliance.conf, locked):
