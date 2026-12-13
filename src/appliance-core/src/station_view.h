@@ -96,6 +96,11 @@ struct Paths {
 };
 
 void set_paths(const Paths& p);
+// The paths the settings in force name (settings.h: gale-dir, words, lqa-db,
+// own-address, radio-table and the rest), for a host that reads its station
+// file with read_config and settings::init. A key left unset stays empty, and
+// takes its default under gale-dir.
+Paths paths_from_settings();
 Paths paths();  // resolved
 
 // One row of the station controller's radio table, the columns the core

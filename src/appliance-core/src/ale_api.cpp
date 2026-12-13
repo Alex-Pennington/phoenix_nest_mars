@@ -7,7 +7,9 @@
 #include "channels.h"
 #include "station_view.h"
 #include "tuner.h"
+#include "api_help.h"
 #include "api_key.h"
+#include "api_station.h"
 #include "api_steps.h"
 #include "json.h"
 #include "records.h"
@@ -44,16 +46,8 @@ std::string AleApi::handle(AleHost& host, const std::string& line) {
                 .end_object();
             return w.str();
         }
-        if (cmd == "setup_status") {
-            JsonWriter w;
-            w.begin_object()
-                .field("ok", true)
-                .field("setup_needed", false)
-                .field("call", host.station())
-                .field("next", "The call is set. The station is running.")
-                .end_object();
-            return w.str();
-        }
+        if (auto r = handle_station(host, cmd, req)) return *r;
+        if (auto r = handle_help(host, cmd, req)) return *r;
         if (auto r = settings::handle(cmd, req, static_cast<int64_t>(std::time(nullptr)))) return *r;
         if (auto r = handle_key(host, cmd, req)) return *r;
         if (auto r = handle_steps(host, cmd, req)) return *r;

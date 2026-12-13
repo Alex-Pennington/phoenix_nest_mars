@@ -168,7 +168,7 @@ std::string callup_text(const Net& n, const std::vector<std::string>& called, bo
 std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     static const char* kCmds[] = {"book_put", "book_remove", "book_get", "book_list", "book_import", "book_export",
                                   "book_resolve", "net_open", "net_checkin", "net_checkout", "net_close", "net_status",
-                                  "net_list", "duty_on", "duty_off", "duty_status", "log_add", "station_log",
+                                  "net_list", "duty_on", "duty_off", "duty_status", "log_add",
                                   "report_monthly", "sched_put", "sched_remove", "sched_list", "sched_next",
                                   "sched_open", "net_callup", "mars_import", "channels_list", "channel_remove",
                                   "channel_put", "channels_get_full", "channels_reload"};
@@ -362,26 +362,6 @@ std::optional<std::string> handle_ops(Core& core, const std::string& cmd, std::m
         long long id = ops->log_add(kind, req["text"], net, n && n->exercise);
         JsonWriter w;
         w.begin_object().field("ok", true).field("id", id).end_object();
-        return w.str();
-    }
-    if (cmd == "station_log") {
-        long long from = 0, to = 0, limit = 200;
-        if (!req["from"].empty() && !to_int(req["from"], &from)) return err_reply("from must be unix seconds");
-        if (!req["to"].empty() && !to_int(req["to"], &to)) return err_reply("to must be unix seconds");
-        if (!req["limit"].empty() && !to_int(req["limit"], &limit)) return err_reply("limit must be a number");
-        if (!to) to = ops->now() + 1;
-        JsonWriter w;
-        w.begin_object().field("ok", true).begin_array("entries");
-        for (auto& e : ops->log_list(from, to, static_cast<int>(limit < 1 || limit > 5000 ? 200 : limit)))
-            w.begin_object()
-                .field("id", static_cast<long long>(e.id))
-                .field("at", static_cast<long long>(e.at))
-                .field("kind", e.kind)
-                .field("text", e.text)
-                .field("net", e.net)
-                .field("exercise", e.exercise)
-                .end_object();
-        w.end_array().end_object();
         return w.str();
     }
     if (cmd == "report_monthly") {

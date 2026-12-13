@@ -12,6 +12,7 @@
 #include "../src/net.h"
 #include "../src/settings.h"
 #include "../src/sha1.h"
+#include "../src/station_view.h"
 #include "../src/web_server.h"
 #include "check.h"
 
@@ -161,7 +162,8 @@ int main() {
     // The station file, read as appliance-core reads it: read_config, then the settings table.
     const fs::path conf = dir / "station.conf";
     std::ofstream(conf) << "station = TERM-1\ndb-dir = " << dir.string() << "\ngale-dir = " << dir.string()
-                        << "\napi-port = 4100\n";
+                        << "\napi-port = 4100\nown-address = " << (dir / "own.txt").string() << "\n";
+    std::ofstream(dir / "own.txt") << "# this station's own addresses\nalpha1\nBRAVO2  # second\n";
     std::vector<std::string> args;
     std::string why;
     CHECK(read_config(conf.string(), &args, &why));
@@ -170,6 +172,7 @@ int main() {
     st.db_dir = st.config["db-dir"];
     st.gale_dir = st.config["gale-dir"];
     settings::init(st);
+    sv::set_paths(sv::paths_from_settings());  // the radio side reads the same station file
     CHECK(settings::value("station") == "TERM-1");
     CHECK(!read_config((dir / "none.conf").string(), &args, &why));
 
@@ -205,10 +208,24 @@ int main() {
         const JsonValue* ch = v.get("channels");
         CHECK(ok_of(v) && ch && ch->is_array() && ch->arr.size() == 1 && ch->arr[0].get("name")->s == "CH1");
     }
-    v = parsed(AleApi::handle(host, R"({"cmd":"channels_reload"})"));
-    CHECK(ok_of(v) || v.get("error"));  // the controller here answers nothing it knows: refused, not failed
-    v = parsed(AleApi::handle(host, R"({"cmd":"identity_get"})"));
+    // A box with no controller: the plan is read again from its own file, and succeeds.
+    Terminal bare(nullptr, svc, (dir / "plan.channels").string());
+    v = parsed(AleApi::handle(bare, R"({"cmd":"channels_reload"})"));
     CHECK(ok_of(v));
+    v = parsed(AleApi::handle(bare, R"({"cmd":"channels_list"})"));
+    CHECK(ok_of(v) && v.get("channels") && v.get("channels")->arr.size() == 1);
+    // With one the controller is asked; this fake knows no channel table, and says so.
+    v = parsed(AleApi::handle(host, R"({"cmd":"channels_reload"})"));
+    CHECK(!ok_of(v) && v.get("error"));
+    // No service tables: the identity is the station file's call and the own-address file.
+    Terminal untabled(nullptr, nullptr, (dir / "plan.channels").string());
+    v = parsed(AleApi::handle(host, R"({"cmd":"identity_get"})"));
+    CHECK(ok_of(v) && v.get("identities") && v.get("identities")->is_array());
+    v = parsed(AleApi::handle(untabled, R"({"cmd":"identity_get"})"));
+    CHECK(ok_of(v) && v.get("station") && v.get("station")->s == "TERM-1");
+    const JsonValue* addrs = v.get("addresses");
+    CHECK(addrs && addrs->is_array() && addrs->arr.size() == 2 && addrs->arr[0].s == "ALPHA1" &&
+          addrs->arr[1].s == "BRAVO2");
     v = parsed(AleApi::handle(host, R"({"cmd":"tuner_status"})"));
     CHECK(ok_of(v) && v.get("fitted") && v.get("fitted")->type == JsonValue::Type::Bool && !v.get("fitted")->b);
     v = parsed(AleApi::handle(host, R"({"cmd":"tuner_antenna","port":"1"})"));
@@ -216,6 +233,31 @@ int main() {
     v = parsed(AleApi::handle(host, R"({"cmd":"scanner_status"})"));
     CHECK(v.is_object());
     v = parsed(AleApi::handle(host, R"({"cmd":"station_health"})"));
+    CHECK(ok_of(v));
+    // The station-wide calls, answered from AleHost's defaults: no messages, never a failure.
+    v = parsed(AleApi::handle(host, R"({"cmd":"status"})"));
+    CHECK(ok_of(v) && v.get("station")->s == "TERM-1" && v.get("queued") && v.get("queued")->n == 0 &&
+          v.get("received")->n == 0 && v.get("cap") && v.get("link") && v.get("keying") && v.get("radio_channel") &&
+          v.get("emcon") && !v.get("emcon")->b);
+    v = parsed(AleApi::handle(host, R"({"cmd":"emcon","on":"Y"})"));
+    CHECK(ok_of(v) && v.get("emcon")->b && host.emcon());
+    v = parsed(AleApi::handle(host, R"({"cmd":"status"})"));
+    CHECK(v.get("emcon")->b);
+    v = parsed(AleApi::handle(host, R"({"cmd":"emcon","on":"N"})"));
+    CHECK(ok_of(v) && !v.get("emcon")->b);
+    v = parsed(AleApi::handle(host, R"({"cmd":"rx_raw"})"));
+    CHECK(ok_of(v) && v.get("text") && v.get("text")->s.empty());
+    v = parsed(AleApi::handle(host, R"({"cmd":"station_log"})"));
+    CHECK(ok_of(v) && v.get("entries") && v.get("entries")->arr.empty());
+    v = parsed(AleApi::handle(host, R"({"cmd":"voice_audio","id":"X-1","from_sample":"0","max_samples":"10"})"));
+    CHECK(!ok_of(v) && v.get("error"));
+    v = parsed(AleApi::handle(host, R"({"cmd":"setup_station","call":"X"})"));
+    CHECK(!ok_of(v) && v.get("error")->s.find("TERM-1") != std::string::npos);
+    v = parsed(AleApi::handle(host, R"({"cmd":"guide_list"})"));
+    CHECK(ok_of(v) && v.get("pages") && !v.get("pages")->arr.empty());
+    v = parsed(AleApi::handle(host, R"({"cmd":"help_ask","question":"q","screen":"{}"})"));
+    CHECK(!ok_of(v));  // no help-unit set here: refused, not failed
+    v = parsed(AleApi::handle(host, R"({"cmd":"keying_settings"})"));
     CHECK(ok_of(v));
     v = parsed(AleApi::handle(host, R"({"cmd":"send","to":"X"})"));
     CHECK(!ok_of(v));  // a messaging call: this side does not have it

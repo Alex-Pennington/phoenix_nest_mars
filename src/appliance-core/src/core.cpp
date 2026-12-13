@@ -434,6 +434,30 @@ std::string Core::auto_refusal(const std::string& call, const std::string& servi
     return station_refusal(call, mode);
 }
 
+std::optional<std::string> Core::reception_block(const std::string& msg_id) {
+    auto r = reception(msg_id);
+    if (!r) return std::nullopt;
+    return r->block;
+}
+
+int64_t Core::log_now() { return ops_ ? ops_->now() : AleHost::log_now(); }
+
+std::vector<StationLogEntry> Core::station_log(int64_t from, int64_t to, int limit) {
+    std::vector<StationLogEntry> out;
+    if (!ops_) return out;
+    for (auto& e : ops_->log_list(from, to, limit)) {
+        StationLogEntry x;
+        x.id = e.id;
+        x.at = e.at;
+        x.kind = e.kind;
+        x.text = e.text;
+        x.net = e.net;
+        x.exercise = e.exercise;
+        out.push_back(x);
+    }
+    return out;
+}
+
 std::string Core::route_refusal(const std::string& service, const std::string& to, const std::string& channel) {
     const Route rt = route_for(service, to, channel);
     return rt.ok ? std::string() : rt.refusal;

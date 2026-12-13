@@ -267,7 +267,25 @@ std::string channels_list_reply(AleHost& plan, ChannelPlan& channels, GaleKey* g
 }
 
 std::string channels_reload_reply(AleHost& plan, ChannelPlan& channels, GaleKey* gk) {
-    if (!gk) return err_reply(std::string(kNoController) + ": nothing reloaded");
+    if (!gk && !plan.reload_plan_without_controller()) return err_reply(std::string(kNoController) + ": nothing reloaded");
+    if (!gk) {
+        // No controller (a box with no core never has one): the plan is read
+        // again from its own file, the one the plan keeps beside the database.
+        std::string e;
+        if (!channels.load(&e)) {
+            plan.note("channels reload: the channel plan: " + e);
+            return err_reply("the channel plan isn't read: " + e);
+        }
+        plan.note("channels reloaded from the plan file: " + std::to_string(channels.size()) + " channel(s)");
+        JsonWriter w;
+        w.begin_object().field("ok", true).field("source", "plan file").field("channels", static_cast<int>(channels.size()))
+            .field("added", 0).field("replaced", 0).field("same", static_cast<int>(channels.size()));
+        w.begin_array("moved").end_array();
+        strings(w, "not_loadable", {});
+        strings(w, "not_in_record", {});
+        w.field_null("names_file").end_object();
+        return w.str();
+    }
     GaleKeyReply r = gk->ask_within("{\"cmd\":\"channels_reload\"}", kChannelsReloadMs);
     if (!r.answered) {
         plan.note("channels reload: the station controller isn't answering");

@@ -7,6 +7,7 @@
 #include "json.h"
 #include "link_monitor.h"
 #include "services.h"
+#include "settings.h"
 #include "sha1.h"
 #include "sha256.h"
 
@@ -2827,6 +2828,38 @@ Paths Paths::resolved() const {
     return r;
 }
 
+Paths paths_from_settings() {
+    Paths p;
+    auto v = [](const char* key) { return settings::value(key); };
+    p.gale_dir = v("gale-dir");
+    p.words = v("words");
+    p.scan_log = v("scan-log");
+    p.wwv_dir = v("wwv-dir");
+    p.gps = v("gps-status");
+    p.health = v("health-file");
+    p.idle_cpu = v("idle-cpu-file");
+    p.engine_status = v("engine-status");
+    p.lqa_db = v("lqa-db");
+    p.favourites = v("favourites");
+    p.own = v("own-address");
+    p.scan_plan = v("scan-plan");
+    p.radio = v("radio-file");
+    p.captures = v("captures");
+    p.captures_fallback = v("captures-fallback");
+    p.store_root = v("store-root");
+    p.terminal_dir = v("terminal-dir");
+    p.modem_rx = v("modem-rx");
+    p.modem_rx_fallback = v("modem-rx-fallback");
+    p.radio_table = v("radio-table");
+    p.outbox = v("outbox");
+    // Any number, separated by commas (as the command line takes them).
+    std::istringstream rr(v("radio-recordings"));
+    for (std::string one; std::getline(rr, one, ',');)
+        if (!one.empty()) p.radio_recordings.push_back(one);
+    if (p.radio_table.empty()) p.radio_table = "/etc/greybeard-ale/radios.json";  // the station controller's own default
+    return p;
+}
+
 void set_paths(const Paths& p) {
     std::lock_guard<std::mutex> g(g_mu);
     g_paths = p;
@@ -3540,6 +3573,15 @@ std::string identity_get(AleHost& core, std::map<std::string, std::string>& req)
         w.end_object();
     }
     w.end_array();
+    if (with.empty() && core.identity_from_station_file()) {
+        // No service tables: the identity is the station file's call and the
+        // own-address file (own-address).
+        bool found = false;
+        auto own = load_addresses(p.own, &found);
+        w.field("station", core.station()).field("file_found", found).begin_array("addresses");
+        for (auto& [a, n] : own) w.field("", a);
+        w.end_array();
+    }
     if (with.size() == 1) write_identity(w, core, *with.front());  // one release: the old top-level fields
     w.end_object();
     return w.str();

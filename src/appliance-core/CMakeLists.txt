@@ -39,6 +39,25 @@ endforeach()
 file(WRITE ${PNA_PAGES_CPP}.new "// Made by CMake from guide/*.page. Don't edit.\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/guide.h\"\nnamespace pna {\nnamespace guide {\nconst std::vector<std::pair<std::string, std::string>>& builtin_texts() {\n    static const std::vector<std::pair<std::string, std::string>> t = {\n${_pna_pages_body}    };\n    return t;\n}\n}  // namespace guide\n}  // namespace pna\n")
 configure_file(${PNA_PAGES_CPP}.new ${PNA_PAGES_CPP} COPYONLY)
 
+# The build and version GUIDE's Ask tells the help runner (help_ask): the git
+# commit and its description at configure time, "unknown" outside a checkout.
+find_package(Git QUIET)
+set(PNA_BUILD_ID unknown)
+set(PNA_VERSION_ID unknown)
+if(GIT_FOUND)
+  execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                  OUTPUT_VARIABLE _id OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _id)
+    set(PNA_BUILD_ID ${_id})
+  endif()
+  execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                  OUTPUT_VARIABLE _ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _ver)
+    set(PNA_VERSION_ID ${_ver})
+  endif()
+endif()
+set_source_files_properties(src/api_help.cpp PROPERTIES COMPILE_DEFINITIONS "PNA_BUILD_ID=\"${PNA_BUILD_ID}\";PNA_VERSION_ID=\"${PNA_VERSION_ID}\"")
+
 # The ALE side, as a library of its own: a terminal with no message core
 # (store, compose, ACP 126/127/201, received, BBS, forms, route, codress,
 # bundle, parts) links this and nothing of pna_core. Its API handlers reach
@@ -68,6 +87,8 @@ set(PNA_ALE_SOURCES
   src/tuner.cpp
   src/flac.cpp
   src/api_channels.cpp
+  src/api_station.cpp
+  src/api_help.cpp
   src/web_server.cpp
   src/api_ale.cpp
   src/api_key.cpp
@@ -180,24 +201,6 @@ add_library(pna_core STATIC
   src/forms_guide.cpp
   src/first_start_core.cpp)
 target_link_libraries(pna_core PUBLIC pna_ale SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
-# The build and version GUIDE's Ask tells the help runner (help_ask): the git
-# commit and its description at configure time, "unknown" outside a checkout.
-find_package(Git QUIET)
-set(PNA_BUILD_ID unknown)
-set(PNA_VERSION_ID unknown)
-if(GIT_FOUND)
-  execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                  OUTPUT_VARIABLE _id OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
-  if(_rc EQUAL 0 AND _id)
-    set(PNA_BUILD_ID ${_id})
-  endif()
-  execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                  OUTPUT_VARIABLE _ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
-  if(_rc EQUAL 0 AND _ver)
-    set(PNA_VERSION_ID ${_ver})
-  endif()
-endif()
-set_source_files_properties(src/api_guide.cpp PROPERTIES COMPILE_DEFINITIONS "PNA_BUILD_ID=\"${PNA_BUILD_ID}\";PNA_VERSION_ID=\"${PNA_VERSION_ID}\"")
 
 # Our own cipher as a loadable module (docs/cipher-slot.md), to prove the
 # slot and the harness on a real shared library.

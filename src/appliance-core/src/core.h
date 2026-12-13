@@ -180,6 +180,19 @@ public:
     // The radio's channel as the station controller reports it (gale_key.h);
     // unknown when no controller is set or it has not answered.
     RadioReport radio_channel() override;
+    // AleHost: what `status`, voice_audio, station_log and the guide ask of the
+    // message side (api_server.cpp, core.cpp, api_guide.cpp).
+    StatusHead status_head() override;
+    void cap_sources(std::vector<CapSource>& sources, std::set<std::string>& sent_ids) override;
+    std::vector<KeyedBurst> keyed_bursts_last_hour() override;
+    std::string advisor_name() override;
+    DutyView duty_view() override;
+    std::optional<std::string> reception_block(const std::string& msg_id) override;
+    int64_t log_now() override;
+    std::vector<StationLogEntry> station_log(int64_t from, int64_t to, int limit) override;
+    std::string guide_dir() const override;
+    bool identity_from_station_file() const override { return false; }
+    bool reload_plan_without_controller() const override { return false; }
     // AleHost: the channel labels and the route function's refusal, from this core's tables.
     ChannelPlan* channel_plan() override { return ops_ ? &ops_->channels() : nullptr; }
     std::string route_refusal(const std::string& service, const std::string& to, const std::string& channel) override;
@@ -355,7 +368,7 @@ public:
 
     // Transmit hold (EMCON): nothing goes on the air, ACKs included, until
     // it is turned off. Kept across a restart.
-    void set_emcon(bool on);
+    void set_emcon(bool on) override;
     bool emcon() override;
     // The operator's hand on the queue. Each returns false with *error when
     // the message isn't one of ours or isn't in a state it can leave.
@@ -374,7 +387,7 @@ public:
                    const std::string& service = "");
     // The end of today's raw receive log, at most max bytes, non-printing
     // bytes as dots. Empty when there is no raw log.
-    std::string raw_rx_tail(size_t max);
+    std::string raw_rx_tail(size_t max) override;
     // Messages past their handling time and still not sent or acked.
     std::vector<std::string> overdue();
     // How a station is reached (LinkFormat above).
