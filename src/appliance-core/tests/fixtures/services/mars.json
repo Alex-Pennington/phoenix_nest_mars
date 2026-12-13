@@ -23,7 +23,7 @@
   "priority": {"radio": 10, "operator": 60, "automatic": 20},
   "messages": {
     "formats": ["16L_P2P_FULL", "16L_P2P_ABBR", "16L_P2P_SIMPLE", "16L_RI_FULL", "16L_RI_ABBR",
-                "ACP127_PLAINDRESS", "ACP127_CODRESS", "ACP126_PLAINDRESS", "ACP126_SIMPLE", "ACP201_CHAT"],
+                "ACP127_PLAINDRESS", "ACP127_CODRESS", "ACP126_PLAINDRESS", "ACP126_SIMPLE", "ACP201_CHAT", "PLAIN"],
     "encryption": true,
     "key_source": null,
     "acks": "none",

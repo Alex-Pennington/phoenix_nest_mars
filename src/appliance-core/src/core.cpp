@@ -213,14 +213,12 @@ std::string Core::submit(const std::string& to, char prec, const std::string& bo
                                melpe_clip_rate(body) != voice_rate))
         return fail("a digital voice mode requires a matching MELPe clip sent without ARQ");
     if (const auto why = payload_mode_refusal(rt.service, o.payload_mode); !why.empty()) return fail(why);
-    // The service's cipher lock: no enciphered traffic, and no format
-    // enciphered by definition, in a service locked to plaintext. The format
-    // is not a service check (docs/api.md, Services, "Format eligibility").
+    // Check both the cipher lock and the optional format list before queuing.
     std::shared_ptr<const Services> tables = std::atomic_load(&services_);
     if (const Service* sv = tables ? tables->find(rt.service) : nullptr) {
         if (o.enciphered && !sv->encryption)
             return fail("refused: the " + rt.service + " service carries no enciphered traffic");
-        if (std::string why = compose::format_refusal(o.format, rt.service, sv->encryption); !why.empty())
+        if (std::string why = compose::format_refusal(o.format, *sv); !why.empty())
             return fail("refused: " + why);
     }
     const bool held = o.held;

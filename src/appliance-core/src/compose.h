@@ -28,6 +28,7 @@
 #include <vector>
 
 namespace pna {
+struct Service;
 namespace compose {
 
 // Field kinds, so a front end can pick an input and the checks know the rules.
@@ -74,16 +75,11 @@ const std::vector<Procedure>& procedures();
 const std::vector<Template>& templates();
 const Procedure* find_procedure(const std::string& id);
 
-// Format eligibility (docs/api.md, Services, "Format eligibility"). A service
-// locks its cipher; the format is not a service check. Whether a format
-// needs encipherment is the format's own property (Procedure::enciphered),
-// never a list in a service table. An id that names no format here needs none.
+// Format eligibility (docs/api.md, Services). The cipher lock applies even
+// when the service lists an enciphered procedure in messages.formats.
 bool needs_encipherment(const std::string& procedure);
-// "" when the format may go in a service whose cipher lock is `cipher`
-// (its table's messages.encryption); else why not, naming the format and the
-// service: "<format> is enciphered by definition; the <service> service is
-// locked to plaintext".
-std::string format_refusal(const std::string& procedure, const std::string& service, bool cipher);
+// Empty if allowed, otherwise a reason naming the format and service.
+std::string format_refusal(const std::string& procedure, const Service& service);
 const Template* find_template(const std::string& id);
 
 // What the station book (ops.h) says a name stands for.
