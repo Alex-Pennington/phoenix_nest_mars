@@ -5,9 +5,7 @@
 
 #include "json.h"
 #include "net.h"
-
-#include <openssl/evp.h>
-#include <openssl/sha.h>
+#include "sha1.h"
 
 #include <cctype>
 #include <cerrno>
@@ -143,11 +141,7 @@ std::string content_type(const std::string& path) {
 
 std::string ws_accept(const std::string& key) {
     std::string in = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    unsigned char md[SHA_DIGEST_LENGTH];
-    SHA1(reinterpret_cast<const unsigned char*>(in.data()), in.size(), md);
-    unsigned char out[4 * ((SHA_DIGEST_LENGTH + 2) / 3) + 1];
-    int n = EVP_EncodeBlock(out, md, SHA_DIGEST_LENGTH);
-    return std::string(reinterpret_cast<char*>(out), static_cast<size_t>(n));
+    return base64_encode(sha1(in));
 }
 
 bool valid_utf8(const std::string& s) {
@@ -494,12 +488,10 @@ void WebServer::serve(int fd) {
         else if (h["sec-websocket-version"] != "13") send_plain(fd, 426, "Sec-WebSocket-Version: 13\r\n");
         else {
             std::string key = h["sec-websocket-key"];
-            std::string raw(32, '\0');
-            int n = key.size() == 24 ? EVP_DecodeBlock(reinterpret_cast<unsigned char*>(&raw[0]),
-                                                       reinterpret_cast<const unsigned char*>(key.data()), 24)
-                                     : -1;
-            // 16 bytes, so 18 decoded with the two padding zeros.
-            if (n != 18 || key.compare(22, 2, "==") != 0) send_plain(fd, 400);
+            // 16 bytes, base64 of 24 characters ending in "==".
+            std::string raw;
+            if (key.size() != 24 || key.compare(22, 2, "==") != 0 || !base64_decode(key, &raw) || raw.size() != 16)
+                send_plain(fd, 400);
             else {
                 serve_ws(fd, key, rest);
                 return;

@@ -46,6 +46,7 @@ configure_file(${PNA_PAGES_CPP}.new ${PNA_PAGES_CPP} COPYONLY)
 set(PNA_ALE_SOURCES
   src/json.cpp
   src/sha256.cpp
+  src/sha1.cpp
   src/run_program.cpp
   src/net.cpp
   src/frame.cpp
@@ -61,6 +62,7 @@ set(PNA_ALE_SOURCES
   src/s5066_client.cpp
   src/gale_key.cpp
   src/line_server.cpp
+  src/web_server.cpp
   src/api_ale.cpp
   src/api_key.cpp
   src/api_steps.cpp
@@ -135,7 +137,6 @@ add_library(pna_core STATIC
   src/loopback_modem.cpp
   src/core.cpp
   src/api_server.cpp
-  src/web_server.cpp
   src/greybeard_modem.cpp
   src/acp127.cpp
   src/filemsg.cpp

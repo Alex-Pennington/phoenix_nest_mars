@@ -50,6 +50,27 @@ makes `pna_ale` too, and `pna_core` links it. `test_ale_only` links `pna_ale`
 and nothing else, and serves ALE calls with no `Core`; CMake refuses to
 configure if `PNA_ALE_SOURCES` lists a messaging source.
 
+The screen's web port is in `pna_ale` too (`src/web_server.h`), with no
+OpenSSL (the handshake's SHA-1 and base64 are `src/sha1.h`). It serves a
+static directory on 127.0.0.1 and a WebSocket at `/ws` (docs/api.md, "Web
+port"), and answers each frame with a handler of your own:
+
+    #include "web_server.h"
+    #include "ale_api.h"
+
+    // host: your AleHost (ale_host.h); the web root is a directory of files.
+    pna::WebServer web(port, "/path/to/screen",
+                       [&host](const std::string& line) { return pna::AleApi::handle(host, line); });
+    if (!web.start()) { /* the port could not be opened */ }
+
+The constructor is `WebServer(uint16_t port, std::string root,
+WebServer::Handler handler)`, and `Handler` is
+`std::function<std::string(const std::string& request_line)>`: one request
+object in, one reply object out. The server takes a frame's `rid` out before
+the call and puts it back into the reply. Any function of that shape works;
+`AleApi::handle` is the ALE side's own. `test_ale_only` does the handshake and
+a call over TCP.
+
 ## Run one station on greybeard-ale
 
     appliance-core --station A --tx-mode 600S --captures /path/to/captures --db-dir ./data
