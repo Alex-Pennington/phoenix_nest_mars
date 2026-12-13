@@ -34,6 +34,8 @@
 // only the calls in actions() can be named.
 #pragma once
 
+#include "guide.h"
+
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -99,7 +101,7 @@ const std::vector<std::pair<std::string, std::string>>& builtin_texts();
 // The built-ins, overlaid by templates kept in `dir` (edited on the box, or
 // from a bundle). The folder is read on every call, so a new or changed
 // template is in use at once.
-class Library {
+class Library : public guide::FormPages {
 public:
     explicit Library(std::string dir) : dir_(std::move(dir)) {}
     struct Entry {
@@ -120,6 +122,9 @@ public:
     std::vector<std::pair<std::string, std::string>> changed() const;
     std::string origin_of(const std::string& id) const;
     const std::string& dir() const { return dir_; }
+    // guide::FormPages: the forms' guide pages (forms_guide.cpp).
+    std::vector<guide::FormPages::Entry> guide_pages() const override;
+    std::optional<guide::FormPages::Entry> guide_page(const std::string& form_id) const override;
 
 private:
     std::string dir_;

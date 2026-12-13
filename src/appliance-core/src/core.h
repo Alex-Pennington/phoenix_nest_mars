@@ -4,6 +4,7 @@
 
 #include <map>
 
+#include "ale_host.h"
 #include "cipher_slot.h"
 #include "frame.h"
 #include "gale_key.h"
@@ -150,7 +151,7 @@ struct CoreStatus {
     LinkState link;           // socket empty: no link source
 };
 
-class Core {
+class Core : public AleHost {
 public:
     Core(CoreConfig cfg, std::unique_ptr<ModemDriver> modem);
     ~Core();
@@ -178,7 +179,12 @@ public:
 
     // The radio's channel as the station controller reports it (gale_key.h);
     // unknown when no controller is set or it has not answered.
-    RadioReport radio_channel();
+    RadioReport radio_channel() override;
+    // AleHost: the channel labels, the radio table's gale-key row, and the
+    // route function's refusal, from this core's tables.
+    ChannelPlan* channel_plan() override { return ops_ ? &ops_->channels() : nullptr; }
+    bool gale_key_fitted(std::string* why) override;
+    std::string route_refusal(const std::string& service, const std::string& to, const std::string& channel) override;
 
     // The services worked now (docs/api.md, "The services worked"): the
     // settings row `services`, each a table marked worked. Until set: every
@@ -206,7 +212,7 @@ public:
     // Next value of a named counter, 1..wrap (see Store::next_counter).
     int64_t next_counter(const std::string& key, int64_t wrap);
 
-    const std::string& station() const { return cfg_.station; }
+    const std::string& station() const override { return cfg_.station; }
     // The address a send of `service` goes out under (docs/api.md, Services,
     // "Each service's address on a send"): the first address in the file its
     // table names as keying.identity_file, read now, '@' taken off; for a table
@@ -286,7 +292,7 @@ public:
                                const std::string& key, std::string* error, const SendOpts& o = SendOpts());
     std::optional<std::pair<std::string, std::string>> clear(const std::string& id);
     // Writes a line to the station's event log (key loads and zeroizes).
-    void note(const std::string& text);
+    void note(const std::string& text) override;
     // The same, against one message (its EVENTS tab): operator marks, QSLs, retransmits.
     void note_on(const std::string& msg_id, const std::string& text);
     // Deletes these messages (the in box's purge, api_inbox.cpp, which picks
@@ -352,7 +358,7 @@ public:
     // Transmit hold (EMCON): nothing goes on the air, ACKs included, until
     // it is turned off. Kept across a restart.
     void set_emcon(bool on);
-    bool emcon();
+    bool emcon() override;
     // The operator's hand on the queue. Each returns false with *error when
     // the message isn't one of ours or isn't in a state it can leave.
     bool cancel(const std::string& id, std::string* error,     // not while on the air
@@ -381,18 +387,18 @@ public:
     // The station controller's caller (gale_key.h). Set before start(); none:
     // nothing is ever handed down and every burst stays written.
     void set_gale_key(std::shared_ptr<GaleKey> g);
-    GaleKey* gale_key() const { return gk_.get(); }
+    GaleKey* gale_key() const override { return gk_.get(); }
     // The burst an operator's y would key: by message id, or by burst file
     // name. False with *error when it may not be handed to the controller: not
     // a written burst of ours, already asked, no route (the route function
     // refuses a crossing of message, destination and channel), no channel,
     // or EMCON on.
-    bool key_item(const std::string& msg_id, const std::string& burst, KeyItem& it, std::string* error);
+    bool key_item(const std::string& msg_id, const std::string& burst, KeyItem& it, std::string* error) override;
     // The same checks again, then the burst is marked asked (once) just
     // before the key goes: false with *error when it may not go now.
-    bool claim_key(const KeyItem& it, std::string* error);
+    bool claim_key(const KeyItem& it, std::string* error) override;
     // gale-key never got the key: the burst may be asked again.
-    void unclaim_key(const KeyItem& it);
+    void unclaim_key(const KeyItem& it) override;
     // What a y dialog answered n undoes (docs/api.md, qsl and "hold, release,
     // cancel, requeue"). A y dialog dropped without its y (key_cancel, past
     // its life, its connection closed) for a message of ours still written
@@ -404,7 +410,7 @@ public:
     // on the received message qsl_of (0 when it was marked already).
     void undo_on_n(const std::string& out_id, const std::string& qsl_of, int64_t qsl_at);
     // Runs the undo of every y dialog dropped so far (the loop runs it too).
-    void y_unanswered();
+    void y_unanswered() override;
     // The BBS marks each automatic send with its standing mode (machine,
     // routing, auto_qsl): once written, its burst is keyed under that
     // standing grant, only while the mode is on.
@@ -414,7 +420,7 @@ public:
     void standing_off(const std::string& mode, const std::string& why);
     // ACK and orderwire bursts written to the outbox and not yet answered by
     // gale-key's result: keyed under standing "machine" only, MARS only.
-    size_t answer_bursts();
+    size_t answer_bursts() override;
 
     // For tests: run one scheduler pass now.
     void tick();

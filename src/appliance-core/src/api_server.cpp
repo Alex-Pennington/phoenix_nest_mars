@@ -2773,65 +2773,14 @@ void write_training(JsonWriter& w, Core& core, const std::shared_ptr<Training>& 
 
 }  // namespace
 
-ApiServer::ApiServer(Core& core, uint16_t port) : core_(core), port_(port) {}
+ApiServer::ApiServer(Core& core, uint16_t port)
+    : core_(core), server_([&core](const std::string& line) { return handle(core, line); }, port) {}
 
 ApiServer::~ApiServer() { stop(); }
 
-bool ApiServer::start() {
-    listen_fd_ = tcp_listen_local(port_);
-    if (listen_fd_ < 0) return false;
-    running_ = true;
-    accept_ = std::thread([this] { accept_loop(); });
-    return true;
-}
+bool ApiServer::start() { return server_.start(); }
 
-void ApiServer::stop() {
-    if (!running_.exchange(false)) return;
-    if (accept_.joinable()) accept_.join();
-    close_fd(listen_fd_);
-    std::lock_guard<std::mutex> g(clients_mu_);
-    for (auto& t : clients_)
-        if (t.joinable()) t.join();
-    clients_.clear();
-}
-
-void ApiServer::accept_loop() {
-    while (running_) {
-        if (wait_readable(listen_fd_, 200) != 1) continue;
-        int fd = accept(listen_fd_, nullptr, nullptr);
-        if (fd < 0) continue;
-        std::lock_guard<std::mutex> g(clients_mu_);
-        clients_.emplace_back([this, fd] { client_loop(fd); });
-    }
-}
-
-void ApiServer::client_loop(int fd) {
-    KeyConnection conn;  // y dialogs opened here are dropped when it closes (gale_key.h)
-    std::string buf;
-    while (running_) {
-        int r = wait_readable(fd, 200);
-        if (r < 0) break;
-        if (r == 0) continue;
-        if (read_some(fd, buf) <= 0) break;
-        if (buf.size() > 65536) {
-            send_all(fd, error_reply("request too long") + "\n");
-            break;
-        }
-        size_t nl;
-        bool ok = true;
-        while ((nl = buf.find('\n')) != std::string::npos) {
-            std::string line = buf.substr(0, nl);
-            buf.erase(0, nl + 1);
-            if (line.find_first_not_of(" \r\t") == std::string::npos) continue;
-            if (!send_all(fd, handle(core_, line) + "\n")) {
-                ok = false;
-                break;
-            }
-        }
-        if (!ok) break;
-    }
-    close_fd(fd);
-}
+void ApiServer::stop() { server_.stop(); }
 
 // The store a reply came from, put last in it (ok stays first).
 static std::string with_store_mode(const std::string& reply, const char* mode) {

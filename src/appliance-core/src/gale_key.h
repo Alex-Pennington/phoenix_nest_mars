@@ -181,7 +181,7 @@ std::string without_iso_times(const std::string& s);
 
 // Text for the kiosk from another program (gale-key, the controller, the
 // scanner) with no frequency in it: s itself, or a fixed line when s names a
-// frequency (compose::looks_like_frequency, or six digits or more in a row, a
+// frequency (looks_like_frequency, or six digits or more in a row, a
 // frequency in Hz). Its ISO 8601 date-times are set aside first
 // (without_iso_times) and shown as given. Never the check for a message's own
 // text: that is compose's, and a time there is still refused.

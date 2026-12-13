@@ -28,6 +28,28 @@ shell.
 Needs a C++17 compiler, CMake, SQLite3, OpenSSL 3 (libcrypto) and python3
 (for the stand-ins).
 
+## The ALE side alone: `pna_ale`
+
+The ALE side of the core is a static library of its own, `pna_ale`, for a
+terminal with no message core. It holds the JSON and settings code, the
+station controller's caller (gale-key), the channel labels, the ALE, keying,
+step and audio-level API calls and a line server for them (`AleApi`), the
+guide's page library and the help runner's question. It has no message store,
+compose, ACP 126/127/201, received, BBS, forms engine, route, codress, bundle
+or parts code, and needs no SQLite, OpenSSL, zlib or expat. The API calls reach the station
+only through the small `AleHost` interface (`src/ale_host.h`); `Core`
+implements it in `pna_core`, which links `pna_ale`, and a terminal supplies its
+own. Build the library alone, from a checkout or a submodule:
+
+    cmake -S . -B build-ale -DPNA_ALE_ONLY=ON && cmake --build build-ale && (cd build-ale && ctest)
+
+That configures only `pna_ale` (it looks for none of the core's libraries) and
+its test; link `pna_ale` from your own target (it exports its include
+directory, `src/`). With `-DPNA_ALE_ONLY=ON` left off, the full build above
+makes `pna_ale` too, and `pna_core` links it. `test_ale_only` links `pna_ale`
+and nothing else, and serves ALE calls with no `Core`; CMake refuses to
+configure if `PNA_ALE_SOURCES` lists a messaging source.
+
 ## Run one station on greybeard-ale
 
     appliance-core --station A --tx-mode 600S --captures /path/to/captures --db-dir ./data

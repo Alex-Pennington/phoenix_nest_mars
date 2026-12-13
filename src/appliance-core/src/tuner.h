@@ -85,9 +85,6 @@ private:
 // Reads one reply line from the daemon. Exposed for tests.
 TunerReply parse_tuner_reply(const std::string& line);
 
-// The text of a parsed JSON value, for passing a block through unchanged.
-std::string json_text(const JsonValue& v);
-
 // What keys the radio. The core holds none while transmit is pinned to
 // gale-tx/WAV; tests use a stub.
 class Keyer {

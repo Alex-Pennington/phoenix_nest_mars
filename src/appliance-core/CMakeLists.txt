@@ -13,11 +13,86 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_INSTALL_DOCDIR share/doc/phoenix-nest-mars)
 include(GNUInstallDirs)
 
+# -DPNA_ALE_ONLY=ON builds the ALE side (pna_ale) alone, looking for none of
+# the message core's libraries.
+option(PNA_ALE_ONLY "Build only pna_ale, the ALE side, with no message core" OFF)
 find_package(Threads REQUIRED)
-find_package(SQLite3 REQUIRED)
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
-find_package(ZLIB REQUIRED)
-find_package(EXPAT REQUIRED)
+if(NOT PNA_ALE_ONLY)
+  find_package(SQLite3 REQUIRED)
+  find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+  find_package(ZLIB REQUIRED)
+  find_package(EXPAT REQUIRED)
+endif()
+
+# The guide's pages (guide/*.page, src/guide.h), built in the same way.
+file(GLOB PNA_PAGE_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/guide/*.page)
+list(SORT PNA_PAGE_FILES)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PNA_PAGE_FILES})
+set(PNA_PAGES_CPP ${CMAKE_CURRENT_BINARY_DIR}/builtin_pages.cpp)
+set(_pna_pages_body "")
+foreach(_f ${PNA_PAGE_FILES})
+  file(READ ${_f} _t)
+  get_filename_component(_n ${_f} NAME_WE)
+  string(APPEND _pna_pages_body "        {\"${_n}\", R\"PNAPAGE(${_t})PNAPAGE\"},\n")
+endforeach()
+file(WRITE ${PNA_PAGES_CPP}.new "// Made by CMake from guide/*.page. Don't edit.\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/guide.h\"\nnamespace pna {\nnamespace guide {\nconst std::vector<std::pair<std::string, std::string>>& builtin_texts() {\n    static const std::vector<std::pair<std::string, std::string>> t = {\n${_pna_pages_body}    };\n    return t;\n}\n}  // namespace guide\n}  // namespace pna\n")
+configure_file(${PNA_PAGES_CPP}.new ${PNA_PAGES_CPP} COPYONLY)
+
+# The ALE side, as a library of its own: a terminal with no message core
+# (store, compose, ACP 126/127/201, received, BBS, forms, route, codress,
+# bundle, parts) links this and nothing of pna_core. Its API handlers reach
+# the station only through AleHost (src/ale_host.h). The guard below fails
+# the configure if a messaging source is ever listed here.
+set(PNA_ALE_SOURCES
+  src/json.cpp
+  src/sha256.cpp
+  src/run_program.cpp
+  src/net.cpp
+  src/frame.cpp
+  src/frequency_text.cpp
+  src/config.cpp
+  src/services.cpp
+  src/records.cpp
+  src/settings.cpp
+  src/first_start.cpp
+  src/channels.cpp
+  src/link_monitor.cpp
+  src/s5066.cpp
+  src/s5066_client.cpp
+  src/gale_key.cpp
+  src/line_server.cpp
+  src/api_ale.cpp
+  src/api_key.cpp
+  src/api_steps.cpp
+  src/api_audio.cpp
+  src/ale_api.cpp
+  src/guide.cpp
+  src/help_ask.cpp
+  ${PNA_PAGES_CPP})
+set(PNA_MESSAGING_SOURCES
+  store acp126 acp127 acp201 compose received bbs api_bbs forms api_forms codress route bundle parts
+  filemsg core api_server api_guide api_ops api_inbox api_roundtrip station keys crypto digest ops station_view
+  mars_import tuner cipher_slot cipher_check)
+foreach(_s ${PNA_ALE_SOURCES})
+  get_filename_component(_b ${_s} NAME_WE)
+  if(_b IN_LIST PNA_MESSAGING_SOURCES)
+    message(FATAL_ERROR "pna_ale lists ${_s}, a messaging source: the ALE side must link with no message core (see README, ALE-only build)")
+  endif()
+endforeach()
+add_library(pna_ale STATIC ${PNA_ALE_SOURCES})
+target_include_directories(pna_ale PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(pna_ale PUBLIC Threads::Threads)
+
+# This test links pna_ale and no other library of ours, so it fails to link if
+# pna_ale ever needs the message core.
+enable_testing()
+add_executable(test_ale_only tests/test_ale_only.cpp)
+target_link_libraries(test_ale_only PRIVATE pna_ale)
+target_compile_definitions(test_ale_only PRIVATE PNA_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME test_ale_only COMMAND test_ale_only)
+if(PNA_ALE_ONLY)
+  return()
+endif()
 
 # The forms built into the program (forms/*.form, docs/forms.md). A member's
 # own changes live beside the station's database and need no rebuild; these
@@ -34,20 +109,6 @@ foreach(_f ${PNA_FORM_FILES})
 endforeach()
 file(WRITE ${PNA_FORMS_CPP}.new "// Made by CMake from forms/*.form. Don't edit.\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/forms.h\"\nnamespace pna {\nnamespace forms {\nconst std::vector<std::pair<std::string, std::string>>& builtin_texts() {\n    static const std::vector<std::pair<std::string, std::string>> t = {\n${_pna_forms_body}    };\n    return t;\n}\n}  // namespace forms\n}  // namespace pna\n")
 configure_file(${PNA_FORMS_CPP}.new ${PNA_FORMS_CPP} COPYONLY)
-
-# The guide's pages (guide/*.page, src/guide.h), built in the same way.
-file(GLOB PNA_PAGE_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/guide/*.page)
-list(SORT PNA_PAGE_FILES)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PNA_PAGE_FILES})
-set(PNA_PAGES_CPP ${CMAKE_CURRENT_BINARY_DIR}/builtin_pages.cpp)
-set(_pna_pages_body "")
-foreach(_f ${PNA_PAGE_FILES})
-  file(READ ${_f} _t)
-  get_filename_component(_n ${_f} NAME_WE)
-  string(APPEND _pna_pages_body "        {\"${_n}\", R\"PNAPAGE(${_t})PNAPAGE\"},\n")
-endforeach()
-file(WRITE ${PNA_PAGES_CPP}.new "// Made by CMake from guide/*.page. Don't edit.\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/guide.h\"\nnamespace pna {\nnamespace guide {\nconst std::vector<std::pair<std::string, std::string>>& builtin_texts() {\n    static const std::vector<std::pair<std::string, std::string>> t = {\n${_pna_pages_body}    };\n    return t;\n}\n}  // namespace guide\n}  // namespace pna\n")
-configure_file(${PNA_PAGES_CPP}.new ${PNA_PAGES_CPP} COPYONLY)
 
 # Training's sample traffic (src/training.h): the scrubbed MARS samples in
 # tests/fixtures, kept byte for byte (they hold the stray bytes of noisy
@@ -70,16 +131,11 @@ file(WRITE ${PNA_SAMPLES_CPP}.new "// Made by CMake from tests/fixtures/mars-sam
 configure_file(${PNA_SAMPLES_CPP}.new ${PNA_SAMPLES_CPP} COPYONLY)
 
 add_library(pna_core STATIC
-  src/frame.cpp
   src/store.cpp
-  src/net.cpp
-  src/json.cpp
   src/loopback_modem.cpp
   src/core.cpp
   src/api_server.cpp
   src/web_server.cpp
-  src/sha256.cpp
-  src/run_program.cpp
   src/greybeard_modem.cpp
   src/acp127.cpp
   src/filemsg.cpp
@@ -87,15 +143,11 @@ add_library(pna_core STATIC
   src/acp201.cpp
   src/compose.cpp
   src/received.cpp
-  src/link_monitor.cpp
   src/tuner.cpp
   src/station_view.cpp
   src/flac.cpp
-  src/settings.cpp
-  src/records.cpp
   src/ops.cpp
   src/api_ops.cpp
-  src/config.cpp
   src/crypto.cpp
   src/digest.cpp
   src/keys.cpp
@@ -103,38 +155,27 @@ add_library(pna_core STATIC
   src/station.cpp
   src/bundle.cpp
   src/parts.cpp
-    src/first_start.cpp
     src/forms.cpp
     src/api_forms.cpp
     ${PNA_FORMS_CPP}
-    src/guide.cpp
     src/api_guide.cpp
-    src/help_ask.cpp
-    ${PNA_PAGES_CPP}
     src/training.cpp
     ${PNA_SAMPLES_CPP}
   src/table.cpp
-  src/channels.cpp
   src/mars_import.cpp
-  src/s5066.cpp
-  src/s5066_client.cpp
   src/appa.cpp
   src/appa_modem.cpp
   src/cipher_slot.cpp
   src/cipher_check.cpp
   src/bbs.cpp
   src/api_bbs.cpp
-  src/gale_key.cpp
-  src/services.cpp
   src/route.cpp
-  src/api_key.cpp
-  src/api_steps.cpp
-  src/api_audio.cpp
-  src/api_ale.cpp
   src/api_roundtrip.cpp
   src/api_inbox.cpp
-  modules/pna_aes.cpp)
-target_link_libraries(pna_core PUBLIC SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
+  modules/pna_aes.cpp
+  src/forms_guide.cpp
+  src/first_start_core.cpp)
+target_link_libraries(pna_core PUBLIC pna_ale SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
 # The build and version GUIDE's Ask tells the help runner (help_ask): the git
 # commit and its description at configure time, "unknown" outside a checkout.
 find_package(Git QUIET)

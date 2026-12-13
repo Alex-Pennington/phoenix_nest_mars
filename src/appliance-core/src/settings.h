@@ -22,6 +22,8 @@
 // keying_settings with the same object. The core never keys the radio.
 #pragma once
 
+#include "first_start.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -73,6 +75,9 @@ std::vector<std::string> overlay_args(const std::map<std::string, std::string>& 
 struct Start {
     std::string db_dir = ".", gale_dir = ".";
     std::map<std::string, std::string> config, cli, op;
+    // Makes the station keys when the call is changed (first_start.h): the
+    // messaging core passes first_start::core_setup().keys; none, none made.
+    first_start::KeyMaker keys;
 };
 void init(const Start& s);
 

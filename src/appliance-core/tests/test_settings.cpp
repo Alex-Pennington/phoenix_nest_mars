@@ -1,5 +1,6 @@
 // The operator's settings (asks 34, 35, 36): the table, the operator file,
 // the gates, and the keying file gale-key reads.
+#include "../src/first_start.h"
 #include "../src/json.h"
 #include "../src/settings.h"
 #include "check.h"
@@ -109,6 +110,7 @@ int main() {
     st.gale_dir = gale.string();
     st.config = {{"station", "CFG"}, {"api-port", "4100"}, {"tx-level-dbfs", "-10.5"}};
     st.op = op;
+    st.keys = first_start::core_setup().keys;  // the core makes the keys for a new call
     settings::init(st);
     JsonValue v = call({{"cmd", "settings_list"}});
     CHECK(ok(v) && row(v, "max-attempts") && str(*row(v, "max-attempts"), "source") == "operator");

@@ -41,9 +41,6 @@
 #include <vector>
 
 namespace pna {
-namespace forms {
-class Library;
-}
 namespace guide {
 
 struct Key {
@@ -97,12 +94,25 @@ struct Step {
     bool done = false;
 };
 
+// The pages made from the forms, supplied by the forms engine (forms.h; its
+// Library implements this), so the guide itself holds no forms code.
+class FormPages {
+public:
+    struct Entry {
+        Page page;
+        std::string origin;  // "built in", "edited here", "from bundle NCS-A"
+    };
+    virtual ~FormPages() = default;
+    virtual std::vector<Entry> guide_pages() const = 0;
+    virtual std::optional<Entry> guide_page(const std::string& form_id) const = 0;
+};
+
 // What the guide needs from where it runs: a running station, or setup mode
 // (no station yet: built-in pages and forms only, every step after SETUP
 // still to do).
 struct Context {
     Library* pages = nullptr;
-    forms::Library* forms = nullptr;
+    const FormPages* forms = nullptr;
     // Message types: (id, title, summary, procedures) and their fields
     // (label, hint, example), from compose. Empty in setup mode.
     std::function<std::vector<std::map<std::string, std::string>>()> types;

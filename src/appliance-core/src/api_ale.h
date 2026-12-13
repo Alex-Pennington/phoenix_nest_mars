@@ -15,10 +15,10 @@
 #include <string>
 
 namespace pna {
-class Core;
+class AleHost;
 
 // The reply for an ALE call, or nullopt when `cmd` isn't one.
-std::optional<std::string> handle_ale(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
+std::optional<std::string> handle_ale(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
 // ale_call_prepare, ale_call_confirm, ale_call_cancel, ale_calls or ale_call_release.
 bool is_ale_call(const std::string& cmd);

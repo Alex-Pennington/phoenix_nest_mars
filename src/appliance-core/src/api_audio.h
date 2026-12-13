@@ -11,10 +11,10 @@
 #include <string>
 
 namespace pna {
-class Core;
+class AleHost;
 
 // The reply for audio_status or audio_set, or nullopt when `cmd` is neither.
-std::optional<std::string> handle_audio(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
+std::optional<std::string> handle_audio(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
 // audio_status or audio_set.
 bool is_audio_call(const std::string& cmd);
