@@ -361,6 +361,7 @@ public:
         unsigned long long conn = 0;  // the connection that opened it (KeyConnection)
         std::string token;
         std::string follow_on;  // optional traffic role bound to an ALE call's y
+        std::string amd;  // Expanded-64 text shown to the operator, empty when omitted
         bool ale_lqa_poll = false;
     };
 

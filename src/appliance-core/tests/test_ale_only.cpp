@@ -30,19 +30,23 @@ class FakeController : public GaleKeyLink {
 public:
     GaleKeyReply call(const std::string& request) override { return reply(request); }
     GaleKeyReply call_within(const std::string& request, int) override { return reply(request); }
+    std::vector<std::string> requests;
     std::string where() const override { return "fake"; }
 
 private:
     GaleKeyReply reply(const std::string& request) {
+        requests.push_back(request);
         JsonValue q;
         parse_json(request, q);
         const JsonValue* cmd = q.get("cmd");
         GaleKeyReply r;
         r.reached = true;
-        const std::string body = cmd && cmd->s == "status"
-                                     ? R"({"ok":true,"radios":[],"waiting":[],"linked":[],)"
-                                       R"("ale":{"radio":"r1","running":true,"service":"svc","why":"","last":[]}})"
-                                     : R"({"ok":false,"reason":"unknown request"})";
+        std::string body = R"({"ok":false,"reason":"unknown request"})";
+        if (cmd && cmd->s == "status")
+            body = R"({"ok":true,"radios":[],"waiting":[],"linked":[],"send_channel":{"amateur":"CH1"},)"
+                   R"("ale":{"radio":"r1","running":true,"service":"svc","why":"","last":[]}})";
+        else if (cmd && cmd->s == "claim")
+            body = R"({"ok":true,"claim":"C-1","granted":true})";
         r.answered = parse_json(body, r.body);
         const JsonValue* ok = r.body.get("ok");
         r.ok = ok && ok->type == JsonValue::Type::Bool && ok->b;
@@ -78,6 +82,49 @@ JsonValue parsed(const std::string& text) {
 bool ok_of(const JsonValue& v) {
     const JsonValue* o = v.get("ok");
     return o && o->type == JsonValue::Type::Bool && o->b;
+}
+
+void call_checks(AleHost& host, FakeController& controller, double& now) {
+    auto prepare = [&](const std::string& options) {
+        return parsed(AleApi::handle(host, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1")" +
+                                           options + "}"));
+    };
+    auto& requests = controller.requests;
+    requests.clear();
+    for (const std::string& amd : std::vector<std::string>{"", std::string(91, 'A'), "a", "\x60", "\n"}) {
+        auto v = prepare(R"(,"amd":")" + json_escape(amd) + R"(")");
+        CHECK(!ok_of(v) && v.get("error") && v.get("error")->s.find("amd") != std::string::npos);
+    }
+    for (const char* option : {R"(,"follow_on":"voice")", R"(,"lqa_poll":true)", R"(,"lqa_poll":"Y")"}) {
+        auto v = prepare(std::string(R"(,"amd":"A")") + option);
+        CHECK(!ok_of(v) && v.get("error") && v.get("error")->s.find("amd") != std::string::npos);
+    }
+    CHECK(requests.empty());
+    CHECK(ok_of(prepare(R"(,"amd":" ")")));
+    CHECK(ok_of(prepare(R"(,"amd":")" + std::string(90, '_') + R"(")")));
+
+    for (bool with_amd : {true, false}) {
+        requests.clear();
+        auto v = prepare(with_amd ? R"(,"amd":"TEST 1_","lqa_poll":false)" : "");
+        const auto* dialog = v.get("confirm");
+        CHECK(ok_of(v) && dialog && v.get("prepare_id"));
+        if (!dialog || !v.get("prepare_id")) continue;
+        if (with_amd) {
+            CHECK(dialog->get("amd") && dialog->get("amd")->s == "TEST 1_");
+            CHECK(dialog->get("text") && dialog->get("text")->s.find("TEST 1_") != std::string::npos);
+        } else {
+            CHECK(!dialog->get("amd"));
+        }
+        now += 1;
+        const std::string confirm = R"({"cmd":"ale_call_confirm","prepare_id":")" + v.get("prepare_id")->s +
+                                    R"(","confirm":")";
+        CHECK(!ok_of(parsed(AleApi::handle(host, confirm + R"(N"})"))));
+        CHECK(requests.size() == 1 && requests.front() == R"({"cmd":"status"})");
+        CHECK(ok_of(parsed(AleApi::handle(host, confirm + (with_amd ? R"(y"})" : R"(Y"})")))));
+        const std::string claim = R"({"cmd":"claim","owner":"core","service":"amateur","kind":"operator",)"
+                                  R"("to":"STAB1","channel":"CH1","confirmed":true)";
+        CHECK(requests.size() == 2 && requests.back() == claim + (with_amd ? R"(,"amd":"TEST 1_"})" : "}"));
+    }
 }
 
 // Reads from fd until `done(buf)` or about 5 s.
@@ -186,7 +233,9 @@ int main() {
     CHECK(settings::value("station") == "TERM-1");
     CHECK(!read_config((dir / "none.conf").string(), &args, &why));
 
-    auto gk = std::make_shared<GaleKey>(std::make_shared<FakeController>(), (dir / "outbox").string());
+    double now = 100;
+    auto controller = std::make_shared<FakeController>();
+    auto gk = std::make_shared<GaleKey>(controller, (dir / "outbox").string());
     std::map<std::string, std::string> tables;
     for (const char* name : {"amateur", "mars"}) {
         std::ifstream in(std::string(PNA_SOURCE_DIR) + "/tests/fixtures/services/" + name + ".json");
@@ -195,6 +244,9 @@ int main() {
     std::shared_ptr<const Services> svc(Services::from_texts({{"amateur", tables["amateur"]}, {"mars", tables["mars"]}}, nullptr));
     CHECK(svc != nullptr);
     Terminal host(gk, svc, (dir / "plan.channels").string());
+
+    gk->set_clock([&now] { return now; });
+    call_checks(host, *controller, now);
 
     // The envelope: every reply ends with store_mode real; expect_store=training is refused.
     {
