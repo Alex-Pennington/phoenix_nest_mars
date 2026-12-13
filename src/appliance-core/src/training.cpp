@@ -105,13 +105,13 @@ Training::Training(std::string dir, std::string call, std::shared_ptr<const Serv
 Training::~Training() { stop(); }
 
 // The practice net's traffic is ACP 127 plaindress and codress: it goes in
-// the first service whose cipher lock takes both (docs/api.md, Services,
+// the first service that allows both (docs/api.md, Services,
 // "Format eligibility"), never a name in code.
 std::string Training::practice_service() const {
     if (services_)
         for (const Service* x : services_->all())
-            if (compose::format_refusal("ACP127_PLAINDRESS", x->name, x->encryption).empty() &&
-                compose::format_refusal("ACP127_CODRESS", x->name, x->encryption).empty())
+            if (compose::format_refusal("ACP127_PLAINDRESS", *x).empty() &&
+                compose::format_refusal("ACP127_CODRESS", *x).empty())
                 return x->name;
     return "";
 }

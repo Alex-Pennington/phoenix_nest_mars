@@ -9,7 +9,7 @@
 //    anyone but its owner, is not root's (unless the caller lifts that for a
 //    test stand), or fails the format: version 1, `service` equal to the file's
 //    stem, a name of 1 to 16 of a-z, 0-9 and -, starting with a letter and never
-//    "both", every column written out (but messages.originator_prefix and
+//    "both", every column written out (but messages.formats, messages.originator_prefix and
 //    messages.channel_designator, which are optional), no unknown key, each
 //    value of its type.
 //    The other files still load.
@@ -19,11 +19,11 @@
 //
 // The core reads only the columns it uses (identity, messages, the ID rule, the hourly key cap, the
 // waveforms, trim and park, the word log and the store); it checks the rest only for their shape.
-// messages.formats it neither reads nor checks: a table may carry it or not.
 #pragma once
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,8 +34,7 @@ struct Service {
     std::string display_name;
     bool worked = false;
     bool transmit = false;
-    // messages.formats is not read: a format's eligibility is the format's
-    // own need for encipherment against this cipher lock (compose.h).
+    std::optional<std::vector<std::string>> formats;  // messages.formats: absent allows all, empty allows none
     bool encryption = false;                   // messages.encryption: the cipher lock
     std::vector<std::string> automatic_modes;  // messages.automatic_modes
     bool station_id = false;                   // keying.station_id is set: an ID goes out

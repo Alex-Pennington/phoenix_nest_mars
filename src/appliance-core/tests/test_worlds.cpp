@@ -284,25 +284,24 @@ static void decode_path(const fs::path& dir) {
 
 // ---------------------------------------------------------------- the tables
 
-static void tables() {
+static std::shared_ptr<Services> tables() {
     // The fixtures load; valid means "has a table".
     auto s = test_services();
     CHECK(s->valid("mars") && s->valid("amateur") && !s->valid("both") && !s->valid("narnia") && !s->valid(""));
-    // Format eligibility is each format's own need for encipherment against
-    // the service's cipher lock (docs/api.md, Services, "Format eligibility").
+    // Mars explicitly lists all procedures. Amateur has no format list.
     CHECK(!s->find("amateur")->encryption && s->find("mars")->encryption);
     {
         int enciphered = 0;
         for (auto& p : compose::procedures()) {
             enciphered += p.enciphered;
-            CHECK(compose::format_refusal(p.id, "mars", true).empty());  // a service with cipher takes every format
-            if (!p.enciphered) CHECK(compose::format_refusal(p.id, "amateur", false).empty());
+            CHECK(compose::format_refusal(p.id, *s->find("mars")).empty());
+            if (!p.enciphered) CHECK(compose::format_refusal(p.id, *s->find("amateur")).empty());
         }
         CHECK(enciphered == 1 && compose::needs_encipherment("ACP127_CODRESS"));
-        CHECK(compose::format_refusal("ACP127_CODRESS", "amateur", false) ==
+        CHECK(compose::format_refusal("ACP127_CODRESS", *s->find("amateur")) ==
               "ACP127_CODRESS is enciphered by definition; the amateur service is locked to plaintext");
         for (const char* f : {"ACP127_PLAINDRESS", "ACP126_PLAINDRESS", "ACP126_SIMPLE", "ACP201_CHAT", "PLAIN", "16L_P2P_FULL"})
-            CHECK(compose::format_refusal(f, "amateur", false).empty());
+            CHECK(compose::format_refusal(f, *s->find("amateur")).empty());
         // EFTO is a classification marking parse() refuses, not a format here.
         CHECK(!compose::find_procedure("EFTO") && !compose::needs_encipherment("EFTO"));
     }
@@ -330,20 +329,17 @@ static void tables() {
     std::vector<std::string> why;
     auto x = Services::from_texts({{"drill", with("\"service\": \"amateur\"", "\"service\": \"drill\"")}}, &why);
     CHECK(x->valid("drill") && why.empty());
-    // messages.formats is ignored: a table loads with it, of any value, or without it.
-    {
-        auto swap = [](std::string t, const std::string& from, const std::string& to) {
-            t.replace(t.find(from), from.size(), to);
-            return t;
-        };
-        const std::string named = "\"service\": \"amateur\"", messages = "\"messages\": {";
-        CHECK(has(third, messages));
-        x = Services::from_texts({{"noformats", swap(third, named, "\"service\": \"noformats\"")},
-                                  {"oddformats", swap(swap(third, named, "\"service\": \"oddformats\""), messages,
-                                                      messages + "\"formats\": 7,")}},
-                                 &why);
-        CHECK(x->valid("noformats") && x->valid("oddformats") && why.empty());
+    auto formats = [&](const std::string& list) {
+        return with(R"("messages": {)", R"("messages": {"formats": )" + list + ",");
+    };
+    CHECK(!s->find("amateur")->formats);
+    for (const char* bad : {"7", "[1]", R"(["PLAIN","UNKNOWN"])"}) {
+        why.clear();
+        x = Services::from_texts({{"amateur", formats(bad)}}, &why);
+        CHECK(!x->valid("amateur") && why.size() == 1 && has(why[0], "messages.formats") && !has(why[0], "UNKNOWN"));
     }
+    x = Services::from_texts({{"amateur", formats("[]")}}, nullptr);
+    CHECK(x->valid("amateur") && !compose::format_refusal("PLAIN", *x->find("amateur")).empty());
 
     // Refused whole, with the reason and never a value: the name not the stem,
     // a bad name, another version, a missing column, an unknown key, a wrong type.
@@ -391,10 +387,13 @@ static void tables() {
     x = Services::load((d / "none").string(), o, &why);
     CHECK(x->all().empty() && why.size() == 1);
     fs::remove_all(d);
+
+    const auto limited = formats(R"(["ACP201_CHAT","ACP127_CODRESS","16L_P2P_FULL"])");
+    return Services::from_texts({{"amateur", limited}}, nullptr);
 }
 
 int main() {
-    tables();
+    auto restricted = tables();
 
     fs::path dir = fs::temp_directory_path() / ("pna_worlds_" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -602,13 +601,21 @@ int main() {
     CHECK(crossed(compose16("TEST-HAM1", "mars"), "mars", "amateur"));
     CHECK(out_count(a) == 0);
 
-    // ---- a send's format against its service's cipher lock -----------------
-    // Message format is not a service check (docs/api.md, Services, "Format
-    // eligibility"). Every plain format goes in amateur, whose table still
-    // lists only PLAIN; a format enciphered by definition does not. Held under
-    // EMCON, then cancelled, so nothing here goes on the air.
+    // ---- service format list and cipher lock, held under EMCON --------------
     {
         CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "Y"}})));
+        a.set_services(restricted);
+        JsonValue offered = call(a, {{"cmd", "services_list"}});
+        const auto* rows = offered.get("services");
+        const auto* fs = rows && rows->arr.size() == 1 ? rows->arr[0].get("formats") : nullptr;
+        CHECK(ok(offered) && fs && fs->arr.size() == 2 && fs->arr[0].s == "16L_P2P_FULL" && fs->arr[1].s == "ACP201_CHAT");
+        CHECK(a.submit("TEST-HAM1", 'R', "TEST", &e, SendOpts::in("amateur", "", "ACP127_PLAINDRESS")).empty() &&
+              has(e, "ACP127_PLAINDRESS") && has(e, "amateur"));
+        JsonValue raw = call(a, {{"cmd", "send"}, {"to", "TEST-HAM1"}, {"body", "TEST"}});
+        CHECK(!ok(raw) && has(str(raw, "error"), "PLAIN") && has(str(raw, "error"), "amateur"));
+        CHECK(out_count(a) == 0);
+        a.set_services(test_services());
+
         std::vector<std::string> took;
         auto taken = [&](const JsonValue& v) {
             if (!ok(v)) std::cerr << "refused: " << str(v, "error") << "\n";
@@ -802,7 +809,7 @@ int main() {
         CHECK(ok(q));
     }
     // qsl on an amateur station's ACP 127 message: the ACP 201 receipt goes in
-    // amateur, whose table lists only PLAIN (the format is not a service check).
+    // amateur, whose table has no format list.
     CHECK(h.set_link_format("STA-A", "plain", &e));
     {
         JsonValue hs = call(h, {{"cmd", "send_acp127"}, {"to_station", "STA-A"}, {"prec", "R"}, {"channel", "QXA"},
@@ -834,6 +841,10 @@ int main() {
         JsonValue rd = call(a, {{"cmd", "reply_draft"}, {"id", ham_id}});
         CHECK(ok(rd) && str(rd, "service") == "amateur" && str(rd, "template") == "GENADMIN" &&
               str(rd, "procedure") != "PLAIN");
+        a.set_services(restricted);
+        rd = call(a, {{"cmd", "reply_draft"}, {"id", ham_id}});
+        CHECK(!ok(rd) && has(str(rd, "error"), "amateur") && has(str(rd, "error"), "ACP127_PLAINDRESS"));
+        a.set_services(test_services());
         if (rc) CHECK(ok(call(a, {{"cmd", "cancel"}, {"id", rc->id}})));
         CHECK(ok(call(a, {{"cmd", "emcon"}, {"on", "N"}})));
     }

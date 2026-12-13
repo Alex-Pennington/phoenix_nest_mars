@@ -11,6 +11,7 @@
 #include "json.h"
 #include "parts.h"
 #include "run_program.h"
+#include "services.h"
 
 #include <algorithm>
 #include <cctype>
@@ -301,9 +302,8 @@ struct ProcInfo {
 };
 
 // The formats, each with whether it is enciphered by its own definition
-// (Procedure::enciphered; docs/api.md, Services, "Format eligibility"). That
-// one property decides whether a format may go in a service locked to
-// plaintext. Sources: CCEB ACP 127(G) "Tape Relay Procedures"; ACP 126(C)
+// (Procedure::enciphered; docs/api.md, Services, "Format eligibility").
+// Sources: CCEB ACP 127(G) "Tape Relay Procedures"; ACP 126(C)
 // "Common Instructions Teletype (Teleprinter) Procedures"; ACP 201(A)
 // "Communication Instructions Internet Protocol (IP) Services".
 //
@@ -376,7 +376,7 @@ const std::vector<ProcInfo>& proc_table() {
               "One line, \"CALL DE STATION // text // HHMMZ K\". For quick exchanges and strips, not formal "
               "traffic.",
               Env::Chat, false),
-            // docs/api.md, "Services": the operator's text alone, in any service.
+            // docs/api.md, "Services": the operator's text alone.
             P("PLAIN", "Plain text",
               "Your text alone, as you write it: no ACP 127 envelope, no MSC digest, no signature and no cipher. "
               "It is sent as plain text.",
@@ -1425,9 +1425,17 @@ bool needs_encipherment(const std::string& procedure) {
     return p && p->enciphered;
 }
 
-std::string format_refusal(const std::string& procedure, const std::string& service, bool cipher) {
-    if (cipher || !needs_encipherment(procedure)) return "";
-    return procedure + " is enciphered by definition; the " + service + " service is locked to plaintext";
+std::string format_refusal(const std::string& procedure, const Service& service) {
+    if (!service.encryption && needs_encipherment(procedure))
+        return procedure + " is enciphered by definition; the " + service.name + " service is locked to plaintext";
+    if (service.formats) {
+        // Raw text with no recognized procedure is plain text.
+        const std::string id = procedure.empty() ? "PLAIN" : procedure;
+        const auto& formats = *service.formats;
+        if (std::find(formats.begin(), formats.end(), id) == formats.end())
+            return id + " is not listed in messages.formats for the " + service.name + " service";
+    }
+    return "";
 }
 
 const Template* find_template(const std::string& id) {

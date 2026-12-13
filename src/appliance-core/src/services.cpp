@@ -1,5 +1,6 @@
 #include "services.h"
 
+#include "compose.h"
 #include "json.h"
 
 #include <algorithm>
@@ -20,11 +21,9 @@ namespace {
 // The column kinds of docs/services.md, "The columns".
 // There is no sideband column: all digital traffic is USB, and a table that
 // still carries radio.default_sideband is refused as an unknown key.
-// Ignored: a column the core no longer reads. A table may carry it, of any
-// value, or leave it out; either way it loads.
 // OptStr: an optional column. A table may leave it out (read as ""); when it is
 // there, it is a string.
-enum class K { Bool, OptBool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Ignored, OptStr, PayloadModes, VoiceModes };
+enum class K { Bool, OptBool, Num, PosInt, Str, StrOrNull, StrList, Ranges, RangesOrNull, StationId, Formats, OptStr, PayloadModes, VoiceModes };
 
 struct Col {
     const char* key;
@@ -51,10 +50,7 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"step0_bench", K::OptBool}}},
         {"priority", {{"radio", K::Num}, {"operator", K::Num}, {"automatic", K::Num}}},
         {"messages",
-         // messages.formats is ignored: a format's eligibility comes from the
-         // format itself against messages.encryption (compose.h,
-         // format_refusal; docs/api.md, Services, "Format eligibility").
-         {{"formats", K::Ignored},
+         {{"formats", K::Formats},
           {"encryption", K::Bool},
           {"key_source", K::StrOrNull},
           {"acks", K::Str},
@@ -154,7 +150,14 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     }
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
-    case K::Ignored: return true;
+    case K::Formats:
+        if (!is_str_list(v)) break;
+        for (const auto& item : v.arr)
+            if (!compose::find_procedure(item.s)) {
+                if (why) *why = name + " contains an unknown format id";
+                return false;
+            }
+        return true;
     case K::StationId:
         if (v.type == JsonValue::Type::Null) return true;
         if (!v.is_object()) break;
@@ -170,7 +173,7 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         known.insert(c.key);
         const JsonValue* v = obj.get(c.key);
         const std::string name = where + "." + c.key;
-        if (!v && (c.kind == K::Ignored || c.kind == K::OptStr || c.kind == K::OptBool || c.kind == K::PayloadModes || c.kind == K::VoiceModes)) continue;
+        if (!v && (c.kind == K::Formats || c.kind == K::OptStr || c.kind == K::OptBool || c.kind == K::PayloadModes || c.kind == K::VoiceModes)) continue;
         if (!v) {
             if (why) *why = "missing column " + name;
             return false;
@@ -257,6 +260,7 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.display_name = v.get("display_name")->s;
     s.worked = v.get("worked")->b;
     s.transmit = v.get("transmit")->b;
+    if (const auto* formats = msgs.get("formats")) s.formats = strs(*formats);
     s.encryption = msgs.get("encryption")->b;
     s.automatic_modes = strs(*msgs.get("automatic_modes"));
     s.station_id = keying.get("station_id")->type != JsonValue::Type::Null;
