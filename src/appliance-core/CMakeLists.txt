@@ -17,8 +17,9 @@ include(GNUInstallDirs)
 # the message core's libraries.
 option(PNA_ALE_ONLY "Build only pna_ale, the ALE side, with no message core" OFF)
 find_package(Threads REQUIRED)
+# pna_ale reads greybeard-ale's LQA database (heard_stations), so it needs SQLite.
+find_package(SQLite3 REQUIRED)
 if(NOT PNA_ALE_ONLY)
-  find_package(SQLite3 REQUIRED)
   find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
   find_package(ZLIB REQUIRED)
   find_package(EXPAT REQUIRED)
@@ -62,6 +63,11 @@ set(PNA_ALE_SOURCES
   src/s5066_client.cpp
   src/gale_key.cpp
   src/line_server.cpp
+  src/ale_host.cpp
+  src/station_view.cpp
+  src/tuner.cpp
+  src/flac.cpp
+  src/api_channels.cpp
   src/web_server.cpp
   src/api_ale.cpp
   src/api_key.cpp
@@ -73,8 +79,8 @@ set(PNA_ALE_SOURCES
   ${PNA_PAGES_CPP})
 set(PNA_MESSAGING_SOURCES
   store acp126 acp127 acp201 compose received bbs api_bbs forms api_forms codress route bundle parts
-  filemsg core api_server api_guide api_ops api_inbox api_roundtrip station keys crypto digest ops station_view
-  mars_import tuner cipher_slot cipher_check)
+  filemsg core api_server api_guide api_ops api_inbox api_roundtrip station keys crypto digest ops
+  mars_import cipher_slot cipher_check)
 foreach(_s ${PNA_ALE_SOURCES})
   get_filename_component(_b ${_s} NAME_WE)
   if(_b IN_LIST PNA_MESSAGING_SOURCES)
@@ -83,14 +89,14 @@ foreach(_s ${PNA_ALE_SOURCES})
 endforeach()
 add_library(pna_ale STATIC ${PNA_ALE_SOURCES})
 target_include_directories(pna_ale PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(pna_ale PUBLIC Threads::Threads)
+target_link_libraries(pna_ale PUBLIC Threads::Threads SQLite::SQLite3)
 
 # This test links pna_ale and no other library of ours, so it fails to link if
 # pna_ale ever needs the message core.
 enable_testing()
 add_executable(test_ale_only tests/test_ale_only.cpp)
 target_link_libraries(test_ale_only PRIVATE pna_ale)
-target_compile_definitions(test_ale_only PRIVATE PNA_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(test_ale_only PRIVATE PNA_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}" PNA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME test_ale_only COMMAND test_ale_only)
 if(PNA_ALE_ONLY)
   return()
@@ -144,9 +150,6 @@ add_library(pna_core STATIC
   src/acp201.cpp
   src/compose.cpp
   src/received.cpp
-  src/tuner.cpp
-  src/station_view.cpp
-  src/flac.cpp
   src/ops.cpp
   src/api_ops.cpp
   src/crypto.cpp

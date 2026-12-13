@@ -5,6 +5,8 @@
 // a fake; every value here is made up.
 #include "../src/ale_api.h"
 #include "../src/ale_host.h"
+#include "../src/channels.h"
+#include "../src/config.h"
 #include "../src/gale_key.h"
 #include "../src/json.h"
 #include "../src/net.h"
@@ -17,6 +19,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 using namespace pna;
 
@@ -49,7 +52,10 @@ private:
 // A station with a controller and no message core: AleHost's defaults answer the rest.
 class Terminal : public AleHost {
 public:
-    explicit Terminal(std::shared_ptr<GaleKey> gk) : gk_(std::move(gk)) {}
+    Terminal(std::shared_ptr<GaleKey> gk, std::shared_ptr<const Services> svc, std::string plan_file)
+        : gk_(std::move(gk)), svc_(std::move(svc)), plan_(std::move(plan_file)) {}
+    const Services* services() const override { return svc_.get(); }
+    ChannelPlan* channel_plan() override { return &plan_; }
     GaleKey* gale_key() const override { return gk_.get(); }
     const std::string& station() const override { return call_; }
     void note(const std::string& text) override { notes.push_back(text); }
@@ -57,6 +63,8 @@ public:
 
 private:
     std::shared_ptr<GaleKey> gk_;
+    std::shared_ptr<const Services> svc_;
+    ChannelPlan plan_;
     std::string call_ = "TERM-1";
 };
 
@@ -150,13 +158,30 @@ int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(PNA_BUILD_DIR) / "ale-only-work" / std::to_string(getpid());
     fs::create_directories(dir / "outbox");
+    // The station file, read as appliance-core reads it: read_config, then the settings table.
+    const fs::path conf = dir / "station.conf";
+    std::ofstream(conf) << "station = TERM-1\ndb-dir = " << dir.string() << "\ngale-dir = " << dir.string()
+                        << "\napi-port = 4100\n";
+    std::vector<std::string> args;
+    std::string why;
+    CHECK(read_config(conf.string(), &args, &why));
     settings::Start st;
-    st.db_dir = dir.string();
-    st.gale_dir = dir.string();
+    st.config = settings::args_map(args);
+    st.db_dir = st.config["db-dir"];
+    st.gale_dir = st.config["gale-dir"];
     settings::init(st);
+    CHECK(settings::value("station") == "TERM-1");
+    CHECK(!read_config((dir / "none.conf").string(), &args, &why));
 
     auto gk = std::make_shared<GaleKey>(std::make_shared<FakeController>(), (dir / "outbox").string());
-    Terminal host(gk);
+    std::map<std::string, std::string> tables;
+    for (const char* name : {"amateur", "mars"}) {
+        std::ifstream in(std::string(PNA_SOURCE_DIR) + "/tests/fixtures/services/" + name + ".json");
+        tables[name] = std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    std::shared_ptr<const Services> svc(Services::from_texts({{"amateur", tables["amateur"]}, {"mars", tables["mars"]}}, nullptr));
+    CHECK(svc != nullptr);
+    Terminal host(gk, svc, (dir / "plan.channels").string());
 
     // In process.
     JsonValue v = parsed(AleApi::handle(host, R"({"cmd":"setup_status"})"));
@@ -171,6 +196,26 @@ int main() {
     v = parsed(AleApi::handle(host, R"({"cmd":"key_prepare","msg_id":"X-1"})"));
     CHECK(!ok_of(v) && v.get("error") && v.get("error")->s.find("no messages") != std::string::npos);
     v = parsed(AleApi::handle(host, R"({"cmd":"settings_list"})"));
+    CHECK(ok_of(v));
+    // The channel plan, the table of record's absence, the identity file, the radio side and the tuner.
+    v = parsed(AleApi::handle(host, R"({"cmd":"channel_put","name":"CH1","service":"amateur","use":"TEST"})"));
+    CHECK(ok_of(v));
+    for (const char* cmd : {"channels_list", "channels_get_full"}) {
+        v = parsed(AleApi::handle(host, std::string(R"({"cmd":")") + cmd + R"("})"));
+        const JsonValue* ch = v.get("channels");
+        CHECK(ok_of(v) && ch && ch->is_array() && ch->arr.size() == 1 && ch->arr[0].get("name")->s == "CH1");
+    }
+    v = parsed(AleApi::handle(host, R"({"cmd":"channels_reload"})"));
+    CHECK(ok_of(v) || v.get("error"));  // the controller here answers nothing it knows: refused, not failed
+    v = parsed(AleApi::handle(host, R"({"cmd":"identity_get"})"));
+    CHECK(ok_of(v));
+    v = parsed(AleApi::handle(host, R"({"cmd":"tuner_status"})"));
+    CHECK(ok_of(v) && v.get("fitted") && v.get("fitted")->type == JsonValue::Type::Bool && !v.get("fitted")->b);
+    v = parsed(AleApi::handle(host, R"({"cmd":"tuner_antenna","port":"1"})"));
+    CHECK(!ok_of(v));  // no tuner: refused
+    v = parsed(AleApi::handle(host, R"({"cmd":"scanner_status"})"));
+    CHECK(v.is_object());
+    v = parsed(AleApi::handle(host, R"({"cmd":"station_health"})"));
     CHECK(ok_of(v));
     v = parsed(AleApi::handle(host, R"({"cmd":"send","to":"X"})"));
     CHECK(!ok_of(v));  // a messaging call: this side does not have it

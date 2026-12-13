@@ -58,7 +58,7 @@
 
 namespace pna {
 
-class Core;
+class AleHost;
 class Services;
 struct Service;
 
@@ -129,9 +129,9 @@ struct Fitted {
     bool fitted = true;
     std::string why;
 };
-Fitted scanner_fitted(Core& core);  // the controller reports no receiver that scans
-Fitted clock_fitted(Core& core);    // no scanner, and neither WWV's nor GPS's file
-Fitted gale_key_fitted(Core& core); // no radio-table row is keyed by gale-key
+Fitted scanner_fitted(AleHost& core);  // the controller reports no receiver that scans
+Fitted clock_fitted(AleHost& core);    // no scanner, and neither WWV's nor GPS's file
+Fitted gale_key_fitted(AleHost& core); // no radio-table row is keyed by gale-key
 
 inline constexpr int kUnknownSignalSinad = 31;
 
@@ -192,7 +192,7 @@ ScanLog read_scan_log(const std::string& path, size_t backlog = 256 * 1024);
 // Channel names (see the top of this file).
 class ChannelNames {
 public:
-    explicit ChannelNames(Core& core);
+    explicit ChannelNames(AleHost& core);
     std::string name(double khz) const;
     std::string name_hz(int64_t hz) const;
     // The service of a channel: the channel plan's channel on that dial, else
@@ -202,7 +202,7 @@ public:
     size_t label_count() const { return labels_.size(); }
 
 private:
-    Core& core_;
+    AleHost& core_;
     std::map<int64_t, std::string> labels_;              // scanner plan labels, by Hz
     std::map<int64_t, std::string> services_;            // chan line services, by Hz
     std::vector<std::vector<int64_t>> windows_;          // scanner plan dials, Hz
@@ -264,12 +264,12 @@ std::string name_channels(const std::string& reply_json, const ChannelNames& nam
 // scanner_plan, scanner_trim, word_feed, station_health, captures_list, capture_audio, rx_log,
 // receivers_status, heard_stations.
 // nullopt for any other cmd.
-std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
+std::optional<std::string> handle(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
 // identity_set in training (ask 39): the addresses checked as identity_set
 // checks them, and nothing written. The identity files are the whole box's
 // and the scanner reads them live, so practice never changes them.
-std::string identity_check(Core& core, std::map<std::string, std::string>& req);
+std::string identity_check(AleHost& core, std::map<std::string, std::string>& req);
 
 }  // namespace sv
 }  // namespace pna

@@ -3,6 +3,10 @@
 
 #include "api_ale.h"
 #include "api_audio.h"
+#include "api_channels.h"
+#include "channels.h"
+#include "station_view.h"
+#include "tuner.h"
 #include "api_key.h"
 #include "api_steps.h"
 #include "json.h"
@@ -55,6 +59,15 @@ std::string AleApi::handle(AleHost& host, const std::string& line) {
         if (auto r = handle_steps(host, cmd, req)) return *r;
         if (auto r = handle_audio(host, cmd, req)) return *r;
         if (auto r = handle_ale(host, cmd, req)) return *r;
+        if (auto r = handle_channels(host, host.gale_key(), cmd, req)) return *r;
+        {
+            ChannelPlan* plan = host.channel_plan();
+            auto lookup = [plan](const std::string& name) -> std::optional<Channel> {
+                return plan ? plan->get(name) : std::nullopt;
+            };
+            if (auto r = handle_tuner(host.tuner(), cmd, req, lookup, host.emcon())) return *r;
+        }
+        if (auto r = sv::handle(host, cmd, req)) return *r;
     } catch (const std::exception& e) {
         return error_reply(std::string("not done: ") + e.what());
     }

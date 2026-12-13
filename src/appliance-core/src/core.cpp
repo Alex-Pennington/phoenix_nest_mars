@@ -434,12 +434,6 @@ std::string Core::auto_refusal(const std::string& call, const std::string& servi
     return station_refusal(call, mode);
 }
 
-bool Core::gale_key_fitted(std::string* why) {
-    const sv::Fitted f = sv::gale_key_fitted(*this);
-    if (why) *why = f.why;
-    return f.fitted;
-}
-
 std::string Core::route_refusal(const std::string& service, const std::string& to, const std::string& channel) {
     const Route rt = route_for(service, to, channel);
     return rt.ok ? std::string() : rt.refusal;

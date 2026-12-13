@@ -174,24 +174,22 @@ public:
     // The service tables (services.h). Set before start(); none: every
     // service is refused.
     void set_services(std::shared_ptr<const Services> s) { std::atomic_store(&services_, std::move(s)); }
-    const Services* services() const { return std::atomic_load(&services_).get(); }
+    const Services* services() const override { return std::atomic_load(&services_).get(); }
     std::shared_ptr<const Services> services_ptr() const { return std::atomic_load(&services_); }
 
     // The radio's channel as the station controller reports it (gale_key.h);
     // unknown when no controller is set or it has not answered.
     RadioReport radio_channel() override;
-    // AleHost: the channel labels, the radio table's gale-key row, and the
-    // route function's refusal, from this core's tables.
+    // AleHost: the channel labels and the route function's refusal, from this core's tables.
     ChannelPlan* channel_plan() override { return ops_ ? &ops_->channels() : nullptr; }
-    bool gale_key_fitted(std::string* why) override;
     std::string route_refusal(const std::string& service, const std::string& to, const std::string& channel) override;
 
     // The services worked now (docs/api.md, "The services worked"): the
     // settings row `services`, each a table marked worked. Until set: every
     // table marked worked.
     void set_services_on(const std::vector<std::string>& on);
-    bool service_on(const std::string& name) const;
-    std::vector<std::string> services_on() const;
+    bool service_on(const std::string& name) const override;
+    std::vector<std::string> services_on() const override;
 
     // A station's service: its book entry's, else the service whose identity
     // file or word log names its call (station_view.h service_calls). "" when
@@ -245,7 +243,7 @@ public:
     CoreStatus status();
     // greybeard-ale's link state (see link_monitor.h). Set before start().
     void set_link_monitor(std::shared_ptr<LinkMonitor> m) { link_ = std::move(m); }
-    LinkMonitor* link_monitor() const { return link_.get(); }
+    LinkMonitor* link_monitor() const override { return link_.get(); }
     // The LDG tuner and the keying sequence around it (tuner.h). Set before
     // start(). Without one, or with one holding no daemon, the core still
     // records the channel tuner_channel names (gale-key keys on it); the
@@ -253,7 +251,7 @@ public:
     void set_tuner(std::shared_ptr<TunerKeying> t) {
         tuner_ = t ? std::move(t) : std::make_shared<TunerKeying>(nullptr);
     }
-    TunerKeying* tuner() const { return tuner_.get(); }
+    TunerKeying* tuner() const override { return tuner_.get(); }
     // Whether a message to `station` would wait for a link now. A broadcast
     // (ALL) never waits: it goes out for whoever is listening.
     bool waits_for_link(const std::string& station) const;

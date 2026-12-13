@@ -7,16 +7,30 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "gale_key.h"
+#include "services.h"
 
 namespace pna {
 
 class ChannelPlan;
+class LinkMonitor;
+class TunerKeying;
 
 class AleHost {
 public:
     virtual ~AleHost() = default;
+
+    // The service tables (services.h), or null for none.
+    virtual const Services* services() const { return nullptr; }
+    // The services worked now: each a table marked worked, unless the host says fewer.
+    virtual bool service_on(const std::string& name) const;
+    virtual std::vector<std::string> services_on() const;
+    // greybeard-ale's link state (link_monitor.h), or null for none.
+    virtual LinkMonitor* link_monitor() const { return nullptr; }
+    // The antenna tuner's daemon (tuner.h), or null for none.
+    virtual TunerKeying* tuner() const { return nullptr; }
 
     // The station controller's caller (gale_key.h), or null for none.
     virtual GaleKey* gale_key() const = 0;
@@ -30,12 +44,9 @@ public:
     virtual ChannelPlan* channel_plan() { return nullptr; }
     // The radio's channel as the controller reports it.
     virtual RadioReport radio_channel() { return gale_key() ? gale_key()->radio() : RadioReport(); }
-    // Whether the radio table keys a radio by gale-key; why says so when not.
-    virtual bool gale_key_fitted(std::string* why) {
-        if (gale_key()) return true;
-        if (why) *why = "no gale-key: no station controller is set up for this station";
-        return false;
-    }
+    // Whether the radio table keys a radio by gale-key; why says so when not
+    // (station_view.h).
+    virtual bool gale_key_fitted(std::string* why);
 
     // The messaging side of a y dialog. A host with no message store has no
     // message to key: key_item refuses, and the rest are no-ops.

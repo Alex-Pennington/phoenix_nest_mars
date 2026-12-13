@@ -1,14 +1,13 @@
 #include "station_view.h"
 
 #include "channels.h"
-#include "filemsg.h"
 #include "flac.h"
 #include "gale_key.h"
-#include "core.h"
+#include "ale_host.h"
 #include "json.h"
 #include "link_monitor.h"
-#include "ops.h"
 #include "services.h"
+#include "sha1.h"
 #include "sha256.h"
 
 #include <sqlite3.h>
@@ -407,7 +406,7 @@ struct OwnCalls {
     }
 };
 
-OwnCalls own_calls(Core& core, const Paths& p, bool* station_found) {
+OwnCalls own_calls(AleHost& core, const Paths& p, bool* station_found) {
     OwnCalls o;
     bool f = false;
     o.station = load_addresses(p.own, &f);
@@ -467,7 +466,7 @@ struct LogRead {
 // station's `words` log. Each file is read once, and a word already read from
 // one log is dropped from the next, so no word counts twice and no
 // transmission mixes two logs. *why gathers what could not be read.
-std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, const ChannelNames& names,
+std::vector<LogRead> read_logs(AleHost& core, const Paths& p, const Service* only, const ChannelNames& names,
                                std::string* why) {
     std::vector<std::pair<std::string, std::string>> want;  // (prefix, service)
     if (only) {
@@ -517,7 +516,7 @@ std::vector<LogRead> read_logs(Core& core, const Paths& p, const Service* only, 
 
 // ---- the calls --------------------------------------------------------------
 
-std::string scanner_status(Core& core) {
+std::string scanner_status(AleHost& core) {
     Paths p = paths();
     LinkMonitor* lm = core.link_monitor();
     JsonWriter w;
@@ -612,7 +611,7 @@ std::string name_dials(const std::string& name, const ChannelNames& names) {
     return out;
 }
 
-std::string scanner_order(Core& core, const std::string& line) {
+std::string scanner_order(AleHost& core, const std::string& line) {
     LinkMonitor* lm = core.link_monitor();
     if (!lm) return error_reply("no scanner socket is set (link-socket): orders have nowhere to go");
     std::string path = lm->state().socket, reply, err;
@@ -666,7 +665,7 @@ void write_sources(JsonWriter& w, const std::vector<std::pair<std::string, std::
 // Our own addresses (SETTINGS: Own addresses; MAIN's Scanning panel): the
 // station's own (service null), then each service's whose table names an
 // identity file. A call to one of them is INCOMING in its service.
-void write_own_addresses(JsonWriter& w, Core& core, const Paths& p) {
+void write_own_addresses(JsonWriter& w, AleHost& core, const Paths& p) {
     auto one = [&](const std::string& svc, const std::string& file) {
         bool found = false;
         auto a = load_addresses(file, &found);
@@ -684,7 +683,7 @@ void write_own_addresses(JsonWriter& w, Core& core, const Paths& p) {
     w.end_array();
 }
 
-std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
+std::string word_feed(AleHost& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     double now = now_d();
     int limit = int_arg(req, "limit", 50, 1, 500);
@@ -788,7 +787,7 @@ std::string word_feed(Core& core, std::map<std::string, std::string>& req) {
     return w.str();
 }
 
-std::string heard_stations(Core& core, std::map<std::string, std::string>& req) {
+std::string heard_stations(AleHost& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     double now = now_d();
     int limit = int_arg(req, "limit", 200, 1, 1000);
@@ -1047,9 +1046,9 @@ std::string heard_stations(Core& core, std::map<std::string, std::string>& req) 
 }
 
 std::string radio_state(const std::string& source);
-void write_radios(JsonWriter& w, Core& core);
+void write_radios(JsonWriter& w, AleHost& core);
 
-std::string station_health(Core& core) {
+std::string station_health(AleHost& core) {
     Paths p = paths();
     double now = now_d();
     JsonWriter w;
@@ -1519,7 +1518,7 @@ std::vector<RecFolder> rec_folders(const Services* all, const Paths& p, bool rad
     return out;
 }
 
-std::vector<RecFolder> rec_folders(Core& core, const Paths& p) { return rec_folders(core.services(), p); }
+std::vector<RecFolder> rec_folders(AleHost& core, const Paths& p) { return rec_folders(core.services(), p); }
 
 // NAME.flac files in `dir` and in the folders below it, two down at most;
 // never in captures/ (the listings) or a hidden folder.
@@ -1641,7 +1640,7 @@ struct RecRadios {
         return folders[i].radio ? why_of[i] : scanner_why;
     }
 };
-RecRadios rec_radios(Core& core, const std::vector<RecFolder>& folders) {
+RecRadios rec_radios(AleHost& core, const std::vector<RecFolder>& folders) {
     RecRadios out;
     out.of.assign(folders.size(), "");
     out.why_of.assign(folders.size(), "");
@@ -1737,7 +1736,7 @@ constexpr int kHeadListings = 8;  // newest listings read per radio recordings f
 // `names`: every radio the station has (the controller's status, the radio
 // table). A head carried by two radios' recordings is no one's; a radio's own
 // name, as a head, is that radio's unless recordings give it to another.
-StreamHeads stream_heads(Core& core, const Paths& p, const std::vector<std::string>& names) {
+StreamHeads stream_heads(AleHost& core, const Paths& p, const std::vector<std::string>& names) {
     StreamHeads out;
     const std::vector<RecFolder> folders = rec_folders(core, p);
     const RecRadios radios = rec_radios(core, folders);
@@ -1788,7 +1787,7 @@ StreamHeads stream_heads(Core& core, const Paths& p, const std::vector<std::stri
 }
 
 // Every radio's name: the controller's status rows, then the radio table's.
-std::vector<std::string> radio_names(Core& core, const RadioTable& table) {
+std::vector<std::string> radio_names(AleHost& core, const RadioTable& table) {
     std::vector<std::string> out;
     if (GaleKey* gk = core.gale_key())
         for (auto& r : gk->controller_status().radios) out.push_back(printable(r.radio));
@@ -1868,7 +1867,7 @@ constexpr double kAudioMaxS = 60;           // max_s at most
 constexpr double kAudioDefaultS = 30;
 constexpr uint64_t kAudioMaxBytes = 720 * 1024;  // base64 of it stays under the 1 MiB frame
 
-std::string capture_audio(Core& core, std::map<std::string, std::string>& req) {
+std::string capture_audio(AleHost& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     const std::string id = req["id"];
     if (id.empty()) return error_reply("id: the recording's id, as captures_list gives it");
@@ -1943,7 +1942,7 @@ std::string capture_audio(Core& core, std::map<std::string, std::string>& req) {
         .raw("seconds", num_text(static_cast<double>(want) / rate))
         .raw("total_s", num_text(static_cast<double>(frames) / rate))
         .field("done", first + want >= frames)
-        .field("pcm", filemsg::base64(pcm));
+        .field("pcm", base64_encode(pcm));
     write_store(o, p);
     o.end_object();
     return o.str();
@@ -1952,7 +1951,7 @@ std::string capture_audio(Core& core, std::map<std::string, std::string>& req) {
 // A text from a recorder's file, passed on only when it names no dial.
 std::string no_dial_text(const std::string& s) { return rx_freq(s) ? "" : printable(s); }
 
-std::string captures_list(Core& core, std::map<std::string, std::string>& req) {
+std::string captures_list(AleHost& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     int limit = int_arg(req, "limit", 20, 1, 200);
     ChannelNames names(core);
@@ -2320,7 +2319,7 @@ std::string rx_lines_json(const std::vector<const RxLine*>& lines, const StreamH
 // those, the first whose listing's stream is the burst's stream, else the
 // first. The burst's place in it is from that listing: the Nth verdict of the
 // ref's waveform (rx-events.md: the burst's index among that waveform's).
-void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::string& ref, const std::string& source) {
+void write_ref_capture(JsonWriter& w, AleHost& core, const Paths& p, const std::string& ref, const std::string& source) {
     const size_t hash = ref.find('#');
     const std::string start = ref.substr(0, hash);
     const std::vector<RecFolder> folders = rec_folders(core, p);
@@ -2407,7 +2406,7 @@ void write_ref_capture(JsonWriter& w, Core& core, const Paths& p, const std::str
 // folders (rx-events.md, "Where it goes"), so modem-rx is looked for there
 // too: a station that sets only radio-recordings is read where its decoders
 // write. *radio_there: a radio recordings folder is there.
-std::vector<RxFolder> rx_folders(Core& core, const Paths& p, bool* radio_there) {
+std::vector<RxFolder> rx_folders(AleHost& core, const Paths& p, bool* radio_there) {
     std::vector<RxFolder> out;
     std::set<std::string> seen;
     std::error_code ec;
@@ -2432,7 +2431,7 @@ std::vector<RxFolder> rx_folders(Core& core, const Paths& p, bool* radio_there) 
     return out;
 }
 
-std::string rx_log(Core& core, std::map<std::string, std::string>& req) {
+std::string rx_log(AleHost& core, std::map<std::string, std::string>& req) {
     Paths p = paths();
     bool radio_there = false;
     const std::vector<RxFolder> folders = rx_folders(core, p, &radio_there);
@@ -2561,7 +2560,7 @@ const TableRadio* table_row(const RadioTable& t, const std::string& radio) {
 // names, else the one status row its own driver runs (a `services` list),
 // else the one receive-only status row that names a driver, else the radio
 // table's one receive-only row. "" for none, and on a station with no scanner.
-std::string scanner_radio(Core& core, const std::vector<ControllerRadio>& rows, const RadioTable& t) {
+std::string scanner_radio(AleHost& core, const std::vector<ControllerRadio>& rows, const RadioTable& t) {
     if (LinkMonitor* lm = core.link_monitor()) {
         LinkState s = lm->state();
         if (s.no_scanner) return "";
@@ -2581,7 +2580,7 @@ std::string scanner_radio(Core& core, const std::vector<ControllerRadio>& rows, 
 }
 
 // The scanner's state, from its status (as scanner_status reads it).
-void write_scanner_state(JsonWriter& w, Core& core) {
+void write_scanner_state(JsonWriter& w, AleHost& core) {
     LinkMonitor* lm = core.link_monitor();
     if (!lm) {
         w.field("available", false).field("why", "no scanner socket is set (link-socket)");
@@ -2622,7 +2621,7 @@ void write_scanner_state(JsonWriter& w, Core& core) {
 
 // A radio's state from its own row of the controller's status (row null: the
 // controller has not reported it).
-void write_radio_state(JsonWriter& w, Core& core, const ControllerRadio* r, const ControllerStatus& cs) {
+void write_radio_state(JsonWriter& w, AleHost& core, const ControllerRadio* r, const ControllerStatus& cs) {
     GaleKey* gk = core.gale_key();
     if (!gk) {
         w.field("available", false).field("why", "no station controller is set up for this station (controller-socket)");
@@ -2669,7 +2668,7 @@ std::string mode_why(const ControllerRadio& r) {
 
 // One row per row of the controller's status.radios (Network management):
 // what it reports, nothing decided here. No row assumes a single radio.
-void write_radios(JsonWriter& w, Core& core) {
+void write_radios(JsonWriter& w, AleHost& core) {
     GaleKey* gk = core.gale_key();
     ControllerStatus cs;
     if (gk) cs = gk->controller_status();
@@ -2744,7 +2743,7 @@ void write_radios(JsonWriter& w, Core& core) {
     }
 }
 
-std::string receivers_status(Core& core) {
+std::string receivers_status(AleHost& core) {
     Paths p = paths();
     JsonWriter w;
     w.begin_object().field("ok", true);
@@ -2887,7 +2886,7 @@ RadioTable radio_table() {
     return t;
 }
 
-Fitted scanner_fitted(Core& core) {
+Fitted scanner_fitted(AleHost& core) {
     Fitted f;
     if (LinkMonitor* lm = core.link_monitor(); lm && lm->state().no_scanner) {
         f.fitted = false;
@@ -2896,7 +2895,7 @@ Fitted scanner_fitted(Core& core) {
     return f;
 }
 
-Fitted clock_fitted(Core& core) {
+Fitted clock_fitted(AleHost& core) {
     Fitted f;
     if (scanner_fitted(core).fitted) return f;
     const Paths p = paths();
@@ -2907,7 +2906,7 @@ Fitted clock_fitted(Core& core) {
     return f;
 }
 
-Fitted gale_key_fitted(Core& core) {
+Fitted gale_key_fitted(AleHost& core) {
     Fitted f;
     if (!core.gale_key()) {
         f.fitted = false;
@@ -3202,7 +3201,7 @@ ScanLog read_scan_log(const std::string& path, size_t backlog) {
     return s;
 }
 
-ChannelNames::ChannelNames(Core& core) : core_(core) {
+ChannelNames::ChannelNames(AleHost& core) : core_(core) {
     Paths p = paths();
     std::ifstream f(p.scan_plan);
     std::string line;
@@ -3256,10 +3255,10 @@ std::string ChannelNames::service(double khz) const {
     for (auto& [h, w] : services_)
         if (std::llabs(h - hz) <= 1) return w;
     // Else the core's plan channel with the scanner plan's label for that dial.
-    if (Ops* ops = core_.ops())
+    if (ChannelPlan* plan = core_.channel_plan())
         for (auto& [h, l] : labels_)
             if (std::llabs(h - hz) <= 1)
-                if (auto c = ops->channels().by_label(l)) return c->world;
+                if (auto c = plan->by_label(l)) return c->world;
     return "";
 }
 
@@ -3477,7 +3476,7 @@ bool same_file(const std::string& a, const std::string& b) {
 
 // The service identity_get/identity_set work on: the request's, else (one
 // release) the one service whose table names an identity file.
-const Service* identity_service(Core& core, std::map<std::string, std::string>& req, std::string* err) {
+const Service* identity_service(AleHost& core, std::map<std::string, std::string>& req, std::string* err) {
     const Services* all = core.services();
     const std::string name = req["service"];
     Paths p = paths();
@@ -3503,7 +3502,7 @@ const Service* identity_service(Core& core, std::map<std::string, std::string>& 
     return sv;
 }
 
-void write_identity(JsonWriter& w, Core& core, const Service& sv) {
+void write_identity(JsonWriter& w, AleHost& core, const Service& sv) {
     Paths p = paths();
     const std::string file = service_own(p, sv);
     bool found = false;
@@ -3518,7 +3517,7 @@ void write_identity(JsonWriter& w, Core& core, const Service& sv) {
     else w.field_null("own_error");
 }
 
-std::string identity_get(Core& core, std::map<std::string, std::string>& req) {
+std::string identity_get(AleHost& core, std::map<std::string, std::string>& req) {
     std::string err;
     JsonWriter w;
     w.begin_object().field("ok", true);
@@ -3580,7 +3579,7 @@ std::string identity_parse(std::map<std::string, std::string>& req, std::vector<
     return "";
 }
 
-std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
+std::string identity_set(AleHost& core, std::map<std::string, std::string>& req) {
     std::vector<std::string> got;
     if (std::string e = identity_parse(req, &got); !e.empty()) return error_reply(e);
     std::string why;
@@ -3663,7 +3662,7 @@ std::string identity_set(Core& core, std::map<std::string, std::string>& req) {
 
 }  // namespace
 
-std::string identity_check(Core& core, std::map<std::string, std::string>& req) {
+std::string identity_check(AleHost& core, std::map<std::string, std::string>& req) {
     std::vector<std::string> got;
     if (std::string e = identity_parse(req, &got); !e.empty()) return error_reply(e);
     std::string why;
@@ -3684,7 +3683,7 @@ std::string identity_check(Core& core, std::map<std::string, std::string>& req) 
     return w.str();
 }
 
-std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+std::optional<std::string> handle(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (cmd == "scanner_status") return scanner_status(core);
     if (cmd == "identity_get") return identity_get(core, req);
     if (cmd == "identity_set") return identity_set(core, req);
@@ -3732,8 +3731,8 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
         if (via) {
             // By label and service: the controller finds the receiver and the window.
             std::string svc = req["service"];
-            Ops* ops = core.ops();
-            auto c = ops ? ops->channels().get(ch) : std::nullopt;
+            ChannelPlan* plan = core.channel_plan();
+            auto c = plan ? plan->get(ch) : std::nullopt;
             if (svc.empty() && c) svc = c->world;
             if (svc.empty()) return error_reply("service: name the channel's service (no channel " + printable(ch) + " in the channel plan)");
             if (!valid_channel_label(ch) && !valid_designator(ch)) return error_reply("channel: no channel named " + printable(ch));
@@ -3753,8 +3752,8 @@ std::optional<std::string> handle(Core& core, const std::string& cmd, std::map<s
         std::optional<int64_t> want;
         // A channel in the core's plan goes as its label (the scanner's own
         // name for it): the core holds no dial for it.
-        if (Ops* ops = core.ops())
-            if (auto c = ops->channels().get(ch)) ch = c->label.empty() ? c->name : c->label;
+        if (ChannelPlan* plan = core.channel_plan())
+            if (auto c = plan->get(ch)) ch = c->label.empty() ? c->name : c->label;
         if (ch.size() >= 4 && (ch[0] == 'W' || ch[0] == 'w')) {
             size_t cpos = ch.find_first_of("Cc");
             try {
