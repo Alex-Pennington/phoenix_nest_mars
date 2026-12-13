@@ -4,6 +4,7 @@
 #include "api_roundtrip.h"
 #include "api_ale.h"
 #include "api_station.h"
+#include "store_mode.h"
 #include "api_steps.h"
 #include "api_audio.h"
 #include "api_inbox.h"
@@ -2749,13 +2750,6 @@ bool ApiServer::start() { return server_.start(); }
 
 void ApiServer::stop() { server_.stop(); }
 
-// The store a reply came from, put last in it (ok stays first).
-static std::string with_store_mode(const std::string& reply, const char* mode) {
-    if (reply.size() < 2 || reply[0] != '{' || reply.back() != '}') return reply;
-    std::string f = std::string("\"store_mode\":\"") + mode + "\"";
-    return reply == "{}" ? "{" + f + "}" : reply.substr(0, reply.size() - 1) + "," + f + "}";
-}
-
 std::string ApiServer::handle(Core& core, const std::string& line) {
     std::map<std::string, std::string> req;
     if (!parse_flat_object(line, req)) return with_store_mode(error_reply("request must be one flat JSON object"), "real");
@@ -2768,18 +2762,7 @@ std::string ApiServer::handle(Core& core, const std::string& line) {
     if (!toggle && it != req.end() && !it->second.empty()) {
         if (it->second != "real" && it->second != "training")
             return with_store_mode(error_reply("expect_store is real or training"), mode);
-        if (it->second != mode) {
-            JsonWriter w;
-            w.begin_object()
-                .field("ok", false)
-                .field("error", std::string("training is ") + (std::string(mode) == "training" ? "on" : "off") +
-                                    " now, so this was answered from the " + mode +
-                                    " store: nothing was done. Look again and send it once more.")
-                .field("store_mismatch", true)
-                .field("expected", it->second)
-                .end_object();
-            return with_store_mode(w.str(), mode);
-        }
+        if (it->second != mode) return store_mismatch_reply(it->second, mode);
     }
     // The stamp is for this check only: no call sees it. Handlers that take
     // every field they're sent (bbs_set's settings, a compose draft's fields)

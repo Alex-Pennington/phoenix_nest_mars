@@ -20,9 +20,15 @@ public:
     void stop() { server_.stop(); }
     uint16_t port() const { return server_.port(); }
 
-    // The reply line (no newline) for one request line.
+    // The reply line (no newline) for one request line. Every reply ends
+    // with "store_mode":"real" (there is no training store without a core),
+    // and a request with expect_store=training is refused (store_mode.h).
     static std::string handle(AleHost& host, const std::string& line);
 
+private:
+    static std::string dispatch(AleHost& host, const std::string& line);
+
+public:
 private:
     LineServer server_;
 };

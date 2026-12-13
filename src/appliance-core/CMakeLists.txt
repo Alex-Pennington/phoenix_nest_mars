@@ -95,6 +95,7 @@ set(PNA_ALE_SOURCES
   src/api_steps.cpp
   src/api_audio.cpp
   src/ale_api.cpp
+  src/store_mode.cpp
   src/guide.cpp
   src/help_ask.cpp
   ${PNA_PAGES_CPP})

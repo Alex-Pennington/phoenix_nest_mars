@@ -14,6 +14,7 @@
 #include "json.h"
 #include "records.h"
 #include "settings.h"
+#include "store_mode.h"
 
 #include <ctime>
 #include <map>
@@ -31,7 +32,30 @@ std::string error_reply(const std::string& why) {
 AleApi::AleApi(AleHost& host, uint16_t port)
     : server_([&host](const std::string& line) { return handle(host, line); }, port) {}
 
+// Every reply ends with "store_mode": a host with no message core has no
+// training store, so it is always "real", and a request that expects the
+// training store is refused (docs/api.md, store_mode; api_server.cpp does the
+// same for the full core).
 std::string AleApi::handle(AleHost& host, const std::string& line) {
+    std::map<std::string, std::string> req;
+    if (!parse_flat_object(line, req)) return with_store_mode(error_reply("request must be one flat JSON object"), "real");
+    auto it = req.find("expect_store");
+    if (it == req.end()) return with_store_mode(dispatch(host, line), "real");
+    if (!it->second.empty()) {
+        if (it->second != "real" && it->second != "training")
+            return with_store_mode(error_reply("expect_store is real or training"), "real");
+        if (it->second != "real") return store_mismatch_reply(it->second, "real");
+    }
+    // The stamp is for this check only: no call sees it.
+    req.erase(it);
+    JsonWriter w;
+    w.begin_object();
+    for (auto& kv : req) w.field(kv.first, kv.second);
+    w.end_object();
+    return with_store_mode(dispatch(host, w.str()), "real");
+}
+
+std::string AleApi::dispatch(AleHost& host, const std::string& line) {
     std::map<std::string, std::string> req;
     if (!parse_flat_object(line, req)) return error_reply("request must be one flat JSON object");
     const std::string cmd = req["cmd"];

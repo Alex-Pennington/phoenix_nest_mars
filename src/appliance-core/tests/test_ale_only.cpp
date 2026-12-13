@@ -122,12 +122,22 @@ void web_checks(AleHost& host, const std::filesystem::path& dir) {
         CHECK(buf.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);  // RFC 6455 section 1.3
         buf.erase(0, buf.find("\r\n\r\n") + 4);
         CHECK(send_all(fd, web::make_client_frame(1, R"({"cmd":"setup_status","rid":7})")));
-        // A server frame is unmasked: FIN and text, then a length (under 126 here), then the text.
-        for (int i = 0; i < 50 && (buf.size() < 2 || buf.size() < 2 + (static_cast<unsigned char>(buf[1]) & 0x7f)); ++i)
+        // A server frame is unmasked: FIN and text, then a length (one byte, or 126 and two), then the text.
+        auto frame_len = [&buf]() -> size_t {
+            if (buf.size() < 2) return 0;
+            const unsigned char l = static_cast<unsigned char>(buf[1]);
+            if (l < 126) return 2 + l;
+            if (buf.size() < 4) return 0;
+            return 4 + ((static_cast<size_t>(static_cast<unsigned char>(buf[2])) << 8) | static_cast<unsigned char>(buf[3]));
+        };
+        for (int i = 0; i < 50 && (frame_len() == 0 || buf.size() < frame_len()); ++i)
             if (wait_readable(fd, 100) == 1 && read_some(fd, buf) <= 0) break;
-        CHECK(buf.size() >= 2 && static_cast<unsigned char>(buf[0]) == 0x81 && static_cast<unsigned char>(buf[1]) < 126);
+        CHECK(buf.size() >= 2 && static_cast<unsigned char>(buf[0]) == 0x81 && frame_len() != 0 && buf.size() >= frame_len());
         struct { std::string payload; } f;
-        if (buf.size() >= 2) f.payload = buf.substr(2, static_cast<unsigned char>(buf[1]));
+        if (frame_len() != 0 && buf.size() >= frame_len()) {
+            const size_t head = static_cast<unsigned char>(buf[1]) < 126 ? 2 : 4;
+            f.payload = buf.substr(head, frame_len() - head);
+        }
         JsonValue v = parsed(f.payload);
         CHECK(ok_of(v) && v.get("call") && v.get("call")->s == "TERM-1");
         CHECK(v.get("rid") && v.get("rid")->type == JsonValue::Type::Number && v.get("rid")->n == 7);
@@ -185,6 +195,26 @@ int main() {
     std::shared_ptr<const Services> svc(Services::from_texts({{"amateur", tables["amateur"]}, {"mars", tables["mars"]}}, nullptr));
     CHECK(svc != nullptr);
     Terminal host(gk, svc, (dir / "plan.channels").string());
+
+    // The envelope: every reply ends with store_mode real; expect_store=training is refused.
+    {
+        auto ends_real = [](const std::string& r) {
+            const std::string tail = R"("store_mode":"real"})";
+            return r.size() > tail.size() && r.compare(r.size() - tail.size(), tail.size(), tail) == 0;
+        };
+        CHECK(ends_real(AleApi::handle(host, R"({"cmd":"status"})")));
+        CHECK(ends_real(AleApi::handle(host, R"({"cmd":"ale_calls"})")));
+        CHECK(ends_real(AleApi::handle(host, R"({"cmd":"nonesuch"})")));
+        CHECK(ends_real(AleApi::handle(host, "not json")));
+        CHECK(ends_real(AleApi::handle(host, R"({"cmd":"status","expect_store":"real"})")));
+        const std::string mm = AleApi::handle(host, R"({"cmd":"status","expect_store":"training"})");
+        JsonValue m = parsed(mm);
+        CHECK(!ok_of(m) && ends_real(mm) && m.get("store_mismatch") && m.get("store_mismatch")->b &&
+              m.get("expected") && m.get("expected")->s == "training" && m.get("store_mode")->s == "real");
+        CHECK(!ok_of(parsed(AleApi::handle(host, R"({"cmd":"status","expect_store":"x"})"))));
+        // The stamp is taken off before the call: a call that refuses unknown fields never sees it.
+        CHECK(ok_of(parsed(AleApi::handle(host, R"({"cmd":"emcon","expect_store":"real"})"))));
+    }
 
     // In process.
     JsonValue v = parsed(AleApi::handle(host, R"({"cmd":"setup_status"})"));
