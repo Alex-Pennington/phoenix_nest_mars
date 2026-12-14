@@ -333,7 +333,12 @@ static std::shared_ptr<Services> tables() {
         return with(R"("messages": {)", R"("messages": {"formats": )" + list + ",");
     };
     CHECK(!s->find("amateur")->formats);
-    for (const char* bad : {"7", "[1]", R"(["PLAIN","UNKNOWN"])"}) {
+    // This runs before the first Core is constructed, just like --check-services.
+    why.clear();
+    x = Services::from_texts({{"amateur", formats(R"(["PLAIN","UNKNOWN"])")}}, &why);
+    CHECK(!x->valid("amateur") && why.size() == 1 &&
+          why[0] == "amateur.json refused: messages.formats contains an unknown format id");
+    for (const char* bad : {"7", "[1]"}) {
         why.clear();
         x = Services::from_texts({{"amateur", formats(bad)}}, &why);
         CHECK(!x->valid("amateur") && why.size() == 1 && has(why[0], "messages.formats") && !has(why[0], "UNKNOWN"));

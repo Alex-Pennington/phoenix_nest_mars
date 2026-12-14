@@ -203,6 +203,12 @@ add_library(pna_core STATIC
   src/first_start_core.cpp)
 target_link_libraries(pna_core PUBLIC pna_ale SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
 
+# Link the initializer directly into every full-core executable (including
+# tests). A static archive member with only a constructor can be skipped.
+add_library(pna_core_startup OBJECT src/core_startup.cpp)
+target_sources(pna_core INTERFACE
+  "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:$<TARGET_OBJECTS:pna_core_startup>>")
+
 # Our own cipher as a loadable module (docs/cipher-slot.md), to prove the
 # slot and the harness on a real shared library.
 add_library(pna-aes MODULE modules/pna_aes_entry.cpp)
