@@ -243,6 +243,11 @@ int main() {
     }
     std::shared_ptr<const Services> svc(Services::from_texts({{"amateur", tables["amateur"]}, {"mars", tables["mars"]}}, nullptr));
     CHECK(svc != nullptr);
+    // ALE has no procedure registry, so even an unknown format id is allowed.
+    auto amateur = tables.at("amateur");
+    const std::string messages = R"("messages": {)";
+    amateur.replace(amateur.find(messages), messages.size(), R"("messages": {"formats": ["UNKNOWN"],)");
+    CHECK(Services::from_texts({{"amateur", amateur}}, nullptr)->valid("amateur"));
     Terminal host(gk, svc, (dir / "plan.channels").string());
 
     gk->set_clock([&now] { return now; });

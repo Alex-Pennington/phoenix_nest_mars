@@ -1,6 +1,5 @@
 #include "services.h"
 
-#include "compose.h"
 #include "json.h"
 
 #include <algorithm>
@@ -17,6 +16,8 @@ namespace pna {
 namespace fs = std::filesystem;
 
 namespace {
+
+bool (*format_validator)(const std::string&) = nullptr;
 
 // The column kinds of docs/services.md, "The columns".
 // There is no sideband column: all digital traffic is USB, and a table that
@@ -153,7 +154,7 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::Formats:
         if (!is_str_list(v)) break;
         for (const auto& item : v.arr)
-            if (!compose::find_procedure(item.s)) {
+            if (format_validator && !format_validator(item.s)) {
                 if (why) *why = name + " contains an unknown format id";
                 return false;
             }
@@ -199,6 +200,10 @@ std::string str_or_empty(const JsonValue* v) {
 }
 
 }  // namespace
+
+void set_format_validator(bool (*validator)(const std::string&)) {
+    format_validator = validator;
+}
 
 bool Service::allows(const std::string& mode) const {
     return std::find(automatic_modes.begin(), automatic_modes.end(), mode) != automatic_modes.end();

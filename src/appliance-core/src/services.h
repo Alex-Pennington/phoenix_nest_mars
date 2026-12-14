@@ -102,6 +102,8 @@ private:
 std::string no_table(const std::string& name);
 // A service name's shape: 1 to 16 of a-z, 0-9 and -, a letter first, not "both".
 bool valid_service_name(const std::string& name);
+// Install once at startup, before loading tables. ALE alone accepts any format id.
+void set_format_validator(bool (*validator)(const std::string&));
 // Parses and checks one table's text. False with *why (no value in it).
 bool parse_service_table(const std::string& stem, const std::string& text, Service& out, std::string* why);
 
