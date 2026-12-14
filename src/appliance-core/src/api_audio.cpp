@@ -1,6 +1,6 @@
 #include "api_audio.h"
 
-#include "core.h"
+#include "ale_host.h"
 #include "gale_key.h"
 #include "json.h"
 
@@ -54,7 +54,7 @@ std::string pass(const GaleKeyReply& r) {
 
 bool is_audio_call(const std::string& cmd) { return cmd == "audio_status" || cmd == "audio_set"; }
 
-std::optional<std::string> handle_audio(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+std::optional<std::string> handle_audio(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (!is_audio_call(cmd)) return std::nullopt;
     GaleKey* gk = core.gale_key();
     if (!gk) return err(kNoController);

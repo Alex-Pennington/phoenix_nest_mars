@@ -19,6 +19,8 @@
 // without one, and nothing here calls an outside service.
 #pragma once
 
+#include "frequency_text.h"
+
 #include <ctime>
 #include <functional>
 #include <map>
@@ -210,9 +212,8 @@ std::string advice_json(const AdviceRequest& req);
 // and example, or the template's summary, and the draft's issues.
 std::string builtin_advice(const AdviceRequest& req, const Context& ctx);
 
-// True when s holds something shaped like a radio frequency (compose.cpp).
-// Used to keep frequencies out of anything the appliance shows or sends.
-bool looks_like_frequency(const std::string& s);
+// True when s holds something shaped like a radio frequency (frequency_text.h).
+using pna::looks_like_frequency;  // frequency_text.h: shared with the ALE side
 
 }  // namespace compose
 }  // namespace pna

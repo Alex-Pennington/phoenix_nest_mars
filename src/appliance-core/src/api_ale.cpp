@@ -1,9 +1,11 @@
 #include "api_ale.h"
 
-#include "core.h"
+#include "ale_host.h"
+#include "channels.h"
 #include "gale_key.h"
 #include "json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -27,7 +29,7 @@ struct Placed {
 
 // The calls placed, per core (a loopback pair has two), newest first.
 std::mutex g_mu;
-std::map<const Core*, std::deque<Placed>> g_placed;
+std::map<const AleHost*, std::deque<Placed>> g_placed;
 
 std::string err(const std::string& why) {
     JsonWriter w;
@@ -148,7 +150,7 @@ std::string no_ale(const JsonValue& st) {
     return "";
 }
 
-std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string service = req["service"], to = req["to"];
     if (service.empty()) return err("give the service the ALE call is in (service)");
     if (!ale_individual(to)) return err(kNotIndividual);
@@ -156,10 +158,15 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     if (follow_on != req.end() && follow_on->second != "voice" && follow_on->second != "data")
         return err("follow_on must be voice or data");
     if (core.emcon()) return err("EMCON is on: no ALE call is placed until it is off; nothing sent");
-    JsonValue st;
-    std::string why;
-    if (!read_status(gk, st, &why)) return err(why + "; not prepared");
-    if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    const auto amd = req.find("amd");
+    if (amd != req.end()) {
+        // Expanded-64 (MIL-STD-188-141B A.5.7.2.3, Table A-XV).
+        const auto& text = amd->second;
+        if (text.empty() || text.size() > 90 ||
+            std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < ' ' || c > '_'; }))
+            return err("amd must be 1 to 90 characters from ASCII space through underscore; nothing sent");
+        if (follow_on != req.end()) return err("amd cannot be combined with follow_on; nothing sent");
+    }
     // Each LQA option is Y or N, as the kiosk sends every flag (gale-web core/api.ts encode), or true or false.
     bool chosen[2] = {false, false};
     int n = 0;
@@ -170,11 +177,17 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         if (it->second == "Y" || it->second == "true") on = true;
         else if (it->second != "N" && it->second != "false")
             return err(std::string(option) + " must be Y or N");
-        if (on && !bool_of(*member(st, "ale"), option))
-            return err(std::string(option) + " is unavailable on this station");
     }
     const bool poll = chosen[0];
     const bool select = chosen[1];
+    if (amd != req.end() && poll) return err("amd cannot be combined with lqa_poll; nothing sent");
+    JsonValue st;
+    std::string why;
+    if (!read_status(gk, st, &why)) return err(why + "; not prepared");
+    if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    const auto& ale = *member(st, "ale");
+    if (poll && !bool_of(ale, "lqa_poll")) return err("lqa_poll is unavailable on this station");
+    if (select && !bool_of(ale, "lqa_select")) return err("lqa_select is unavailable on this station");
     if (select && !req["channel"].empty())
         return err("choose either an explicit channel or LQA selection");
     // The channel the call goes on. The operator may pick one of the service's channels (BOOK's pick; the
@@ -191,12 +204,12 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         if (!r.answered) return err(silence(r) + "; not prepared");
         if (!r.ok) return err(refusal(r, "it refused LQA selection") + "; not prepared");
         channel = str_of(r.body, "channel");
-        const auto c = core.ops() ? core.ops()->channels().by_label(channel) : std::nullopt;
+        const auto c = core.channel_plan() ? core.channel_plan()->by_label(channel) : std::nullopt;
         if (!c || c->world != service)
             return err("the LQA channel is unavailable in this service's channel plan");
         ranked = bool_of(r.body, "ranked");
     } else if (const std::string pick = no_frequency(req["channel"]); !pick.empty()) {
-        std::optional<Channel> c = core.ops() ? core.ops()->channels().by_label(pick) : std::nullopt;
+        std::optional<Channel> c = core.channel_plan() ? core.channel_plan()->by_label(pick) : std::nullopt;
         if (!c || c->world != service)
             return err("channel `" + pick + "` is not a channel of " + service + " in the channel plan; not prepared");
         channel = c->label.empty() ? c->name : c->label;
@@ -212,6 +225,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     h.item.to = to;
     h.item.channel = channel;
     if (follow_on != req.end()) h.follow_on = follow_on->second;
+    if (amd != req.end()) h.amd = amd->second;
     h.ale_lqa_poll = poll;
     int expires_s = 0;
     const std::string id = gk.hold_ale_call(h, &expires_s);
@@ -227,12 +241,14 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("lqa_ranked", ranked)
         .field("control", "local");
     if (!h.follow_on.empty()) w.field("follow_on", h.follow_on);
+    if (!h.amd.empty()) w.field("amd", h.amd).field("text", "AMD: " + h.amd);
     w.end_object().end_object();
     core.note("ALE call to " + to + " (" + service + ", " + channel + ") prepared for the operator's y");
     return w.str();
 }
 
-std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    if (req.count("amd")) return err("amd is set when preparing the ALE call");
     if (req.count("follow_on")) return err("follow_on is set when preparing the ALE call");
     const std::string id = req["prepare_id"];
     if (id.empty()) return err("give prepare_id");
@@ -252,7 +268,9 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
         .field("service", h.service)
         .field("kind", "operator")
         .field("to", h.item.to)
-        .field("channel", h.item.channel);
+        .field("channel", h.item.channel)
+        .field("confirmed", true);
+    if (!h.amd.empty()) q.field("amd", h.amd);
     if (!h.follow_on.empty()) q.field("follow_on", h.follow_on);
     if (h.ale_lqa_poll) q.field("lqa_poll", true);
     q.end_object();
@@ -383,7 +401,7 @@ void write_state(JsonWriter& w, const Placed& p, const JsonValue& st) {
         .end_object();
 }
 
-std::string calls_reply(Core& core, GaleKey& gk) {
+std::string calls_reply(AleHost& core, GaleKey& gk) {
     JsonValue st;
     std::string why;
     if (!read_status(gk, st, &why)) return err(why);
@@ -480,7 +498,7 @@ std::string calls_reply(Core& core, GaleKey& gk) {
     return w.str();
 }
 
-std::string release_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string release_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string claim = req["claim"];
     if (claim.empty()) return err("give claim");
     std::string to;
@@ -523,7 +541,7 @@ bool is_ale_call(const std::string& cmd) {
            cmd == "ale_call_release";
 }
 
-std::optional<std::string> handle_ale(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+std::optional<std::string> handle_ale(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (!is_ale_call(cmd)) return std::nullopt;
     GaleKey* gk = core.gale_key();
     if (!gk) return err(kNoController);

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core.h"
+#include "line_server.h"
 
 #include <atomic>
 #include <cstdint>
@@ -19,7 +20,7 @@ public:
     ~ApiServer();
     bool start();  // false if the port could not be opened
     void stop();
-    uint16_t port() const { return port_; }
+    uint16_t port() const { return server_.port(); }
 
     // Handles one request line from a front end and returns the reply line
     // (no newline). Every reply carries "store_mode": "real" or "training",
@@ -34,16 +35,8 @@ public:
     static std::string handle_call(Core& core, const std::string& line);
 
 private:
-    void accept_loop();
-    void client_loop(int fd);
-
     Core& core_;
-    uint16_t port_;
-    int listen_fd_ = -1;
-    std::atomic<bool> running_{false};
-    std::thread accept_;
-    std::mutex clients_mu_;
-    std::vector<std::thread> clients_;
+    LineServer server_;  // the transport (line_server.h)
 };
 
 }  // namespace pna

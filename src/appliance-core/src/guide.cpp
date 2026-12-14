@@ -1,7 +1,6 @@
 #include "guide.h"
 
-#include "compose.h"
-#include "forms.h"
+#include "frequency_text.h"
 #include "json.h"
 
 #include <algorithm>
@@ -164,7 +163,7 @@ bool parse(const std::string& text, Page& out, std::string* error) {
         return fail(error, out.id + " is made from its template: change the form or message type instead");
     if (out.title.empty()) return fail(error, "the page has no TITLE");
     if (out.kind.empty()) out.kind = out.screens.empty() ? "topic" : "screen";
-    if (compose::looks_like_frequency(text))
+    if (looks_like_frequency(text))
         return fail(error, "the page looks like it holds a frequency: name the channel by its designator instead");
     out.written = text;
     return true;
@@ -230,31 +229,6 @@ bool Library::reset(const std::string& id) {
 
 namespace {
 
-Page form_page(const forms::Template& t) {
-    Page p;
-    p.id = "FORM-" + t.id;
-    p.title = t.title;
-    p.kind = "form";
-    p.screens = {p.id};
-    p.source = "form " + t.id;
-    p.help = "Tab next field  Enter send  Esc back  ? guide";
-    std::string text = t.summary;
-    if (!t.fields.empty()) text += "\n\nWhat goes in each box:";
-    for (auto& f : t.fields) {
-        text += "\n\n" + f.label + (f.required ? " (needed)" : "") + ":";
-        if (!f.help.empty()) text += "\n" + f.help;
-        else if (!f.choices.empty()) {
-            std::string c;
-            for (auto& ch : f.choices) c += (c.empty() ? "" : ", ") + (ch.label.empty() ? ch.value : ch.label);
-            text += "\nOne of: " + c + ".";
-        }
-        if (f.secret) text += "\nNever shown again once entered.";
-    }
-    p.text = text;
-    for (auto& n : t.next) p.see.push_back("FORM-" + n);
-    return p;
-}
-
 Page type_page(const std::map<std::string, std::string>& t, const std::vector<std::map<std::string, std::string>>& fields) {
     auto at = [&](const std::string& k) {
         auto it = t.find(k);
@@ -276,7 +250,7 @@ Page type_page(const std::map<std::string, std::string>& t, const std::vector<st
         };
         text += "\n\n" + fa("label") + (fa("required") == "Y" ? " (needed)" : "") + ":";
         if (!fa("hint").empty()) text += "\n" + fa("hint");
-        if (!fa("example").empty() && !compose::looks_like_frequency(fa("example")))
+        if (!fa("example").empty() && !looks_like_frequency(fa("example")))
             text += "\nFor example: " + fa("example");
     }
     p.text = text;
@@ -287,7 +261,7 @@ Page type_page(const std::map<std::string, std::string>& t, const std::vector<st
 std::optional<Page> find(const Context& ctx, const std::string& id_in) {
     std::string id = upper(id_in);
     if (id.rfind("FORM-", 0) == 0 && ctx.forms) {
-        if (auto e = ctx.forms->get(id.substr(5))) return form_page(e->t);
+        if (auto e = ctx.forms->guide_page(id.substr(5))) return e->page;
         return std::nullopt;
     }
     if (id.rfind("TYPE-", 0) == 0 && ctx.types) {
@@ -408,7 +382,7 @@ std::optional<std::string> handle(const Context& ctx, const std::string& cmd, st
         if (ctx.pages)
             for (auto& e : ctx.pages->list()) entry(e.p, e.origin);
         if (ctx.forms)
-            for (auto& e : ctx.forms->list()) entry(form_page(e.t), e.origin);
+            for (auto& e : ctx.forms->guide_pages()) entry(e.page, e.origin);
         if (ctx.types)
             for (auto& t : ctx.types()) entry(type_page(t, {}), "built in");
         w.end_array().end_object();
@@ -446,7 +420,7 @@ std::optional<std::string> handle(const Context& ctx, const std::string& cmd, st
         if (p && ctx.pages && p->kind != "form" && p->kind != "type")
             if (auto e = ctx.pages->get(p->id)) origin = e->origin;
         if (p && p->kind == "form" && ctx.forms)
-            if (auto e = ctx.forms->get(p->id.substr(5))) origin = e->origin;
+            if (auto e = ctx.forms->guide_page(p->id.substr(5))) origin = e->origin;
         JsonWriter w;
         if (!p) {
             // No page yet: the main screen's, so ? never leads nowhere.

@@ -2,7 +2,7 @@
 
 #include "services.h"
 
-#include "compose.h"
+#include "frequency_text.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -43,7 +43,7 @@ bool valid_designator(const std::string& s) {
         if (std::isalpha(static_cast<unsigned char>(c))) letter = true;
         else if (!std::isdigit(static_cast<unsigned char>(c)) && c != '-') return false;
     }
-    return letter && !compose::looks_like_frequency(s);
+    return letter && !looks_like_frequency(s);
 }
 
 bool valid_channel_label(const std::string& s) {
@@ -54,7 +54,7 @@ bool valid_channel_label(const std::string& s) {
         else if (!std::isdigit(static_cast<unsigned char>(c)) && c != '-' && c != '/' && c != '.' && c != '_')
             return false;
     }
-    return letter && !compose::looks_like_frequency(s);
+    return letter && !looks_like_frequency(s);
 }
 
 int64_t parse_frequency(const std::string& raw, const std::string& unit_hint) {
@@ -162,7 +162,7 @@ static bool check(Channel& c, std::string* error) {
         if (error) *error = "designator: 1 to 12 letters, digits or -, with a letter (CH01, P1)";
         return false;
     }
-    if (compose::looks_like_frequency(c.use)) c.use.clear();
+    if (looks_like_frequency(c.use)) c.use.clear();
     if (c.use.size() > 40) c.use.resize(40);
     if (c.ant_rx < 0 || c.ant_rx > 2 || c.ant_tx < 0 || c.ant_tx > 2) {
         if (error) *error = "channel " + c.name + ": the tuner antenna is 1 or 2";

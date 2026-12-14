@@ -28,6 +28,73 @@ shell.
 Needs a C++17 compiler, CMake, SQLite3, OpenSSL 3 (libcrypto) and python3
 (for the stand-ins).
 
+## The ALE side alone: `pna_ale`
+
+The ALE side of the core is a static library of its own, `pna_ale`, for a
+terminal with no message core. It holds the JSON and settings code, the
+station controller's caller (gale-key), the channel labels, the ALE, keying,
+step and audio-level API calls and a line server for them (`AleApi`), the
+guide's page library and the help runner's question. It has no message store,
+compose, ACP 126/127/201, received, BBS, forms engine, route, codress, bundle
+or parts code, and needs no SQLite, OpenSSL, zlib or expat. The API calls reach the station
+only through the small `AleHost` interface (`src/ale_host.h`); `Core`
+implements it in `pna_core`, which links `pna_ale`, and a terminal supplies its
+own. Build the library alone, from a checkout or a submodule:
+
+    cmake -S . -B build-ale -DPNA_ALE_ONLY=ON && cmake --build build-ale && (cd build-ale && ctest)
+
+That configures only `pna_ale` (it looks for none of the core's libraries) and
+its test; link `pna_ale` from your own target (it exports its include
+directory, `src/`). With `-DPNA_ALE_ONLY=ON` left off, the full build above
+makes `pna_ale` too, and `pna_core` links it. `test_ale_only` links `pna_ale`
+and nothing else, and serves ALE calls with no `Core`; CMake refuses to
+configure if `PNA_ALE_SOURCES` lists a messaging source.
+
+The screen's web port is in `pna_ale` too (`src/web_server.h`), with no
+OpenSSL (the handshake's SHA-1 and base64 are `src/sha1.h`). It serves a
+static directory on 127.0.0.1 and a WebSocket at `/ws` (docs/api.md, "Web
+port"), and answers each frame with a handler of your own:
+
+    #include "web_server.h"
+    #include "ale_api.h"
+
+    // host: your AleHost (ale_host.h); the web root is a directory of files.
+    pna::WebServer web(port, "/path/to/screen",
+                       [&host](const std::string& line) { return pna::AleApi::handle(host, line); });
+    if (!web.start()) { /* the port could not be opened */ }
+
+The constructor is `WebServer(uint16_t port, std::string root,
+WebServer::Handler handler)`, and `Handler` is
+`std::function<std::string(const std::string& request_line)>`: one request
+object in, one reply object out. The server takes a frame's `rid` out before
+the call and puts it back into the reply. Any function of that shape works;
+`AleApi::handle` is the ALE side's own. `test_ale_only` does the handshake and
+a call over TCP.
+
+### The calls `AleApi::handle(AleHost&, line)` answers
+
+A host with no message core overrides only what it has (its `station()`,
+`gale_key()`, `services()`, `channel_plan()`, `tuner()`, `link_monitor()` and
+`note()` are the ones that matter); every other `AleHost` method answers as a
+station with no messages: zero counts, an empty log, no routing. Read the
+station file with `read_config`, hand its arguments to `settings::args_map` and
+`settings::init` (with `Start.config`), and call
+`sv::set_paths(sv::paths_from_settings())` so the radio side finds its files.
+
+| Calls | Entry point | AleHost methods used |
+| --- | --- | --- |
+| `ale_call_*` | `handle_ale` | `gale_key`, `emcon`, `note`, `channel_plan` |
+| `key_*`, `standing_*` | `handle_key` | `gale_key`, `emcon`, `note`, `channel_plan`, `gale_key_fitted`, `radio_channel`, `answer_bursts`; `key_item`, `claim_key`, `unclaim_key`, `y_unanswered` and `route_refusal` refuse or do nothing with no messages |
+| `step`, `step_*` | `handle_steps` | `gale_key`, `station`, `emcon`, `note` |
+| `audio_status`, `audio_set` | `handle_audio` | `gale_key` |
+| `channels_list`, `channels_get_full`, `channel_put`, `channel_remove`, `channels_reload` | `handle_channels` | `channel_plan`, `gale_key`, `services`, `note`; with no controller, `channels_reload` reads the plan file again |
+| `scanner_*`, `heard_stations`, `word_feed`, `rx_log`, `receivers_status`, `captures_list`, `capture_audio`, `station_health`, `identity_get`, `identity_set` | `sv::handle` | `services`, `link_monitor`, `gale_key`, `channel_plan`, `service_on`, `station`; `identity_get` with no service tables answers the station call and the `own-address` file |
+| `tuner_*` | `handle_tuner` | `tuner`, `channel_plan`, `emcon` |
+| `status` | `status_reply` | `status_head`, `cap_sources`, `keyed_bursts_last_hour`, `advisor_name`, `duty_view`, `services`, `services_on`, `gale_key`, `link_monitor`, `tuner`, `channel_plan` |
+| `emcon`, `rx_raw`, `station_log`, `voice_audio`, `setup_status`, `setup_station` | `handle_station` | `emcon`, `set_emcon`, `raw_rx_tail`, `station_log`, `log_now`, `reception_block`, `gale_key`, `station` |
+| `settings_list`, `settings_set`, `settings_reset`, `keying_settings` | `settings::handle` | none |
+| `guide_*`, `help_ask` | `handle_help` | `guide_dir`, `station`, `status_head`, `services_on`, `emcon`, `gale_key` |
+
 ## Run one station on greybeard-ale
 
     appliance-core --station A --tx-mode 600S --captures /path/to/captures --db-dir ./data

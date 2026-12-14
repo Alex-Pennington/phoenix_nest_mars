@@ -1,6 +1,6 @@
 #include "api_steps.h"
 
-#include "core.h"
+#include "ale_host.h"
 #include "gale_key.h"
 #include "json.h"
 
@@ -183,7 +183,7 @@ std::string no_steps(const std::string& why) {
     return w.str();
 }
 
-std::string steps_reply(Core& core, GaleKey& gk) {
+std::string steps_reply(AleHost& core, GaleKey& gk) {
     GaleKeyReply r = gk.ask_within("{\"cmd\":\"steps\"}", kStepsReadMs);
     if (!r.answered) return no_steps(silence_error(r));
     if (!r.ok) return refused(r, core.station(), "it refused steps, and gave no reason");
@@ -199,7 +199,7 @@ constexpr const char* kNoItem =
     "the bench item fields (item_*) are not taken here: sweeps and stairs are the engineering kiosk's; "
     "nothing sent";
 
-std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     for (auto& [k, v] : req)
         if (k.rfind("item_", 0) == 0) return err(kNoItem);
     const std::string step = req["step"];
@@ -285,7 +285,7 @@ std::string prepare_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     return w.str();
 }
 
-std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string id = req["prepare_id"];
     if (id.empty()) return err("give prepare_id");
     // The core never makes up a Y: confirm goes as the operator gave it.
@@ -351,7 +351,7 @@ std::string confirm_reply(Core& core, GaleKey& gk, std::map<std::string, std::st
     return w.str();
 }
 
-std::string cancel_reply(Core& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+std::string cancel_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string id = req["prepare_id"];
     if (id.empty()) return err("give prepare_id");
     const GaleKey::StepDrop d = gk.cancel_step(id);
@@ -391,7 +391,7 @@ bool is_step_call(const std::string& cmd) {
     return cmd == "steps" || cmd == "step_prepare" || cmd == "step_confirm" || cmd == "step_cancel";
 }
 
-std::optional<std::string> handle_steps(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+std::optional<std::string> handle_steps(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (!is_step_call(cmd)) return std::nullopt;
     GaleKey* gk = core.gale_key();
     if (!gk) return cmd == "steps" ? no_steps(kNoController) : err(kNoController);

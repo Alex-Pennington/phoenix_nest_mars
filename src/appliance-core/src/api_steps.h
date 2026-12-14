@@ -10,10 +10,10 @@
 #include <string>
 
 namespace pna {
-class Core;
+class AleHost;
 
 // The reply for a step call, or nullopt when `cmd` isn't one.
-std::optional<std::string> handle_steps(Core& core, const std::string& cmd, std::map<std::string, std::string>& req);
+std::optional<std::string> handle_steps(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req);
 
 // A step call: steps, step_prepare, step_confirm or step_cancel.
 bool is_step_call(const std::string& cmd);

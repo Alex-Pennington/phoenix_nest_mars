@@ -60,37 +60,6 @@ std::string quoted(const std::string& s) { return "\"" + json_escape(s) + "\""; 
 
 }  // namespace
 
-std::string json_text(const JsonValue& v) {
-    switch (v.type) {
-        case JsonValue::Type::Null: return "null";
-        case JsonValue::Type::Bool: return v.b ? "true" : "false";
-        case JsonValue::Type::Number: {
-            if (std::isfinite(v.n) && std::fabs(v.n) < 9007199254740992.0 && v.n == std::floor(v.n))
-                return std::to_string(static_cast<long long>(v.n));
-            if (!std::isfinite(v.n)) return "null";
-            char b[40];
-            std::snprintf(b, sizeof b, "%.17g", v.n);
-            return b;
-        }
-        case JsonValue::Type::String: return quoted(v.s);
-        case JsonValue::Type::Array: {
-            std::string s = "[";
-            for (size_t i = 0; i < v.arr.size(); ++i) s += (i ? "," : "") + json_text(v.arr[i]);
-            return s + "]";
-        }
-        case JsonValue::Type::Object: {
-            std::string s = "{";
-            bool first = true;
-            for (auto& [k, x] : v.obj) {
-                s += (first ? "" : ",") + quoted(k) + ":" + json_text(x);
-                first = false;
-            }
-            return s + "}";
-        }
-    }
-    return "null";
-}
-
 TunerReply parse_tuner_reply(const std::string& line) {
     JsonValue v;
     if (!parse_json(line, v) || !v.is_object()) return bad_line("malformed", "the tuner daemon's reply isn't a JSON object");

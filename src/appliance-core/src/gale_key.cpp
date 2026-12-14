@@ -1,6 +1,6 @@
 #include "gale_key.h"
 
-#include "compose.h"
+#include "frequency_text.h"
 #include "frame.h"
 #include "s5066.h"
 #include "s5066_client.h"
@@ -231,7 +231,7 @@ std::string no_frequency(const std::string& text) {
         if (j - i >= 6 && (i == 0 || !joins(s[i - 1])) && (j == s.size() || !joins(s[j]))) hz = true;
         i = j;
     }
-    if (hz || compose::looks_like_frequency(s)) return "(gale-key's text named a frequency; not shown)";
+    if (hz || looks_like_frequency(s)) return "(gale-key's text named a frequency; not shown)";
     return text;
 }
 

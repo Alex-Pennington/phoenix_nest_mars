@@ -402,12 +402,16 @@ std::string settings_set(std::map<std::string, std::string>& req, int64_t now, b
     bool keys_made = false;
     std::string fingerprint;
     if (r->key == "station" && now_v != old && !now_v.empty()) {
-        station::Identity id;
-        if (!first_start::station_keys(g_start.db_dir, now_v, now, id, &keys_made, &err)) {
-            g_start = before;
-            return error_reply(err);
+        // A host with no station keys (the ALE side alone) sets the call only.
+        if (g_start.keys) {
+            first_start::Keys k;
+            if (!g_start.keys(g_start.db_dir, now_v, now, &k, &err)) {
+                g_start = before;
+                return error_reply(err);
+            }
+            keys_made = k.made;
+            fingerprint = k.fingerprint;
         }
-        fingerprint = station::fingerprint(station::card_of(id));
     }
     if (!save_operator_locked(&err)) {
         g_start = before;

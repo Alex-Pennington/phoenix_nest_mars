@@ -1,12 +1,9 @@
 #include "api_key.h"
 
-#include "core.h"
+#include "ale_host.h"
+#include "channels.h"
 #include "gale_key.h"
 #include "json.h"
-#include "ops.h"
-#include "route.h"
-#include "station_view.h"
-#include "tuner.h"
 
 #include <filesystem>
 
@@ -34,11 +31,17 @@ void write_reply(JsonWriter& w, const GaleKeyReply& r) {
             .end_object();
 }
 
+std::string fitted_why(AleHost& core) {
+    std::string why;
+    core.gale_key_fitted(&why);
+    return why;
+}
+
 bool is_y(const std::string& v) { return v == "Y" || v == "y"; }
 
 }  // namespace
 
-void write_keying(JsonWriter& w, Core& core) {
+void write_keying(JsonWriter& w, AleHost& core) {
     GaleKey* gk = core.gale_key();
     w.begin_object("keying");
     if (!gk) {
@@ -46,7 +49,7 @@ void write_keying(JsonWriter& w, Core& core) {
             .field("gale_key", "none")
             .field("gale_key_fitted", false)
             .field("fitted", false)
-            .field("gale_key_why", sv::gale_key_fitted(core).why)
+            .field("gale_key_why", fitted_why(core))
             .field("why", "no station controller is set up for this station: nothing is keyed");
         w.begin_array("standing").end_array().field("held", 0);
         w.field("answers_written", static_cast<long long>(core.answer_bursts())).end_object();
@@ -65,10 +68,11 @@ void write_keying(JsonWriter& w, Core& core) {
     }
     // gale_key (one release) is the controller's state: the core never reaches
     // gale-key. Where the radio table keys no radio by gale-key, none is fitted.
-    const sv::Fitted gf = sv::gale_key_fitted(core);
-    w.field("controller", state).field("gale_key", gf.fitted ? state : std::string("none"));
-    w.field("gale_key_fitted", gf.fitted).field("fitted", gf.fitted);
-    if (!gf.fitted) w.field("gale_key_why", gf.why);
+    std::string fitted_why_text;
+    const bool fitted = core.gale_key_fitted(&fitted_why_text);
+    w.field("controller", state).field("gale_key", fitted ? state : std::string("none"));
+    w.field("gale_key_fitted", fitted).field("fitted", fitted);
+    if (!fitted) w.field("gale_key_why", fitted_why_text);
     w.field("socket", where).field("why", no_frequency(why));
     w.begin_array("standing");
     for (auto& m : gk->standing()) w.field("", m);
@@ -106,15 +110,15 @@ void write_keying(JsonWriter& w, Core& core) {
     w.field("answers_written", static_cast<long long>(core.answer_bursts())).end_object();
 }
 
-void write_radio_channel(JsonWriter& w, const char* key, Core& core) {
+void write_radio_channel(JsonWriter& w, const char* key, AleHost& core) {
     // The controller's report of the radio's channel and its service; no
     // longer a label the core was told (docs/api.md, status).
     RadioReport rc = core.radio_channel();
     w.begin_object(key);
     if (rc.known && !rc.label.empty()) {
         std::string service = rc.service;
-        if (service.empty() && core.ops())
-            if (auto c = core.ops()->channels().get(rc.label)) service = c->world;
+        if (service.empty() && core.channel_plan())
+            if (auto c = core.channel_plan()->get(rc.label)) service = c->world;
         w.field("label", rc.label);
         if (service.empty()) w.field_null("service").field_null("world");
         else w.field("service", service).field("world", service);
@@ -126,7 +130,7 @@ void write_radio_channel(JsonWriter& w, const char* key, Core& core) {
     w.field("source", "controller").end_object();
 }
 
-std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::map<std::string, std::string>& req) {
+std::optional<std::string> handle_key(AleHost& core, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (cmd != "key_prepare" && cmd != "standing_prepare" && cmd != "key_confirm" && cmd != "key_cancel" &&
         cmd != "standing_off" && cmd != "key_status")
         return std::nullopt;
@@ -148,9 +152,10 @@ std::optional<std::string> handle_key(Core& core, const std::string& cmd, std::m
             JsonValue cf;
             parse_json(p.confirm, cf);
             const JsonValue* ch = cf.get("channel");
-            if (Route rt = core.route_for(it.service, it.to, ch ? ch->s : std::string()); !rt.ok) {
+            if (const std::string refusal = core.route_refusal(it.service, it.to, ch ? ch->s : std::string());
+                !refusal.empty()) {
                 gk->cancel(p.prepare_id, false);  // never shown: no n to undo
-                return err("not keyed: " + rt.refusal);
+                return err("not keyed: " + refusal);
             }
         }
         JsonWriter w;

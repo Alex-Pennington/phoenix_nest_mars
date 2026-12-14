@@ -3,6 +3,8 @@
 #include "api_key.h"
 #include "api_roundtrip.h"
 #include "api_ale.h"
+#include "api_station.h"
+#include "store_mode.h"
 #include "api_steps.h"
 #include "api_audio.h"
 #include "api_inbox.h"
@@ -67,40 +69,6 @@ int voice_clip_limit(const Core& core, const std::string& service) {
     const auto* keyer = core.gale_key();
     const auto* sis = keyer ? keyer->sis() : nullptr;
     return sis ? std::min<int>(sis->bound_mtu(service, false), kMaxBody) : 0;
-}
-
-void write_link(JsonWriter& w, const CoreStatus& s, Core& core) {
-    const LinkState& l = s.link;
-    // A station with no scanner fitted says so (station_view.h, Fitted).
-    const sv::Fitted sf = sv::scanner_fitted(core);
-    w.begin_object("link")
-        .field("fitted", sf.fitted);
-    if (!sf.fitted) w.field("why", sf.why);
-    w
-        .field("gate", s.link_gate)
-        .field("held", s.held_for_link)
-        .field("source", l.socket.empty() ? std::string() : std::string("ale-scan"))
-        .field("socket", l.socket)
-        .field("reachable", l.reachable)
-        .field("error", l.reachable ? std::string() : l.error)
-        .field("polled_at", l.polled_at)
-        .field("scanner", l.scanner)
-        .field("plan", l.plan)
-        .field("engine", l.engine)
-        .field("clock", l.clock)
-        .field("last_wwv_at", l.last_wwv_at)
-        .field("clock_note", clock_note(l, static_cast<long long>(std::time(nullptr))))
-        .field("hold_window", l.hold_window)
-        .field("links_reported", l.links_reported)
-        .field("links_note", l.socket.empty() ? std::string()
-                             : !l.reachable ? std::string("no link data: greybeard-ale's scanner isn't answering")
-                             : !l.links_reported ? std::string("no link data from greybeard-ale yet")
-                             : std::string())
-        .begin_array("stations");
-    for (auto& st : l.links)
-        w.begin_object().field("station", st.station).field("state", st.state).field("since", st.since)
-            .field("up", st.up()).end_object();
-    w.end_array().end_object();
 }
 
 void write_message(JsonWriter& w, Core& core, const Message& m, bool waiting_for_link = false) {
@@ -2772,72 +2740,14 @@ void write_training(JsonWriter& w, Core& core, const std::shared_ptr<Training>& 
 
 }  // namespace
 
-ApiServer::ApiServer(Core& core, uint16_t port) : core_(core), port_(port) {}
+ApiServer::ApiServer(Core& core, uint16_t port)
+    : core_(core), server_([&core](const std::string& line) { return handle(core, line); }, port) {}
 
 ApiServer::~ApiServer() { stop(); }
 
-bool ApiServer::start() {
-    listen_fd_ = tcp_listen_local(port_);
-    if (listen_fd_ < 0) return false;
-    running_ = true;
-    accept_ = std::thread([this] { accept_loop(); });
-    return true;
-}
+bool ApiServer::start() { return server_.start(); }
 
-void ApiServer::stop() {
-    if (!running_.exchange(false)) return;
-    if (accept_.joinable()) accept_.join();
-    close_fd(listen_fd_);
-    std::lock_guard<std::mutex> g(clients_mu_);
-    for (auto& t : clients_)
-        if (t.joinable()) t.join();
-    clients_.clear();
-}
-
-void ApiServer::accept_loop() {
-    while (running_) {
-        if (wait_readable(listen_fd_, 200) != 1) continue;
-        int fd = accept(listen_fd_, nullptr, nullptr);
-        if (fd < 0) continue;
-        std::lock_guard<std::mutex> g(clients_mu_);
-        clients_.emplace_back([this, fd] { client_loop(fd); });
-    }
-}
-
-void ApiServer::client_loop(int fd) {
-    KeyConnection conn;  // y dialogs opened here are dropped when it closes (gale_key.h)
-    std::string buf;
-    while (running_) {
-        int r = wait_readable(fd, 200);
-        if (r < 0) break;
-        if (r == 0) continue;
-        if (read_some(fd, buf) <= 0) break;
-        if (buf.size() > 65536) {
-            send_all(fd, error_reply("request too long") + "\n");
-            break;
-        }
-        size_t nl;
-        bool ok = true;
-        while ((nl = buf.find('\n')) != std::string::npos) {
-            std::string line = buf.substr(0, nl);
-            buf.erase(0, nl + 1);
-            if (line.find_first_not_of(" \r\t") == std::string::npos) continue;
-            if (!send_all(fd, handle(core_, line) + "\n")) {
-                ok = false;
-                break;
-            }
-        }
-        if (!ok) break;
-    }
-    close_fd(fd);
-}
-
-// The store a reply came from, put last in it (ok stays first).
-static std::string with_store_mode(const std::string& reply, const char* mode) {
-    if (reply.size() < 2 || reply[0] != '{' || reply.back() != '}') return reply;
-    std::string f = std::string("\"store_mode\":\"") + mode + "\"";
-    return reply == "{}" ? "{" + f + "}" : reply.substr(0, reply.size() - 1) + "," + f + "}";
-}
+void ApiServer::stop() { server_.stop(); }
 
 std::string ApiServer::handle(Core& core, const std::string& line) {
     std::map<std::string, std::string> req;
@@ -2851,18 +2761,7 @@ std::string ApiServer::handle(Core& core, const std::string& line) {
     if (!toggle && it != req.end() && !it->second.empty()) {
         if (it->second != "real" && it->second != "training")
             return with_store_mode(error_reply("expect_store is real or training"), mode);
-        if (it->second != mode) {
-            JsonWriter w;
-            w.begin_object()
-                .field("ok", false)
-                .field("error", std::string("training is ") + (std::string(mode) == "training" ? "on" : "off") +
-                                    " now, so this was answered from the " + mode +
-                                    " store: nothing was done. Look again and send it once more.")
-                .field("store_mismatch", true)
-                .field("expected", it->second)
-                .end_object();
-            return with_store_mode(w.str(), mode);
-        }
+        if (it->second != mode) return store_mismatch_reply(it->second, mode);
     }
     // The stamp is for this check only: no call sees it. Handlers that take
     // every field they're sent (bbs_set's settings, a compose draft's fields)
@@ -2931,17 +2830,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     // First start's question, asked of the running station (docs/api.md,
     // "First start"): the call is set, so no setup. The real box, training
     // or not.
-    if (cmd == "setup_status") {
-        JsonWriter w;
-        w.begin_object()
-            .field("ok", true)
-            .field("setup_needed", false)
-            .field("call", core.station())
-            .field("next", "The call is set. The station is running.")
-            .end_object();
-        return w.str();
-    }
-    if (cmd == "setup_station") return error_reply("this box's call is already set to " + core.station());
+    if (cmd == "setup_status" || cmd == "setup_station") return *handle_station(core, cmd, req);
 
     // Training: turned on and off here, on the real station.
     if (cmd == "training" || cmd == "training_status") {
@@ -3033,186 +2922,7 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     // the word feed, station health, captures and heard stations.
     if (auto r = sv::handle(core, cmd, req)) return *r;
 
-    if (cmd == "status") {
-        CoreStatus s = core.status();
-        JsonWriter w;
-        w.begin_object()
-            .field("ok", true)
-            .field("station", s.station)
-            .field("modem", s.modem)
-            .field("modem_ready", s.modem_ready)
-            .field("modem_busy", s.modem_busy)
-            .field("sending", s.sending)
-            .field("queued", s.counts.queued)
-            .field("sent", s.counts.sent)
-            .field("delivered", s.counts.delivered)
-            .field("acked", s.counts.acked)
-            .field("failed", s.counts.failed)
-            .field("received", s.counts.received)
-            .field("unacked", s.counts.unacked)
-            .field("held", s.counts.held)
-            .field("cancelled", s.counts.cancelled)
-            .field("overheard", s.counts.overheard)
-            .field("garbled", s.counts.garbled)
-            .field("unverified", s.counts.unverified)
-            .field("written", s.counts.written)
-            // Transport: unacked stays the Data link count (docs/api.md, status).
-            .field("receipted", s.counts.receipted)
-            .field("unacked_not_receipted", s.counts.unacked_not_receipted)
-            .field("emcon", s.emcon)
-            .field("acks_waiting", s.acks_waiting)
-            .field("frames_dropped", static_cast<long long>(s.frames_dropped));
-        // The per-hour airtime cap, for the status strip: every source of
-        // transmissions the operator didn't press for one by one, in one
-        // number. Each source keeps its own rolling hour:
-        //   parts_resend  the resend queue (parts_resend_per_hour; 0: no cap)
-        //   bbs_auto      machine mode's automatic sends (auto_per_hour);
-        //                 counted in the total only while machine mode is on
-        //   keyed         every burst the station controller reported keyed
-        //                 (operator's, automatic, ACKs, orderwires), against
-        //                 the keys_per_hour of each service on this station;
-        //                 listed only on a station with a controller. It
-        //                 bounds the total: no automatic send goes once the
-        //                 controller's count is used up.
-        // used counts each send once, whichever sources count it. resets_at:
-        // when the oldest counted send ages out and room opens again (0 when
-        // nothing counts). per_hour 0 with room -1: no cap.
-        {
-            struct Src {
-                std::string name;
-                bool active;
-                int cap;  // -1: no cap
-                int used;
-                int64_t oldest;
-                int room;  // -1: from cap - used
-            };
-            std::vector<Src> srcs;
-            std::set<std::string> sent_ids;  // every send counted, once
-            int64_t oldest = 0;
-            const int64_t t = now_utc();
-            const int pc = core.parts_resend_per_hour();
-            const int pu = resends_near(core.part_asks(), t, &oldest, &sent_ids);
-            srcs.push_back({"parts_resend", true, pc > 0 ? pc : -1, pu, oldest, -1});
-            bbs::Engine& be = bbs::engine(core);
-            const bbs::Settings bs = be.settings();
-            srcs.push_back({"bbs_auto", bs.machine_mode, std::max(0, bs.auto_per_hour), be.auto_sent_last_hour(),
-                            be.auto_oldest_last_hour(), -1});
-            if (bs.machine_mode)
-                for (auto& id : be.auto_ids_last_hour()) sent_ids.insert(id);
-            const bool has_keyed = core.gale_key() != nullptr;
-            if (has_keyed) {
-                // Per service, as the controller counts: room is what is left
-                // of each service's keys_per_hour, added up. A key of a
-                // service not on this station counts in used only.
-                std::map<std::string, int> per_service;
-                int kc = 0, ku = 0, kroom = 0;
-                int64_t ko = 0;
-                for (auto& k : core.keyed_last_hour()) {
-                    ++ku;
-                    ++per_service[k.service];
-                    ko = ko ? std::min(ko, k.at) : k.at;
-                    sent_ids.insert(k.msg_id.empty() ? "burst:" + k.burst : k.msg_id);
-                }
-                if (const Services* sv = core.services())
-                    for (auto& name : core.services_on())
-                        if (const Service* x = sv->find(name); x && x->transmit) {
-                            const int c = std::max(0, x->keys_per_hour);
-                            kc += c;
-                            kroom += std::max(0, c - per_service[name]);
-                        }
-                srcs.push_back({"keyed", true, kc, ku, ko, kroom});
-            }
-            int per = 0, room = 0;
-            bool uncapped = false;
-            int64_t resets = 0;
-            for (auto& x : srcs) {
-                if (!x.active || x.name == "keyed") continue;
-                if (x.cap < 0) uncapped = true;
-                else {
-                    per += x.cap;
-                    room += std::max(0, x.cap - x.used);
-                }
-            }
-            if (has_keyed) {
-                const Src& k = srcs.back();
-                per = uncapped ? k.cap : std::min(per, k.cap);
-                room = uncapped ? k.room : std::min(room, k.room);
-                uncapped = false;
-            }
-            for (auto& x : srcs)
-                if (x.used > 0 && x.oldest > 0)
-                    resets = resets ? std::min(resets, x.oldest + 3600) : x.oldest + 3600;
-            auto src_room = [](const Src& x) {
-                return x.room >= 0 ? x.room : x.cap < 0 ? -1 : std::max(0, x.cap - x.used);
-            };
-            w.begin_object("cap")
-                .field("per_hour", uncapped ? 0 : per)
-                .field("used", static_cast<int>(sent_ids.size()))
-                .field("room", uncapped ? -1 : room)
-                .field("resets_at", static_cast<long long>(resets));
-            w.begin_array("covers");
-            for (auto& x : srcs) w.field("", x.name);
-            w.end_array().begin_array("sources");
-            for (auto& x : srcs)
-                w.begin_object()
-                    .field("source", x.name)
-                    .field("active", x.active)
-                    .field("per_hour", x.cap < 0 ? 0 : x.cap)
-                    .field("used", x.used)
-                    .field("room", src_room(x))
-                    .field("resets_at", static_cast<long long>(x.used > 0 && x.oldest > 0 ? x.oldest + 3600 : 0))
-                    .end_object();
-            w.end_array().end_object();
-        }
-        auto adv = compose::advisor();
-        w.field("advisor", adv ? adv->name() : std::string());
-        // The service tables are a test stand's (--services-unlocked), not root's.
-        w.field("services_unlocked", core.services() ? core.services()->unlocked() : false);
-        // Link state from greybeard-ale (link_monitor.h); "link": null with no source.
-        write_link(w, s, core);
-        // Whether the station has a clock source at all (station_health says what set it).
-        {
-            const sv::Fitted cf = sv::clock_fitted(core);
-            w.begin_object("clock").field("fitted", cf.fitted);
-            if (!cf.fitted) w.field("why", cf.why);
-            w.end_object();
-        }
-        // gale-key (gale_key.h): answering or not and why, standing modes on.
-        write_keying(w, core);
-        // The radio's current channel, as tuner_channel last set it (no frequency).
-        write_radio_channel(w, "radio_channel", core);
-        // The tuner daemon's status block, passed through unchanged: channel
-        // {ant_rx, ant_tx, recalled_on}, contract_rev, relays.antenna, ...
-        // Left out when no tuner is set up or nothing answers.
-        if (TunerKeying* tk = core.tuner()) {
-            std::string tb = tk->status_block();
-            if (!tb.empty()) w.raw("tuner", tb);
-        }
-        if (Ops* ops = core.ops()) {
-            auto d = ops->duty_current();
-            std::string net = ops->current_net();
-            w.field("on_duty", d ? d->op : std::string()).field("net", net);
-            // The scheduled net that matters now: one due or open first, else the next.
-            auto next = ops->sched_upcoming(1);
-            if (next.empty()) {
-                w.field_null("next_net");
-            } else {
-                auto& n = next[0];
-                w.begin_object("next_net")
-                    .field("name", n.sched.name)
-                    .field("state", n.state)
-                    .field("start", static_cast<long long>(n.start))
-                    .field("end", static_cast<long long>(n.end))
-                    .field("net", n.net)
-                    .end_object();
-            }
-        } else {
-            // No station book: the fields gale-web reads are still there.
-            w.field("on_duty", std::string()).field("net", std::string()).field_null("next_net");
-        }
-        w.end_object();
-        return w.str();
-    }
+    if (auto r = handle_station(core, cmd, req)) return *r;
 
     if (cmd == "send") {
         std::string prec = req.count("prec") ? req["prec"] : "R";
@@ -3298,41 +3008,6 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         return response.begin_object().field("ok", true).field("id", id).end_object().str();
     }
 
-    if (cmd == "voice_audio") {
-        auto source = core.reception(req["id"]);
-        auto* controller = core.gale_key();
-        JsonValue report;
-        if (!controller || !source || !parse_json(source->block, report))
-            return error_reply("no live speech for this message");
-        const auto* voice = report.get("voice");
-        const auto* service = report.get("service");
-        const auto* boot = voice ? voice->get("boot") : nullptr;
-        const auto* seq = voice ? voice->get("seq") : nullptr;
-        if (!boot || boot->type != JsonValue::Type::String || !seq || seq->type != JsonValue::Type::Number ||
-            !service || service->type != JsonValue::Type::String)
-            return error_reply("no live speech for this message");
-        int start, count;
-        try {
-            size_t n;
-            start = std::stoi(req["from_sample"], &n);
-            if (n != req["from_sample"].size()) return error_reply("invalid speech sample range");
-            count = std::stoi(req["max_samples"], &n);
-            if (n != req["max_samples"].size() || start < 0 || count < 1 || count > 16000)
-                return error_reply("invalid speech sample range");
-        } catch (const std::exception&) {
-            return error_reply("invalid speech sample range");
-        }
-        JsonWriter request;
-        request.begin_object().field("cmd", "voice_audio").field("service", service->s).field("boot", boot->s)
-            .raw("seq", json_text(*seq)).field("from_sample", start).field("max_samples", count).end_object();
-        auto reply = controller->ask_within(request.str(), kControllerTimeoutMs);
-        if (!reply.ok) return error_reply(reply.reason.empty() ? "live speech could not be read" : no_frequency(reply.reason));
-        JsonWriter response;
-        response.begin_object().field("ok", true);
-        for (const char* key : {"pcm", "rate", "channels", "seconds", "next_sample", "done"})
-            if (auto value = reply.body.get(key)) response.raw(key, json_text(*value));
-        return response.end_object().str();
-    }
     if (cmd == "get") {
         auto m = core.get(req["id"]);
         if (!m) return error_reply("no message with that id");
@@ -3379,13 +3054,6 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
         if (!core.orderwire(req["to"], req["text"], &err, req["service"])) return error_reply(err);
         JsonWriter w;
         w.begin_object().field("ok", true).end_object();
-        return w.str();
-    }
-    if (cmd == "rx_raw") {
-        size_t limit = 4000;
-        if (req.count("limit")) limit = static_cast<size_t>(std::max(1, std::min(200000, std::atoi(req["limit"].c_str()))));
-        JsonWriter w;
-        w.begin_object().field("ok", true).field("text", core.raw_rx_tail(limit)).end_object();
         return w.str();
     }
     if (cmd == "overdue") {
@@ -3501,15 +3169,6 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     if (cmd == "compose_advise") return compose_advise(core, req);
 
     // The operator's hand on the queue, EMCON and link formats (docs/api.md).
-    if (cmd == "emcon") {
-        const std::string v = req["on"];
-        if (v == "Y" || v == "y" || v == "on" || v == "1") core.set_emcon(true);
-        else if (v == "N" || v == "n" || v == "off" || v == "0") core.set_emcon(false);
-        else if (!v.empty()) return error_reply("on must be Y or N");
-        JsonWriter w;
-        w.begin_object().field("ok", true).field("emcon", core.emcon()).end_object();
-        return w.str();
-    }
     if (cmd == "cancel" || cmd == "hold" || cmd == "release" || cmd == "requeue") {
         const std::string id = req["id"];
         if (id.empty()) return error_reply("give the message id");
@@ -3723,6 +3382,86 @@ std::string ApiServer::handle_call(Core& core, const std::string& line) {
     return error_reply(
         "unknown cmd; use status, services_list, key_prepare, standing_prepare, key_confirm, key_cancel, standing_off, key_status, steps, step_prepare, step_confirm, step_cancel, roundtrip_status, roundtrip_start, scanner_status, scanner_hold, scanner_release, scanner_record, scanner_plan, scanner_trim, audio_status, audio_set, receivers_status, rx_log, word_feed, identity_get, identity_set, settings_list, settings_set, settings_reset, keying_settings, station_health, captures_list, capture_audio, heard_stations, setup_status, tuner_status, tuner_channel, send, list, get, queue, log, emcon, cancel, hold, release, requeue, link_format, orderwire, rx_raw, overdue, send_file, get_file, send_acp127, send_acp126, send_chat, parse_acp127, "
         "parse_traffic, compose_templates, compose_form, compose_check, compose_send, compose_advise, key_import, keys_list, key_zeroize, key_open, cipher_status, cipher_install, cipher_remove, station_card, station_backup, station_restore, card_import, cards_list, card_check, card_send, net_tape, tape_seal, or the book's calls (docs/api.md): book_*, net_*, sched_*, duty_*, log_add, station_log, report_monthly");
+}
+
+// What `status` asks of the message side (AleHost; the reply is api_station.cpp's).
+StatusHead Core::status_head() {
+    const CoreStatus s = status();
+    StatusHead h;
+    h.station = s.station;
+    h.modem = s.modem;
+    h.sending = s.sending;
+    h.modem_ready = s.modem_ready;
+    h.modem_busy = s.modem_busy;
+    h.emcon = s.emcon;
+    h.link_gate = s.link_gate;
+    h.queued = s.counts.queued;
+    h.sent = s.counts.sent;
+    h.delivered = s.counts.delivered;
+    h.acked = s.counts.acked;
+    h.failed = s.counts.failed;
+    h.received = s.counts.received;
+    h.unacked = s.counts.unacked;
+    h.held = s.counts.held;
+    h.cancelled = s.counts.cancelled;
+    h.overheard = s.counts.overheard;
+    h.garbled = s.counts.garbled;
+    h.unverified = s.counts.unverified;
+    h.written = s.counts.written;
+    h.receipted = s.counts.receipted;
+    h.unacked_not_receipted = s.counts.unacked_not_receipted;
+    h.acks_waiting = s.acks_waiting;
+    h.held_for_link = s.held_for_link;
+    h.frames_dropped = static_cast<long long>(s.frames_dropped);
+    h.link = s.link;
+    return h;
+}
+
+// The cap's sources that are the message core's: the parts resend queue, and
+// the BBS's automatic sends (counted in the total only while machine mode is on).
+void Core::cap_sources(std::vector<CapSource>& srcs, std::set<std::string>& sent_ids) {
+    int64_t oldest = 0;
+    const int64_t t = now_utc();
+    const int pc = parts_resend_per_hour();
+    const int pu = resends_near(part_asks(), t, &oldest, &sent_ids);
+    srcs.push_back({"parts_resend", true, pc > 0 ? pc : -1, pu, oldest, -1});
+    bbs::Engine& be = bbs::engine(*this);
+    const bbs::Settings bs = be.settings();
+    srcs.push_back({"bbs_auto", bs.machine_mode, std::max(0, bs.auto_per_hour), be.auto_sent_last_hour(),
+                    be.auto_oldest_last_hour(), -1});
+    if (bs.machine_mode)
+        for (auto& id : be.auto_ids_last_hour()) sent_ids.insert(id);
+}
+
+std::vector<KeyedBurst> Core::keyed_bursts_last_hour() {
+    std::vector<KeyedBurst> out;
+    for (auto& k : keyed_last_hour()) out.push_back({k.burst, k.msg_id, k.service, k.at});
+    return out;
+}
+
+std::string Core::advisor_name() {
+    auto adv = compose::advisor();
+    return adv ? adv->name() : std::string();
+}
+
+DutyView Core::duty_view() {
+    DutyView v;
+    if (Ops* o = ops()) {
+        auto d = o->duty_current();
+        v.on_duty = d ? d->op : std::string();
+        v.net = o->current_net();
+        auto next = o->sched_upcoming(1);
+        if (!next.empty()) {
+            auto& n = next[0];
+            v.has_next = true;
+            v.next_name = n.sched.name;
+            v.next_state = n.state;
+            v.next_start = static_cast<long long>(n.start);
+            v.next_end = static_cast<long long>(n.end);
+            v.next_net = n.net;
+        }
+    }
+    return v;
 }
 
 }  // namespace pna
