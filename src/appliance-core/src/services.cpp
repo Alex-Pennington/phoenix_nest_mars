@@ -1,6 +1,8 @@
 #include "services.h"
 
+#ifdef PNA_WITH_MESSAGING
 #include "compose.h"
+#endif
 #include "json.h"
 
 #include <algorithm>
@@ -151,13 +153,15 @@ bool check_one(const JsonValue& v, K kind, const std::string& name, std::string*
     case K::Ranges: ok = is_ranges(v); break;
     case K::RangesOrNull: ok = v.type == JsonValue::Type::Null || is_ranges(v); break;
     case K::Formats:
+#ifdef PNA_WITH_MESSAGING
         if (!is_str_list(v)) break;
         for (const auto& item : v.arr)
             if (!compose::find_procedure(item.s)) {
                 if (why) *why = name + " contains an unknown format id";
                 return false;
             }
-        return true;
+#endif
+        return true;  // ALE-only terminals ignore messages.formats.
     case K::StationId:
         if (v.type == JsonValue::Type::Null) return true;
         if (!v.is_object()) break;
@@ -260,7 +264,9 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.display_name = v.get("display_name")->s;
     s.worked = v.get("worked")->b;
     s.transmit = v.get("transmit")->b;
+#ifdef PNA_WITH_MESSAGING
     if (const auto* formats = msgs.get("formats")) s.formats = strs(*formats);
+#endif
     s.encryption = msgs.get("encryption")->b;
     s.automatic_modes = strs(*msgs.get("automatic_modes"));
     s.station_id = keying.get("station_id")->type != JsonValue::Type::Null;

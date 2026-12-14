@@ -160,7 +160,10 @@ endforeach()
 file(WRITE ${PNA_SAMPLES_CPP}.new "// Made by CMake from tests/fixtures/mars-samples*/*.txt. Don't edit.\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/training.h\"\nnamespace pna {\nconst std::vector<std::pair<std::string, std::string>>& training_samples() {\n    static const std::vector<std::pair<std::string, std::string>> t = {\n${_pna_samples_body}    };\n    return t;\n}\n}  // namespace pna\n")
 configure_file(${PNA_SAMPLES_CPP}.new ${PNA_SAMPLES_CPP} COPYONLY)
 
+# Compile the service parser with procedure validation for full-core callers.
+# pna_core precedes pna_ale on the link line, so its parser satisfies their calls.
 add_library(pna_core STATIC
+  src/services.cpp
   src/store.cpp
   src/loopback_modem.cpp
   src/core.cpp
@@ -201,6 +204,7 @@ add_library(pna_core STATIC
   modules/pna_aes.cpp
   src/forms_guide.cpp
   src/first_start_core.cpp)
+target_compile_definitions(pna_core PRIVATE PNA_WITH_MESSAGING)
 target_link_libraries(pna_core PUBLIC pna_ale SQLite::SQLite3 Threads::Threads OpenSSL::Crypto ZLIB::ZLIB EXPAT::EXPAT ${CMAKE_DL_LIBS})
 
 # Our own cipher as a loadable module (docs/cipher-slot.md), to prove the

@@ -241,8 +241,14 @@ int main() {
         std::ifstream in(std::string(PNA_SOURCE_DIR) + "/tests/fixtures/services/" + name + ".json");
         tables[name] = std::string(std::istreambuf_iterator<char>(in), {});
     }
+    // ALE terminals can load a table even when they do not know its procedures.
+    auto& amateur = tables["amateur"];
+    const std::string group = R"("messages": {)";
+    const auto pos = amateur.find(group);
+    CHECK(pos != std::string::npos);
+    if (pos != std::string::npos) amateur.insert(pos + group.size(), R"("formats":["UNKNOWN"],)");
     std::shared_ptr<const Services> svc(Services::from_texts({{"amateur", tables["amateur"]}, {"mars", tables["mars"]}}, nullptr));
-    CHECK(svc != nullptr);
+    CHECK(svc && svc->valid("amateur") && !svc->find("amateur")->formats);
     Terminal host(gk, svc, (dir / "plan.channels").string());
 
     gk->set_clock([&now] { return now; });

@@ -333,6 +333,12 @@ static std::shared_ptr<Services> tables() {
         return with(R"("messages": {)", R"("messages": {"formats": )" + list + ",");
     };
     CHECK(!s->find("amateur")->formats);
+    // The full parser must consult the procedure registry even for a well-typed list.
+    Service parsed;
+    std::string reason;
+    CHECK(parse_service_table("amateur", formats(R"(["PLAIN"])"), parsed, &reason));
+    CHECK(!parse_service_table("amateur", formats(R"(["PLAIN","UNKNOWN"])"), parsed, &reason));
+    CHECK(reason == "messages.formats contains an unknown format id");
     for (const char* bad : {"7", "[1]", R"(["PLAIN","UNKNOWN"])"}) {
         why.clear();
         x = Services::from_texts({{"amateur", formats(bad)}}, &why);
