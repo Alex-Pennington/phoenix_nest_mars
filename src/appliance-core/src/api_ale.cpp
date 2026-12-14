@@ -5,6 +5,7 @@
 #include "gale_key.h"
 #include "json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -157,10 +158,15 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
     if (follow_on != req.end() && follow_on->second != "voice" && follow_on->second != "data")
         return err("follow_on must be voice or data");
     if (core.emcon()) return err("EMCON is on: no ALE call is placed until it is off; nothing sent");
-    JsonValue st;
-    std::string why;
-    if (!read_status(gk, st, &why)) return err(why + "; not prepared");
-    if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    const auto amd = req.find("amd");
+    if (amd != req.end()) {
+        // Expanded-64 (MIL-STD-188-141B A.5.7.2.3, Table A-XV).
+        const auto& text = amd->second;
+        if (text.empty() || text.size() > 90 ||
+            std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < ' ' || c > '_'; }))
+            return err("amd must be 1 to 90 characters from ASCII space through underscore; nothing sent");
+        if (follow_on != req.end()) return err("amd cannot be combined with follow_on; nothing sent");
+    }
     // Each LQA option is Y or N, as the kiosk sends every flag (gale-web core/api.ts encode), or true or false.
     bool chosen[2] = {false, false};
     int n = 0;
@@ -171,11 +177,17 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
         if (it->second == "Y" || it->second == "true") on = true;
         else if (it->second != "N" && it->second != "false")
             return err(std::string(option) + " must be Y or N");
-        if (on && !bool_of(*member(st, "ale"), option))
-            return err(std::string(option) + " is unavailable on this station");
     }
     const bool poll = chosen[0];
     const bool select = chosen[1];
+    if (amd != req.end() && poll) return err("amd cannot be combined with lqa_poll; nothing sent");
+    JsonValue st;
+    std::string why;
+    if (!read_status(gk, st, &why)) return err(why + "; not prepared");
+    if (why = no_ale(st); !why.empty()) return err(why + "; not prepared");
+    const auto& ale = *member(st, "ale");
+    if (poll && !bool_of(ale, "lqa_poll")) return err("lqa_poll is unavailable on this station");
+    if (select && !bool_of(ale, "lqa_select")) return err("lqa_select is unavailable on this station");
     if (select && !req["channel"].empty())
         return err("choose either an explicit channel or LQA selection");
     // The channel the call goes on. The operator may pick one of the service's channels (BOOK's pick; the
@@ -213,6 +225,7 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
     h.item.to = to;
     h.item.channel = channel;
     if (follow_on != req.end()) h.follow_on = follow_on->second;
+    if (amd != req.end()) h.amd = amd->second;
     h.ale_lqa_poll = poll;
     int expires_s = 0;
     const std::string id = gk.hold_ale_call(h, &expires_s);
@@ -228,12 +241,14 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
         .field("lqa_ranked", ranked)
         .field("control", "local");
     if (!h.follow_on.empty()) w.field("follow_on", h.follow_on);
+    if (!h.amd.empty()) w.field("amd", h.amd).field("text", "AMD: " + h.amd);
     w.end_object().end_object();
     core.note("ALE call to " + to + " (" + service + ", " + channel + ") prepared for the operator's y");
     return w.str();
 }
 
 std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
+    if (req.count("amd")) return err("amd is set when preparing the ALE call");
     if (req.count("follow_on")) return err("follow_on is set when preparing the ALE call");
     const std::string id = req["prepare_id"];
     if (id.empty()) return err("give prepare_id");
@@ -253,7 +268,9 @@ std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
         .field("service", h.service)
         .field("kind", "operator")
         .field("to", h.item.to)
-        .field("channel", h.item.channel);
+        .field("channel", h.item.channel)
+        .field("confirmed", true);
+    if (!h.amd.empty()) q.field("amd", h.amd);
     if (!h.follow_on.empty()) q.field("follow_on", h.follow_on);
     if (h.ale_lqa_poll) q.field("lqa_poll", true);
     q.end_object();
