@@ -104,9 +104,9 @@ phoenix-nest-mars/
 
 ## License
 
-Components have varying licenses:
-- CP/SMLinux: Based on GPL sources from MARS community
-- Propagation: MIT
+This repository is licensed under the [GNU General Public License v3 (GPLv3)](LICENSE).
+
+CP uses Qt under the [GNU Lesser General Public License v3 (LGPLv3)](src/cp/LGPLv3.pdf).
 
 ## Contributing
 
