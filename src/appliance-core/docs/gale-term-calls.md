@@ -23,7 +23,7 @@ each call is in docs/api.md; this file is the checklist to build against.
 |---|---|---|---|
 | Call sign on line 1 | `status` | — | `station` |
 | Status strip, line 25 | `status` | — | `queued`, `sending`, `failed`, `unacked`, `held`, `emcon`, `link.gate`, `link.stations[]` (`station`, `state`) |
-| Send counts on the strip | `status` | — | `cap.per_hour`, `cap.used`, `cap.room` (-1: no cap), `cap.resets_at`, `cap.sources[]` (`source`, `active`, `per_hour`, `used`, `room`, `resets_at`) |
+| Send counts on the strip | `status` | — | `usage.used`, `usage.covers[]`, `usage.sources[]` (`source`, `active`, `used`) |
 | TRAINING banner | `training_status` | — | `on`, `since`, `samples`, `practice_station` |
 | EMCON on/off (confirm, default No) | `emcon` | `on` Y/N | `emcon` |
 
@@ -193,7 +193,7 @@ on yet. Nothing is purged unless the operator runs it.
 
 | Key | Call | Request | Reply |
 |---|---|---|---|
-| Open, redraw after every send | `parts_queue` | `limit` | `summary` (line 3), `sends`, `stations`, `per_hour`, `sent_last_hour`, `room` (-1: no cap), `emcon`, `rows[]` (`request`, `message`, `kind`, `tag`, `title`, `station`, `parts`, `asked`, `age_s`, `state`), `flagged[]`, `held[]`, `unchecked`, `not_ours` |
+| Open, redraw after every send | `parts_queue` | `limit` | `summary` (line 3), `sends`, `stations`, `sent_last_hour`, `emcon`, `rows[]` (`request`, `message`, `kind`, `tag`, `title`, `station`, `parts`, `asked`, `age_s`, `state`), `flagged[]`, `held[]`, `unchecked`, `not_ours` |
 | Enter | → MSG-VIEW with `get` `id` = the row's `message` | | |
 | `s` send the row (confirm, default No, keyboard `y` only; Now or Next net) | `parts_queue_send` | `request`, `when` "NOW" or "NET", `net` | `request`, `sent[]` (`id`, `tag`, `part`, `to`, `stations`), `sends`, `stations`, `held`, `failed[]`, `left` |
 | `d` drop the row (confirm, default No) | `parts_queue_drop` | `request` | `request`, `station`, `dropped` |

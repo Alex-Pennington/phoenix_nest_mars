@@ -279,9 +279,9 @@ practice", and nothing is written.
 "queued":0,"sent":0,"acked":0,"failed":0,"received":0,"unacked":0,"held":0,"cancelled":0,
 "overheard":0,"garbled":0,"acks_waiting":0,"frames_dropped":0,"emcon":false,
 "receipted":0,"unacked_not_receipted":0,
-"cap":{"per_hour":0,"used":0,"room":-1,"resets_at":0,"covers":["parts_resend","bbs_auto"],
-"sources":[{"source":"parts_resend","active":true,"per_hour":0,"used":0,"room":-1,"resets_at":0},
-{"source":"bbs_auto","active":false,"per_hour":0,"used":0,"room":-1,"resets_at":0}]},"advisor":""}`
+"usage":{"used":0,"covers":["parts_resend","bbs_auto"],
+"sources":[{"source":"parts_resend","active":true,"used":0},
+{"source":"bbs_auto","active":false,"used":0}]},"advisor":""}`
 
 `unacked`, `held`, `cancelled`, `overheard`, `garbled` and `emcon` are
 explained under "Working with MSC stations" below.
@@ -296,21 +296,17 @@ Transport ("A receipt back: `receipted`", under `list, get`):
 - `unacked_not_receipted`: `unacked` messages with no receipt back. This is
   the count an operator acts on. A next-hop receipt stops retries of that copy.
 
-`cap` reports usage over the last hour. The total and every source always
-report unlimited airtime with `per_hour` 0 and `room` -1. The core omits
-`keying.key_cap` even if a controller supplies it.
-
-`covers` lists the sources. Each entry in `sources` reports its own `used`
-count and whether it is active.
+`usage` counts the sends of the last rolling hour, for a status strip. The core
+sets no limit on airtime or on the number of sends, and nothing gates on these
+counts. `covers` lists the sources. Each entry in `sources` reports its own
+`used` count and whether it is active:
 
 - `parts_resend` counts each pooled resend once.
 - `bbs_auto` counts automatic BBS sends and is active in machine mode.
-- `keyed` counts each burst reported keyed by a connected controller once.
+- `keyed` counts each burst a connected controller reported keyed, once.
 
-The total `used` counts distinct sends across active sources. A message
-reported by multiple sources counts once. `resets_at` is the Unix time when
-the oldest reported event leaves the rolling hour, or zero for no events.
-These statistics never delay a send.
+The total `used` counts distinct sends across the active sources. A message
+reported by more than one source counts once.
 
 `advisor` names the helper plugged in with `--advisor`, or is empty.
 
@@ -2537,9 +2533,8 @@ A tape or bundle over 6000 bytes goes as numbered, signed parts
   `resent` (each `part` and `id`), `not_found` and `failed`.
 - `parts_queue`: the resend queue, pooled. Returns `summary` (one line for the
   operator), `sends`, `stations`, `items` (each `kind`, `tag`, `part`, `to`:
-  a station or `ALL` when several asked, and `asked_by`), `flagged` (always empty
-  for compatibility), `held` (each `id`, `tag`, `part`, `goes_at`), `unchecked`,
-  `not_ours`, `per_hour` (0), `sent_last_hour`, `room` (-1), `emcon`,
+  a station or `ALL` when several asked, and `asked_by`), `held` (each `id`, `tag`, `part`, `goes_at`), `unchecked`,
+  `not_ours`, `sent_last_hour`, `emcon`,
   and `rows` for the RESENDS screen, one per
   request a station sent (signed, for parts this station sent it), at most
   `limit` (default 100), open ones first. Each has `request`, `message` (the

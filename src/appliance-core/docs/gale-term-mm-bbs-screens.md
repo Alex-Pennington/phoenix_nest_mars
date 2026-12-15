@@ -141,7 +141,7 @@ Keys: Up/Down move, Enter opens the message (`message`) in MSG-VIEW.
 `s` sends the selected row (confirm, default No, keyboard `y` only; the panel offers Now or Next net slot).
 `d` drops the selected row (confirm, default No).
 `A` shows the send count and sends all eligible parts after keyboard confirmation with `y`.
-The status strip shows the rolling send count (`status.cap.used`).
+The status strip shows the rolling send count (`status.usage.used`).
 Every send goes through `parts_queue_send`: it obeys EMCON and stays on the pinned transmit
 route; in training mode it goes only to the practice store. A send answers every station that asked for the same part
 (pooling), so one `s` can clear other rows too: redraw from `parts_queue` after each send.

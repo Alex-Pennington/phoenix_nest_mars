@@ -243,7 +243,7 @@ public:
     std::vector<PartAsk> part_asks(const std::string& state = "");  // one state, or all
 
     // Bursts the station controller (or gale-key) reported keyed, for the
-    // status strip's hourly usage (docs/api.md, status `cap`, source `keyed`).
+    // status strip's hourly usage (docs/api.md, status `usage`, source `keyed`).
     // One row per burst file name; a second result for the same burst is not
     // counted again. msg_id is "" for an ACK or orderwire, service "" when the
     // burst was no longer known. Rows older than a day are dropped.

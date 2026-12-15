@@ -177,7 +177,7 @@ public:
     // AleHost: what `status`, voice_audio, station_log and the guide ask of the
     // message side (api_server.cpp, core.cpp, api_guide.cpp).
     StatusHead status_head() override;
-    void cap_sources(std::vector<CapSource>& sources, std::set<std::string>& sent_ids) override;
+    void usage_sources(std::vector<UsageSource>& sources, std::set<std::string>& sent_ids) override;
     std::vector<KeyedBurst> keyed_bursts_last_hour() override;
     std::string advisor_name() override;
     DutyView duty_view() override;

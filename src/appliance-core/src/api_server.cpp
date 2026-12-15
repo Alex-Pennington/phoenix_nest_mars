@@ -1680,7 +1680,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
                 for (auto& st : g.stations) w.field("", st);
                 w.end_array().end_object();
             }
-            w.end_array().begin_array("flagged");
             w.end_array().begin_array("held");
             std::set<std::string> seen;
             for (auto& a : core.part_asks())
@@ -1699,7 +1698,7 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
             JsonWriter w;
             w.begin_object().field("ok", true);
             write_queue(w, groups);
-            w.field("per_hour", 0).field("sent_last_hour", resends_near(asks, now, nullptr)).field("room", -1);
+            w.field("sent_last_hour", resends_near(asks, now, nullptr));
             w.field("emcon", core.emcon());
             int lim = 100;
             if (!req["limit"].empty()) lim = std::atoi(req["limit"].c_str());
@@ -3380,15 +3379,13 @@ StatusHead Core::status_head() {
 }
 
 // Report rolling send counts for the status strip.
-void Core::cap_sources(std::vector<CapSource>& srcs, std::set<std::string>& sent_ids) {
-    int64_t oldest = 0;
+void Core::usage_sources(std::vector<UsageSource>& srcs, std::set<std::string>& sent_ids) {
     const int64_t t = now_utc();
-    const int pu = resends_near(part_asks(), t, &oldest, &sent_ids);
-    srcs.push_back({"parts_resend", true, pu, oldest});
+    const int pu = resends_near(part_asks(), t, nullptr, &sent_ids);
+    srcs.push_back({"parts_resend", true, pu});
     bbs::Engine& be = bbs::engine(*this);
     const bbs::Settings bs = be.settings();
-    srcs.push_back({"bbs_auto", bs.machine_mode, be.auto_sent_last_hour(),
-                    be.auto_oldest_last_hour()});
+    srcs.push_back({"bbs_auto", bs.machine_mode, be.auto_sent_last_hour()});
     if (bs.machine_mode)
         for (auto& id : be.auto_ids_last_hour()) sent_ids.insert(id);
 }

@@ -35,12 +35,11 @@ struct StatusHead {
     LinkState link;  // socket empty: no link source
 };
 
-// Rolling usage for one source in status.cap.
-struct CapSource {
+// Rolling count of sends for one source in status.usage.
+struct UsageSource {
     std::string name;
     bool active = true;
     int used = 0;
-    int64_t oldest = 0;
 };
 
 // A burst the controller reported keyed in the last hour.
@@ -131,7 +130,7 @@ public:
     // with no message core has none of.
     virtual StatusHead status_head();
     // Usage sources other than the controller's keys, and the ids they counted.
-    virtual void cap_sources(std::vector<CapSource>& sources, std::set<std::string>& sent_ids) {
+    virtual void usage_sources(std::vector<UsageSource>& sources, std::set<std::string>& sent_ids) {
         (void)sources;
         (void)sent_ids;
     }

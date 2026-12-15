@@ -102,42 +102,26 @@ std::string status_reply(AleHost& host) {
         .field("emcon", s.emcon)
         .field("acks_waiting", s.acks_waiting)
         .field("frames_dropped", s.frames_dropped);
-    // Keep the unlimited status contract and report rolling usage only.
+    // Sends counted over the rolling last hour, for the status strip. Counts
+    // only: nothing gates on them.
     {
-        std::vector<CapSource> srcs;
+        std::vector<UsageSource> srcs;
         std::set<std::string> sent_ids;  // every send counted, once
-        host.cap_sources(srcs, sent_ids);
+        host.usage_sources(srcs, sent_ids);
         if (host.gale_key()) {
             int ku = 0;
-            int64_t ko = 0;
             for (auto& k : host.keyed_bursts_last_hour()) {
                 ++ku;
-                ko = ko ? std::min(ko, k.at) : k.at;
                 sent_ids.insert(k.msg_id.empty() ? "burst:" + k.burst : k.msg_id);
             }
-            srcs.push_back({"keyed", true, ku, ko});
+            srcs.push_back({"keyed", true, ku});
         }
-        int64_t resets = 0;
-        for (auto& x : srcs)
-            if (x.used > 0 && x.oldest > 0)
-                resets = resets ? std::min(resets, x.oldest + 3600) : x.oldest + 3600;
-        w.begin_object("cap")
-            .field("per_hour", 0)
-            .field("used", static_cast<int>(sent_ids.size()))
-            .field("room", -1)
-            .field("resets_at", static_cast<long long>(resets));
+        w.begin_object("usage").field("used", static_cast<int>(sent_ids.size()));
         w.begin_array("covers");
         for (auto& x : srcs) w.field("", x.name);
         w.end_array().begin_array("sources");
         for (auto& x : srcs)
-            w.begin_object()
-                .field("source", x.name)
-                .field("active", x.active)
-                .field("per_hour", 0)
-                .field("used", x.used)
-                .field("room", -1)
-                .field("resets_at", static_cast<long long>(x.used > 0 && x.oldest > 0 ? x.oldest + 3600 : 0))
-                .end_object();
+            w.begin_object().field("source", x.name).field("active", x.active).field("used", x.used).end_object();
         w.end_array().end_object();
     }
     w.field("advisor", host.advisor_name());

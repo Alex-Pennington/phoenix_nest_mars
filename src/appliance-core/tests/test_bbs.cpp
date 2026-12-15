@@ -377,11 +377,17 @@ int main() {
     // Automatic sends continue past the former default of twelve.
     {
         JsonValue st = call(a, {{"cmd", "status"}});
-        const JsonValue* cap = st.get("cap");
-        CHECK(cap && num(*cap, "used") == used && num(*cap, "per_hour") == 0 && num(*cap, "room") == -1 && num(*cap, "resets_at") > 0);
+        const JsonValue* usage = st.get("usage");
+        CHECK(usage && num(*usage, "used") == used && used > 12);
+        // Status carries counts only: no cap, room or per-hour figure anywhere in it.
+        const std::string text = ApiServer::handle(a, R"({"cmd":"status"})");
+        CHECK(!st.get("cap") && text.find("per_hour") == std::string::npos && text.find("\"room\"") == std::string::npos);
     }
     r = call(a, {{"cmd", "bbs_get"}});
-    CHECK(flag(r, "auto_send"));
+    CHECK(flag(r, "auto_send") && !r.get("auto_per_hour") && !r.get("data_rate_bps") && !r.get("duty_s"));
+    // The retired limit settings are refused, and change nothing.
+    for (const char* k : {"auto_per_hour", "data_rate_bps", "duty_s"}) CHECK(!ok(call(a, {{"cmd", "bbs_set"}, {k, "1"}})));
+    CHECK(flag(call(a, {{"cmd", "bbs_get"}}), "auto_send"));
     CHECK(!b.submit("AAM499", 'R', chat("AAM499-CM", "AAR9AA", "VER"), &e, SendOpts::in("mars")).empty());
     settle();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));

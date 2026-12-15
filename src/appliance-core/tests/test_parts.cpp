@@ -633,7 +633,7 @@ static void rally(const fs::path& dir) {
     // Pooled: 21 asks for 25 parts are 7 sends. Parts 2 and 3 of the bundle
     // go once each, to the whole net; the tape parts go to their members.
     r = call(*A.core, {{"cmd", "parts_queue"}});
-    CHECK(ok(r) && num(r, "sends") == 7 && num(r, "stations") == 20 && arr(r, "flagged").empty());
+    CHECK(ok(r) && num(r, "sends") == 7 && num(r, "stations") == 20 && !r.get("flagged"));
     CHECK(str(r, "summary").find("7 sends for 20 stations") != std::string::npos);
     int to_all = 0;
     for (auto& it : arr(r, "items")) {
@@ -711,7 +711,7 @@ static void rally(const fs::path& dir) {
     }
     ask(X, A, "tape");
     r = call(*A.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 1 && num(r, "sent_last_hour") > 12 && num(r, "room") == -1);
+    CHECK(num(r, "sends") == 1 && num(r, "sent_last_hour") > 12 && !r.get("room"));
     const std::string repeat = str(first(arr(r, "rows")), "request");
     CHECK(str(first(arr(r, "rows")), "state") == "WAIT");
     {
@@ -735,7 +735,7 @@ static void rally(const fs::path& dir) {
     }
     CHECK(ok(form(*A.core, "PARTS_REPEAT", {{"id", repeat}})));
     CHECK(wait_for([&] { return arr(call(*X.core, {{"cmd", "parts_list"}}), "sets").empty(); }));
-    CHECK(arr(call(*A.core, {{"cmd", "parts_queue"}}), "flagged").empty());
+    CHECK(!call(*A.core, {{"cmd", "parts_queue"}}).get("flagged"));
 
     for (auto& m : M) m.core->stop();
     A.core->stop();
@@ -798,7 +798,7 @@ static void pacing(const fs::path& dir) {
     CHECK(wait_for([&] { return num(waiting(*D.core), "have") == of - 3; }));
     ask(D, C, "tape");
     r = call(*C.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 3 && num(r, "room") == -1 && num(r, "per_hour") == 0);
+    CHECK(num(r, "sends") == 3 && !r.get("room") && !r.get("per_hour") && !r.get("flagged"));
     // RESENDS: one row for D's ask, the three parts, ready to go.
     CHECK(arr(r, "rows").size() == 1);
     const std::string rq = str(first(arr(r, "rows")), "request");
@@ -811,22 +811,22 @@ static void pacing(const fs::path& dir) {
     // The status strip's cap: nothing counted yet.
     r = call(*C.core, {{"cmd", "status"}});
     CHECK(!yes(r, "emcon"));
-    CHECK(num(sub(r, "cap"), "per_hour") == 0 && num(sub(r, "cap"), "used") == 0 &&
-          num(sub(r, "cap"), "room") == -1 && num(sub(r, "cap"), "resets_at") == 0);
+    CHECK(!r.get("cap") && num(sub(r, "usage"), "used") == 0 && !sub(r, "usage").get("per_hour") &&
+          !sub(r, "usage").get("room"));
     // Both sources are named even with machine mode off.
-    CHECK(arr(sub(r, "cap"), "covers").size() == 2 && arr(sub(r, "cap"), "sources").size() == 2);
-    CHECK(str(first(arr(sub(r, "cap"), "sources")), "source") == "parts_resend" &&
-          str(arr(sub(r, "cap"), "sources")[1], "source") == "bbs_auto" &&
-          !yes(arr(sub(r, "cap"), "sources")[1], "active"));
+    CHECK(arr(sub(r, "usage"), "covers").size() == 2 && arr(sub(r, "usage"), "sources").size() == 2);
+    CHECK(str(first(arr(sub(r, "usage"), "sources")), "source") == "parts_resend" &&
+          str(arr(sub(r, "usage"), "sources")[1], "source") == "bbs_auto" &&
+          !yes(arr(sub(r, "usage"), "sources")[1], "active"));
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "Y"}})));
     CHECK(str(first(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")), "state") == "HELD-EMCON");
     CHECK(!ok(call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}})));
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "N"}})));
-    // Machine mode leaves both sources unlimited.
+    // Machine mode makes both sources active; neither carries a limit.
     CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "true"}})));
     JsonValue st = call(*C.core, {{"cmd", "status"}});
-    for (auto& source : arr(sub(st, "cap"), "sources")) {
-        CHECK(yes(source, "active") && num(source, "per_hour") == 0 && num(source, "room") == -1);
+    for (auto& source : arr(sub(st, "usage"), "sources")) {
+        CHECK(yes(source, "active") && !source.get("per_hour") && !source.get("room"));
     }
     CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "false"}})));
     // The rest waits for the evening net, three hours on: held till then.

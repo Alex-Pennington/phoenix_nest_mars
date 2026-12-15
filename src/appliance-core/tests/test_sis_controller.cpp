@@ -70,7 +70,7 @@ static long long num(const JsonValue& v, const char* k) {
     const JsonValue* x = v.is_object() ? v.get(k) : nullptr;
     return x && x->type == JsonValue::Type::Number ? static_cast<long long>(x->n) : -999;
 }
-// status.cap's source `name`, or null when it is not listed.
+// status.usage's source `name`, or null when it is not listed.
 static JsonValue cap_source(const JsonValue& cap, const std::string& name) {
     const JsonValue* a = cap.is_object() ? cap.get("sources") : nullptr;
     if (a && a->is_array())
@@ -674,12 +674,11 @@ int main() {
         // ---- the status strip's usage counts the controller's keys: two keyed
         //      (one in each service), the refused one not.
         {
-            JsonValue cap = sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap");
+            JsonValue cap = sub(parsed(call(*s.core, {{"cmd", "status"}})), "usage");
             JsonValue k = cap_source(cap, "keyed");
             if (num(k, "used") != 2) std::cout << "  cap: " << call(*s.core, {{"cmd", "status"}}) << "\n";
-            CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 0 && num(k, "room") == -1);
-            CHECK(num(k, "resets_at") > 0);
-            CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 0 && num(cap, "room") == -1);
+            CHECK(flag(k, "active") && num(k, "used") == 2 && !k.get("per_hour") && !k.get("room"));
+            CHECK(num(cap, "used") == 2 && !cap.get("per_hour") && !cap.get("room"));
         }
 
         // ---- ARQ while the controller's status.linked says it for the message's station: mode 1, client
@@ -1011,8 +1010,8 @@ int main() {
             CHECK(has(s.events_text(), "its status gave no result within 1 s"));
             CHECK(s.gk->unsettled() == 0);
             // The usage count holds across the restarts: keyed, slow and down were keyed.
-            JsonValue k = cap_source(sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap"), "keyed");
-            CHECK(num(k, "used") == 3 && num(k, "room") == -1);
+            JsonValue k = cap_source(sub(parsed(call(*s.core, {{"cmd", "status"}})), "usage"), "keyed");
+            CHECK(num(k, "used") == 3 && !k.get("room"));
         }
         CHECK(f2.count_reqs() == 0);  // nothing went down a second time
         f2.stop();

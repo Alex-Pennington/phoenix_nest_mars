@@ -716,13 +716,6 @@ int Engine::auto_sent_last_hour() {
     return s.step() ? static_cast<int>(s.i64(0)) : 0;
 }
 
-int64_t Engine::auto_oldest_last_hour() {
-    std::lock_guard<std::recursive_mutex> g(mu_);
-    Stmt s(db_, "SELECT MIN(at) FROM bbs_auto WHERE at > ?");
-    s.bind(1, clock_() - 3600);
-    return s.step() ? s.i64(0) : 0;
-}
-
 std::vector<std::string> Engine::auto_ids_last_hour() {
     std::lock_guard<std::recursive_mutex> g(mu_);
     Stmt s(db_, "SELECT msg_id FROM bbs_auto WHERE at > ?");

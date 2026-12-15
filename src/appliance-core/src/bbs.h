@@ -165,8 +165,6 @@ public:
 
     // Automatic sends in the last hour, and what the gate says now.
     int auto_sent_last_hour();
-    // When the oldest of those went (unix seconds), 0 when none.
-    int64_t auto_oldest_last_hour();
     // The message ids of those sends, so the status strip counts a send once
     // when the station controller's key of it counts too.
     std::vector<std::string> auto_ids_last_hour();
