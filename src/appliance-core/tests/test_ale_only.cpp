@@ -127,6 +127,81 @@ void call_checks(AleHost& host, FakeController& controller, double& now) {
     }
 }
 
+// Collective calls (#63; MIL-STD-188-141B Appendix A, docs/api.md "ALE calls"). Every accepted form is prepared,
+// confirmed and claimed with `to` as given and its `call`; an option that does not apply to the call is refused at the
+// prepare, and the controller is asked nothing.
+void collective_checks(AleHost& host, FakeController& controller, double& now) {
+    auto& requests = controller.requests;
+    auto prepare = [&](const std::string& to, const std::string& options) {
+        return parsed(AleApi::handle(host, R"({"cmd":"ale_call_prepare","service":"amateur","to":")" + to + R"(")" +
+                                               options + "}"));
+    };
+    auto error_has = [](const JsonValue& v, const char* what) {
+        const JsonValue* e = v.get("error");
+        return !ok_of(v) && e && e->s.find(what) != std::string::npos;
+    };
+    struct Form {
+        const char* to;
+        const char* call;
+    };
+    for (const Form& f : {Form{"BOB,EDGAR,SAMUEL", "group"}, {"K1,ABCDEFGHIJKLMNO", "group"}, {"@?@", "allcall"},
+                          {"@A@", "allcall"}, {"@A@,@B@", "allcall"}, {"@@?", "anycall"}, {"@@A", "anycall"},
+                          {"@AB", "anycall"}, {"@@A,@B7", "anycall"}}) {
+        for (bool with_amd : {false, true}) {
+            requests.clear();
+            auto v = prepare(f.to, with_amd ? R"(,"amd":"QST")" : "");
+            const JsonValue* dialog = v.get("confirm");
+            CHECK(ok_of(v) && dialog && v.get("prepare_id"));
+            if (!dialog || !v.get("prepare_id")) continue;
+            CHECK(dialog->get("to") && dialog->get("to")->s == f.to);
+            CHECK(dialog->get("call") && dialog->get("call")->s == f.call);
+            CHECK(with_amd == (dialog->get("amd") != nullptr));
+            now += 1;
+            auto y = parsed(AleApi::handle(host, R"({"cmd":"ale_call_confirm","prepare_id":")" + v.get("prepare_id")->s +
+                                                     R"(","confirm":"Y"})"));
+            CHECK(ok_of(y) && y.get("call") && y.get("call")->s == f.call && y.get("to") && y.get("to")->s == f.to);
+            const std::string claim = std::string(R"({"cmd":"claim","owner":"core","service":"amateur","kind":"operator",)"
+                                                  R"("to":")") + f.to + R"(","channel":"CH1","confirmed":true)" +
+                                      (with_amd ? R"(,"amd":"QST")" : "") + R"(,"call":")" + f.call + R"("})";
+            CHECK(requests.size() == 2 && requests.back() == claim);
+            if (requests.size() == 2 && requests.back() != claim) std::printf("claim: %s\n", requests.back().c_str());
+        }
+    }
+    // The options that do not apply to a collective call: refused before the controller is asked anything.
+    struct Refused {
+        const char* to;
+        const char* options;
+        const char* why;
+    };
+    requests.clear();
+    for (const Refused& r :
+         {Refused{"BOB,EDGAR", R"(,"follow_on":"voice")", "A.5.8.1.4.3"},  // AQC-ALE has no group call
+          {"@?@", R"(,"follow_on":"data")", "A.5.5.4.4"},                  // an AllCall makes no link
+          {"@A@", R"(,"follow_on":"voice")", "A.5.5.4.4"},
+          {"@@?", R"(,"follow_on":"data")", "follow_on"},                  // the follow-on is with one station
+          {"@AB", R"(,"follow_on":"voice")", "follow_on"},
+          {"@?@", R"(,"lqa_poll":"Y")", "requests none"},                  // an AllCall requests no response
+          {"@A@,@B@", R"(,"lqa_poll":true)", "requests none"},
+          {"BOB,EDGAR", R"(,"lqa_poll":"Y")", "A.5.5.4.1"},               // answered in slots by several
+          {"@@?", R"(,"lqa_poll":"Y")", "A.5.5.4.1"},
+          {"BOB,EDGAR", R"(,"lqa_select":"Y")", "lqa_select"},            // no one station to rank channels by
+          {"@?@", R"(,"lqa_select":true)", "lqa_select"},
+          {"@@A", R"(,"lqa_select":"Y")", "lqa_select"},
+          {"@@A", R"(,"follow_on":"other")", "voice or data"}}) {          // a bad option is still refused as before
+        auto v = prepare(r.to, r.options);
+        CHECK(error_has(v, r.why) && (error_has(v, "nothing sent") || error_has(v, "voice or data")));
+        if (!error_has(v, r.why)) std::printf("%s %s: %s\n", r.to, r.options, v.get("error") ? v.get("error")->s.c_str() : "ok");
+    }
+    // amd and lqa_poll is refused for a collective call as for an individual one.
+    CHECK(error_has(prepare("@@?", R"(,"amd":"QST","lqa_poll":"Y")"), "amd cannot be combined with lqa_poll"));
+    CHECK(requests.empty());
+    // A malformed collective address: refused with the rule, nothing asked.
+    for (const char* to : {"@@@", "?@?", "BOB,BOB", "BOB,@A@", "@?@,@A@", "A,B,C,D,E,F", "BOB,"}) {
+        CHECK(error_has(prepare(to, ""), "individual ALE address"));
+    }
+    CHECK(requests.empty());
+}
+
 // Reads from fd until `done(buf)` or about 5 s.
 template <class F>
 std::string read_until(int fd, F done) {
@@ -252,6 +327,7 @@ int main() {
 
     gk->set_clock([&now] { return now; });
     call_checks(host, *controller, now);
+    collective_checks(host, *controller, now);
 
     // The envelope: every reply ends with store_mode real; expect_store=training is refused.
     {

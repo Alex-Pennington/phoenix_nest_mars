@@ -2,8 +2,8 @@
 // calls"; link control, 141B D.4.2.8.1): ale_call_prepare, ale_call_confirm,
 // ale_call_cancel, ale_calls, ale_call_release. A call reaches the controller
 // only from an operator's act: prepare, then confirm with Y, on the connection
-// that prepared it, as one operator claim with `to`. Only individual
-// addresses; never under EMCON; never in training; never by itself. Against a
+// that prepared it, as one operator claim with `to`: an individual address,
+// or a group call, AllCall or AnyCall (#63); never under EMCON; never in training; never by itself. Against a
 // fake controller only. Every label, address and value here is made up.
 #include <cmath>
 #include <cstdio>
@@ -170,11 +170,11 @@ int main() {
         CHECK(ctl->acts() == 0);
     }
 
-    // ---- The address: individual only. No group call, AllCall, AnyCall or
-    // wildcard; nothing asked of the controller for any of them.
+    // ---- The address: not an individual address, and not a collective call either
+    // (the collective calls, #63, are tested below); nothing asked of the controller.
     ctl->clear();
     {
-        for (const char* to : {"", "@?@", "@@?", "STAB?", "ST@B1", "stab1", "STA-B", "ABCDEFGHIJKLMNOP"}) {
+        for (const char* to : {"", "STAB?", "ST@B1", "stab1", "STA-B", "ABCDEFGHIJKLMNOP"}) {
             pna::JsonValue v = parsed(prepare(*core, to));
             CHECK(!okv(v) && contains(err_of(v), "individual ALE address"));
             CHECK(contains(err_of(v), "AllCall"));
@@ -640,6 +640,101 @@ int main() {
         pna::JsonValue v = parsed(api(*core, R"({"cmd":"ale_call_prepare","service":"amateur","to":"STAB1","channel":"PRAC-TWO"})"));
         CHECK(!okv(v) && contains(err_of(v), "is not a channel of amateur in the channel plan"));
         CHECK(ctl->acts() == 0);
+    }
+
+    // ---- Collective calls (#63; MIL-STD-188-141B Appendix A, docs/api.md "ALE calls"): `to` is one string, a
+    // group call's individual addresses joined by commas in call order.
+    ctl->clear();
+    {
+        using pna::AleCall;
+        auto call_of = [](const char* to) { return pna::ale_address(to).call; };
+        // Every accepted form.
+        CHECK(call_of("STAB1") == AleCall::individual && call_of("ABCDEFGHIJKLMNO") == AleCall::individual);
+        CHECK(call_of("BOB,EDGAR,SAMUEL") == AleCall::group);   // A.5.2.4.6, figure A-35's group
+        CHECK(call_of("K1,ABCDEFGHIJKLMNO") == AleCall::group);
+        CHECK(call_of("ABCDEFGHIJKLMNO,PQRSTUVWXYZ0123,456789") == AleCall::group);  // 12 words (A.5.5.4.3)
+        CHECK(call_of("AAA1,AAA2,AAA3,B,C,D,E") == AleCall::group);  // 5 unique first words: AAA, B@@ ... E@@
+        CHECK(call_of("@?@") == AleCall::allcall);                // global AllCall (A.5.2.4.7)
+        CHECK(call_of("@A@") == AleCall::allcall && call_of("@7@") == AleCall::allcall);  // selective
+        CHECK(call_of("@A@,@B@") == AleCall::allcall);            // more than one selective (A.5.5.4.4)
+        CHECK(call_of("@@?") == AleCall::anycall);                // global AnyCall (A.5.2.4.8)
+        CHECK(call_of("@@A") == AleCall::anycall && call_of("@@0") == AleCall::anycall);  // selective
+        CHECK(call_of("@AB") == AleCall::anycall && call_of("@9Z") == AleCall::anycall);  // double selective
+        CHECK(call_of("@@A,@BC") == AleCall::anycall);            // more than one selective (A.5.5.4.5)
+        CHECK(std::string(pna::ale_call_name(AleCall::group)) == "group" &&
+              std::string(pna::ale_call_name(AleCall::allcall)) == "allcall" &&
+              std::string(pna::ale_call_name(AleCall::anycall)) == "anycall" &&
+              std::string(pna::ale_call_name(AleCall::individual)) == "individual" &&
+              std::string(pna::ale_call_name(AleCall::invalid)).empty());
+        // Every malformed form, each with its why.
+        struct Bad {
+            const char* to;
+            const char* why;
+        };
+        for (const Bad& b : {Bad{"@@@", "null address"}, {"?@?", "in-link"}, {"@A?", "wildcard"}, {"@?B", "wildcard"},
+                             {"@??", "wildcard"}, {"???", "wildcard"}, {"AB?", "wildcard"}, {"@a@", "A-Z and 0-9"},
+                             {"@AB@", "A-Z and 0-9"}, {"@", "A-Z and 0-9"}, {"@@", "A-Z and 0-9"},
+                             {"BOB,,SAM", "address 2 of the list: none"}, {"BOB,", "address 2 of the list: none"},
+                             {",BOB", "address 1 of the list: none"}, {"BOB, SAM", "address 2 of the list"},
+                             {"BOB,bob", "address 2 of the list"}, {"BOB,EDG?", "wildcard"},
+                             {"BOB,BOB", "appears once in a group call"}, {"BOB,EDGAR,BOB", "A.5.2.4.6"},
+                             {"@A@,@A@", "selects no more stations"}, {"@?@,@A@", "global AllCall"},
+                             {"@A@,@?@", "global AllCall"}, {"@@?,@@A", "global AnyCall"},
+                             {"BOB,@A@", "does not mix"}, {"@A@,BOB", "does not mix"}, {"@A@,@@B", "does not mix"},
+                             {"@@B,@CD,@E@", "does not mix"}, {"BOB,@@@", "null address"},
+                             {"ABCDEFGHIJKLMNO,PQRSTUVWXYZ0123,456789,X", "13 ALE words"},
+                             {"A,B,C,D,E,F", "6 different first words"},
+                             {"BOB,ABCDEFGHIJKLMNOP", "at most 15 characters"}}) {
+            const pna::AleAddress a = pna::ale_address(b.to);
+            CHECK(a.call == AleCall::invalid);
+            if (!contains(a.why, b.why)) std::printf("ale_address(%s): %s\n", b.to, a.why.c_str());
+            CHECK(contains(a.why, b.why));
+            // The prepare refuses it with the rule and the why, and asks the controller nothing.
+            pna::JsonValue v = parsed(prepare(*core, b.to));
+            CHECK(!okv(v) && contains(err_of(v), "individual ALE address") && contains(err_of(v), "AnyCall") &&
+                  contains(err_of(v), b.why));
+        }
+        CHECK(ctl->got().empty());
+
+        // A group call through the core: the y's summary and the claim carry `to` as given and `call`; ale_calls
+        // reports it under that `to`, a row of the contract's AleCallState as for any call.
+        const std::string claim_was = ctl->replies["claim"], status_was = ctl->replies["status"];
+        ctl->replies["claim"] = R"({"ok":true,"claim":"C-3c4d","granted":true,"radio":"ft897d","linked":[]})";
+        ctl->replies["status"] = status();
+        pna::JsonValue v = parsed(prepare(*core, "BOB,EDGAR,SAMUEL"));
+        CHECK(okv(v));
+        const pna::JsonValue c = sub(v, "confirm");
+        CHECK(str(c, "kind") == "ale_call" && str(c, "to") == "BOB,EDGAR,SAMUEL" && str(c, "call") == "group" &&
+              str(c, "channel") == "PRAC-SEND" && str(c, "control") == "local");
+        CHECK(ctl->acts() == 0);
+        clock.add(1);
+        v = parsed(confirm(*core, str(v, "prepare_id")));
+        CHECK(okv(v) && str(v, "claim") == "C-3c4d" && str(v, "to") == "BOB,EDGAR,SAMUEL" && str(v, "call") == "group");
+        CHECK(ctl->count("claim") == 1);
+        pna::JsonValue q = parsed(ctl->last("claim"));
+        CHECK(str(q, "kind") == "operator" && str(q, "owner") == "core" && str(q, "to") == "BOB,EDGAR,SAMUEL" &&
+              str(q, "call") == "group" && str(q, "channel") == "PRAC-SEND" && !has(q, "follow_on") &&
+              !has(q, "lqa_poll"));
+        ctl->replies["status"] =
+            status("[]", "[]", R"([{"radio":"ft897d","claim":{"claim":"C-3c4d","to":"BOB,EDGAR,SAMUEL"}}])");
+        v = parsed(api(*core, R"({"cmd":"ale_calls"})"));
+        const pna::JsonValue* calls = v.get("calls");
+        CHECK(calls && calls->is_array() && !calls->arr.empty());
+        if (calls && calls->is_array() && !calls->arr.empty()) {
+            CHECK(str(calls->arr[0], "claim") == "C-3c4d" && str(calls->arr[0], "to") == "BOB,EDGAR,SAMUEL" &&
+                  str(calls->arr[0], "state") == "calling");
+            CHECK(keys_are(calls->arr[0], "AleCallState"));
+        }
+        // An individual call's y and claim name no `call`, as before #63.
+        ctl->clear();
+        ctl->replies["status"] = status();
+        v = parsed(prepare(*core));
+        CHECK(okv(v) && !has(sub(v, "confirm"), "call"));
+        clock.add(1);
+        v = parsed(confirm(*core, str(v, "prepare_id")));
+        CHECK(okv(v) && !has(v, "call") && !has(parsed(ctl->last("claim")), "call"));
+        ctl->replies["claim"] = claim_was;
+        ctl->replies["status"] = status_was;
     }
 
     // ---- The web port runs the calls that wait on the controller off its reader.
