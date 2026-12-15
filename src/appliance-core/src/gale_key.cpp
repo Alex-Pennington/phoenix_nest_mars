@@ -1303,8 +1303,7 @@ void GaleKey::busy_pass() {
             if (show)
                 note("", "standing " + b.mode + " still not revoked (" + b.why + "): the controller has answered " +
                              no_frequency(r.reason) + " " + n_times(n) + " over " + n_secs(now() - b.since) +
-                             ", longer than gale-key's longest key (" + n_secs(kRevokeBusyShowS) +
-                             "); the core goes on asking");
+                             ". The core goes on asking");
             continue;
         }
         if (!settle(r)) continue;
@@ -1389,7 +1388,7 @@ GaleKeyReply GaleKey::key_standing_now(const KeyItem& it, const std::string& mod
     t.begin_object().field("standing", mode).end_object();
     const std::string st = t.str().substr(1, t.str().size() - 2);
     GaleKeyReply r = send_key(it, air_request("key", it, "automatic", st));
-    // gale-key revokes grants itself (EMCON, the hourly cap). Told it holds
+    // gale-key revokes grants itself (e.g. EMCON). Told it holds
     // none for this mode, the core turns the mode off too, so its next bursts
     // wait for the operator's y instead of failing.
     if (gale_key_holds_no_grant(r, mode)) {
@@ -1578,21 +1577,6 @@ void GaleKey::take_radio(const GaleKeyReply& r) {
     const double wall = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> g(mu_);
     const auto* grants = r.answered && r.ok ? member(r.body, "grants") : nullptr;
-    ctl_.key_cap.reset();
-    if (const auto* cap = r.answered && r.ok ? member(r.body, "key_cap") : nullptr; cap && cap->is_object()) {
-        const auto number = [&](const char* name) {
-            const auto* value = member(*cap, name);
-            return value && value->type == JsonValue::Type::Number && std::isfinite(value->n)
-                ? value->n : -1.0;
-        };
-        const double limit = number("per_hour"), used = number("used"), resets = number("resets_at");
-        if (limit >= 0 && limit <= INT32_MAX && std::floor(limit) == limit &&
-            used >= 0 && used <= INT32_MAX && std::floor(used) == used &&
-            resets >= 0 && resets <= 9007199254740991.0) {
-            ctl_.key_cap = ControllerStatus::KeyCap{
-                static_cast<int>(limit), static_cast<int>(used), static_cast<long long>(std::ceil(resets))};
-        }
-    }
     ctl_.grants_known = grants && grants->is_array();
     ctl_.grants = ctl_.grants_known ? read_controller_grants(*grants) : ControllerGrants{};
     radio_ = rr;

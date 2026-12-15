@@ -102,83 +102,26 @@ std::string status_reply(AleHost& host) {
         .field("emcon", s.emcon)
         .field("acks_waiting", s.acks_waiting)
         .field("frames_dropped", s.frames_dropped);
-    // The per-hour airtime cap, for the status strip: every source of
-    // transmissions the operator didn't press for one by one, in one
-    // number. Each source keeps its own rolling hour. The host names its own
-    // sources (the message core's resend queue and BBS); the controller's
-    // count of keys is added here, listed only on a station with a
-    // controller. It bounds the total: no automatic send goes once the
-    // controller's count is used up.
-    // used counts each send once, whichever sources count it. resets_at:
-    // when the oldest counted send ages out and room opens again (0 when
-    // nothing counts). per_hour 0 with room -1: no cap.
+    // Sends counted over the rolling last hour, for the status strip. Counts
+    // only: nothing gates on them.
     {
-        std::vector<CapSource> srcs;
+        std::vector<UsageSource> srcs;
         std::set<std::string> sent_ids;  // every send counted, once
-        host.cap_sources(srcs, sent_ids);
-        const bool has_keyed = host.gale_key() != nullptr;
-        if (has_keyed) {
-            // Per service, as the controller counts: room is what is left
-            // of each service's keys_per_hour, added up. A key of a
-            // service not on this station counts in used only.
-            std::map<std::string, int> per_service;
-            int kc = 0, ku = 0, kroom = 0;
-            int64_t ko = 0;
+        host.usage_sources(srcs, sent_ids);
+        if (host.gale_key()) {
+            int ku = 0;
             for (auto& k : host.keyed_bursts_last_hour()) {
                 ++ku;
-                ++per_service[k.service];
-                ko = ko ? std::min(ko, k.at) : k.at;
                 sent_ids.insert(k.msg_id.empty() ? "burst:" + k.burst : k.msg_id);
             }
-            if (const Services* sv = host.services())
-                for (auto& name : host.services_on())
-                    if (const Service* x = sv->find(name); x && x->transmit) {
-                        const int c = std::max(0, x->keys_per_hour);
-                        kc += c;
-                        kroom += std::max(0, c - per_service[name]);
-                    }
-            srcs.push_back({"keyed", true, kc, ku, ko, kroom});
+            srcs.push_back({"keyed", true, ku});
         }
-        int per = 0, room = 0;
-        bool uncapped = false;
-        int64_t resets = 0;
-        for (auto& x : srcs) {
-            if (!x.active || x.name == "keyed") continue;
-            if (x.cap < 0) uncapped = true;
-            else {
-                per += x.cap;
-                room += std::max(0, x.cap - x.used);
-            }
-        }
-        if (has_keyed) {
-            const CapSource& k = srcs.back();
-            per = uncapped ? k.cap : std::min(per, k.cap);
-            room = uncapped ? k.room : std::min(room, k.room);
-            uncapped = false;
-        }
-        for (auto& x : srcs)
-            if (x.used > 0 && x.oldest > 0)
-                resets = resets ? std::min(resets, x.oldest + 3600) : x.oldest + 3600;
-        auto src_room = [](const CapSource& x) {
-            return x.room >= 0 ? x.room : x.cap < 0 ? -1 : std::max(0, x.cap - x.used);
-        };
-        w.begin_object("cap")
-            .field("per_hour", uncapped ? 0 : per)
-            .field("used", static_cast<int>(sent_ids.size()))
-            .field("room", uncapped ? -1 : room)
-            .field("resets_at", static_cast<long long>(resets));
+        w.begin_object("usage").field("used", static_cast<int>(sent_ids.size()));
         w.begin_array("covers");
         for (auto& x : srcs) w.field("", x.name);
         w.end_array().begin_array("sources");
         for (auto& x : srcs)
-            w.begin_object()
-                .field("source", x.name)
-                .field("active", x.active)
-                .field("per_hour", x.cap < 0 ? 0 : x.cap)
-                .field("used", x.used)
-                .field("room", src_room(x))
-                .field("resets_at", static_cast<long long>(x.used > 0 && x.oldest > 0 ? x.oldest + 3600 : 0))
-                .end_object();
+            w.begin_object().field("source", x.name).field("active", x.active).field("used", x.used).end_object();
         w.end_array().end_object();
     }
     w.field("advisor", host.advisor_name());

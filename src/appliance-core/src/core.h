@@ -84,12 +84,6 @@ struct CoreConfig {
     // every part has come. A set still incomplete this long after a part
     // came drops that part; a repeat starts afresh. 0: held forever.
     int parts_hold_s = 72 * 3600;
-    // Parts sent again from the resend queue, at most this many an hour
-    // (each part counts once, however many stations asked for it). 0: no cap.
-    int parts_resend_per_hour = 12;
-    // A station that asks again for a part it has been sent again this many
-    // times is flagged for the operator instead of being sent it once more.
-    int parts_flag_after = 2;
     // The service of traffic heard on a link that names no channel (the
     // loopback, STANAG 5066 and Appendix A links): the one network that link
     // belongs to. "" leaves such traffic with no service. Never used for a
@@ -183,7 +177,7 @@ public:
     // AleHost: what `status`, voice_audio, station_log and the guide ask of the
     // message side (api_server.cpp, core.cpp, api_guide.cpp).
     StatusHead status_head() override;
-    void cap_sources(std::vector<CapSource>& sources, std::set<std::string>& sent_ids) override;
+    void usage_sources(std::vector<UsageSource>& sources, std::set<std::string>& sent_ids) override;
     std::vector<KeyedBurst> keyed_bursts_last_hour() override;
     std::string advisor_name() override;
     DutyView duty_view() override;
@@ -241,8 +235,6 @@ public:
     std::optional<Store::OutReceipt> receipt_for(const std::string& receipt_id);
     const std::string& db_path() const { return cfg_.db_path; }
     int parts_hold_s() const { return cfg_.parts_hold_s; }
-    int parts_resend_per_hour() const { return cfg_.parts_resend_per_hour; }
-    int parts_flag_after() const { return cfg_.parts_flag_after; }
     // The resend queue (Store::PartAsk). Held resends go to the queue by
     // themselves at their time (the next net slot); EMCON still holds them.
     void put_part_ask(const Store::PartAsk& a);

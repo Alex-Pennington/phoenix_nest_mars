@@ -11,7 +11,7 @@ FIELD net Net slot(@schedules)
 NEXT PARTS_REPEAT
 BEGIN_HELP
 Resend queue:
-What is waiting: how many sends, for how many stations, and which parts. Nothing goes out until you send it. At most a set number of parts go out in an hour (12 unless set otherwise); the rest wait. A station that asks again for a part it has already been sent twice is flagged instead, for you to look at in Send missing parts again.
+What is waiting: how many sends, for how many stations, and which parts. Nothing goes out until you send it. Repeated requests stay eligible for the queue.
 END
 Send:
 NOW sends it at once (not while EMCON is on). NET holds it and sends it at the start of the next net slot.

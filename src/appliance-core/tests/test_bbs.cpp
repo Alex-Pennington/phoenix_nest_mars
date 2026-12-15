@@ -1,7 +1,7 @@
 // The station as a BBS (bbs.h): machine mode (VER, QRU, ZEE, ZDK, QSL), auto
 // QSL, the guard list and alias map, routing rules, and principle 5: nothing
 // is sent by itself unless the operator turned machine mode (and routing) on,
-// and then never under EMCON or past the hourly cap. Three stations on one
+// and then never under EMCON. Three stations on one
 // loopback channel: A (the BBS), B (a member pulling traffic with commands),
 // C (an MSC-style station sending plain ACP 127). Every call and RI here is
 // made up.
@@ -155,9 +155,7 @@ int main() {
         CHECK(s.find("UHWHHCF IN TEXT STAYS") != std::string::npos);  // only the header is touched
         CHECK(bbs::strip_ri(b, "") == b);
         bbs::Settings st;
-        CHECK(bbs::zee_limit(st) == 8192);  // 600 bps x 120 s / 8 = 9000, at most one message
-        st.data_rate_bps = 75;
-        CHECK(bbs::zee_limit(st) == 1125);
+        CHECK(bbs::zee_limit(st) == 8192);
         st.zee_max_bytes = 300;
         CHECK(bbs::zee_limit(st) == 300);
     }
@@ -233,7 +231,7 @@ int main() {
     settle();
     CHECK(a_answers() == 0);
     // Turning it on later doesn't answer the old one.
-    r = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}});
+    r = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"}});
     CHECK(ok(r) && flag(r, "machine_mode") && flag(r, "auto_send"));
     settle();
     CHECK(a_answers() == 0);
@@ -358,7 +356,7 @@ int main() {
     CHECK(pump_until([&] { return a_answers() == n0 + 2; }));
     CHECK(nth(a, "AAR9AA", -1).find("UNKNOWN COMMAND DIR") != std::string::npos);
 
-    // ---- principle 5: EMCON and the hourly cap ----
+    // ---- principle 5: EMCON and usage ----
     a.set_emcon(true);
     r = call(a, {{"cmd", "bbs_get"}});
     CHECK(!flag(r, "auto_send") && str(r, "auto_send_why_not") == "EMCON is on");
@@ -376,21 +374,25 @@ int main() {
     CHECK(a_answers() == n0 + 2);
     int used = static_cast<int>(num(call(a, {{"cmd", "bbs_get"}}), "auto_sent_last_hour"));
     CHECK(used >= 14);
-    // The status strip's one airtime number counts them, with the resend cap.
+    // Automatic sends continue past the former default of twelve.
     {
         JsonValue st = call(a, {{"cmd", "status"}});
-        const JsonValue* cap = st.get("cap");
-        CHECK(cap && num(*cap, "used") == used && num(*cap, "per_hour") == 120 + 12 && num(*cap, "resets_at") > 0);
+        const JsonValue* usage = st.get("usage");
+        CHECK(usage && num(*usage, "used") == used && used > 12);
+        // Status carries counts only: no cap, room or per-hour figure anywhere in it.
+        const std::string text = ApiServer::handle(a, R"({"cmd":"status"})");
+        CHECK(!st.get("cap") && text.find("per_hour") == std::string::npos && text.find("\"room\"") == std::string::npos);
     }
-    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"auto_per_hour", std::to_string(used)}})));
     r = call(a, {{"cmd", "bbs_get"}});
-    CHECK(!flag(r, "auto_send") && str(r, "auto_send_why_not").find("hourly cap") != std::string::npos);
+    CHECK(flag(r, "auto_send") && !r.get("auto_per_hour") && !r.get("data_rate_bps") && !r.get("duty_s"));
+    // The retired limit settings are refused, and change nothing.
+    for (const char* k : {"auto_per_hour", "data_rate_bps", "duty_s"}) CHECK(!ok(call(a, {{"cmd", "bbs_set"}, {k, "1"}})));
+    CHECK(flag(call(a, {{"cmd", "bbs_get"}}), "auto_send"));
     CHECK(!b.submit("AAM499", 'R', chat("AAM499-CM", "AAR9AA", "VER"), &e, SendOpts::in("mars")).empty());
     settle();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     settle();
-    CHECK(a_answers() == n0 + 2);
-    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"auto_per_hour", "120"}})));
+    CHECK(a_answers() == n0 + 3);
     // Answers never go to ALL, even when asked from ALL.
     CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"ack_to", ""}})));
 

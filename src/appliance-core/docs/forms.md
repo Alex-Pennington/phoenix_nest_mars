@@ -131,7 +131,7 @@ END
 Sources: `@channels`, `@cards`, `@cards_unchecked`, `@stations`, `@nets`,
 `@schedules`, `@book`, `@keymasters_undecided`, `@forms`, `@msg_cards`,
 `@msg_bundles`, `@msg_tapes`, `@parts_waiting` (sets still missing parts),
-`@parts_requests` (stations asking for parts; flagged ones say so),
+`@parts_requests` (stations asking for parts),
 `@parts_queue` (the resend queue, as one choice with its summary), `@services` (the services
 with a table, from `services_list`). A tape or bundle in parts is
 one choice, with how many of its parts are in. `@msg_tapes` leaves out a tape

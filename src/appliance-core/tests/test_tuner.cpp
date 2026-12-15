@@ -634,7 +634,7 @@ static void status_and_guide(const fs::path& dir) {
     api(*core, R"({"cmd":"status"})");
     CHECK(stub->sent.size() == reads);
     // The rest of status is as it was.
-    CHECK(r.get("station") && r.get("emcon") && r.get("cap"));
+    CHECK(r.get("station") && r.get("emcon") && r.get("usage"));
 
     // The daemon gone: the section is left out, not an error.
     auto gone = std::make_shared<StubTuner>();

@@ -43,8 +43,6 @@ std::string settings_reply(Core& core, bbs::Engine& e) {
         .field("accept_malformed", s.accept_malformed)
         .field("zee_multi", s.zee_multi)
         .field("zee_max_bytes", s.zee_max_bytes)
-        .field("data_rate_bps", s.data_rate_bps)
-        .field("duty_s", s.duty_s)
         .field("zee_limit", bbs::zee_limit(s))
         .field("remote_sync", s.remote_sync)
         .field("duplicates",
@@ -52,7 +50,6 @@ std::string settings_reply(Core& core, bbs::Engine& e) {
                "FL2 is not a duplicate)")
         .field("purge_days", s.purge_days)
         .field("auto_mark_days", s.auto_mark_days)
-        .field("auto_per_hour", s.auto_per_hour)
         .field("auto_sent_last_hour", e.auto_sent_last_hour())
         .field("routing", s.routing)
         .field("broadcast_ri", s.broadcast_ri)

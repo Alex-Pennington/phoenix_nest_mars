@@ -400,7 +400,7 @@ int main() {
     // The station-wide calls, answered from AleHost's defaults: no messages, never a failure.
     v = parsed(AleApi::handle(host, R"({"cmd":"status"})"));
     CHECK(ok_of(v) && v.get("station")->s == "TERM-1" && v.get("queued") && v.get("queued")->n == 0 &&
-          v.get("received")->n == 0 && v.get("cap") && v.get("link") && v.get("keying") && v.get("radio_channel") &&
+          v.get("received")->n == 0 && v.get("usage") && !v.get("cap") && v.get("link") && v.get("keying") && v.get("radio_channel") &&
           v.get("emcon") && !v.get("emcon")->b);
     v = parsed(AleApi::handle(host, R"({"cmd":"emcon","on":"Y"})"));
     CHECK(ok_of(v) && v.get("emcon")->b && host.emcon());

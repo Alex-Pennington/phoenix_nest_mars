@@ -1,7 +1,7 @@
 ; Send again the parts another station asked for.
 FORM PARTS_REPEAT
 TITLE Send missing parts again
-SUMMARY Sends one station the parts it asked for, now. For a flagged station, or one that cannot wait for the queue. Most asks go with the resend queue.
+SUMMARY Sends one station the parts it asked for, now. For a station that cannot wait for the queue. Most asks go with the resend queue.
 LEVEL ZERO
 ORDER 86
 ACTION parts_resend

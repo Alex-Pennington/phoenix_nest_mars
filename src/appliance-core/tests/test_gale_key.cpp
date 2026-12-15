@@ -685,10 +685,7 @@ int main() {
         rep = call(*s.core, {{"cmd", "status"}});
         v = parsed(rep);
         CHECK(str(sub(v, "keying"), "controller") == "answering");
-        const auto room = sub(sub(v, "keying"), "key_cap");
-        CHECK(room.get("room") && room.get("room")->n == 0);
-        CHECK(room.get("per_hour") && room.get("per_hour")->n == 6);
-        CHECK(room.get("resets_at") && room.get("resets_at")->n == 1797003660);
+        CHECK(!sub(v, "keying").get("key_cap"));
 
         {
             std::lock_guard<std::mutex> guard(f.mu);
@@ -917,7 +914,7 @@ int main() {
         CHECK(!ok(call(*s.core, {{"cmd", "standing_prepare"}, {"mode", "machine"}, {"service", "mars"}})));  // not under EMCON
         s.core->set_emcon(false);
 
-        // gale-key drops a grant by itself (its hourly cap): the controller accepts
+        // gale-key drops a grant by itself: the controller accepts
         // the next automatic burst, its result file comes back refused with
         // gale-key's wording (failed), and the core turns the mode off, so the
         // one after waits for the y.
@@ -1205,7 +1202,7 @@ int main() {
         r.exit = 2;
         r.reason = "no standing grant for amateur_auto: automatic control in the amateur world needs its own y";
         CHECK(!gale_key_holds_no_grant(r, "machine") && !gale_key_holds_no_grant(r, "auto_qsl"));
-        r.reason = "the hourly cap is reached: no standing grant";
+        r.reason = "no standing grant";
         CHECK(!gale_key_holds_no_grant(r, "machine"));
         r.reason = "no standing grant for machine: x";
         r.answered = false;

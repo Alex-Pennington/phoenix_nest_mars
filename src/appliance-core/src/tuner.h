@@ -108,8 +108,7 @@ struct TunerTiming {
     int post_tries = 8;        // tuner_post_tx tries on refused-keyed or busy
     int post_first_ms = 250;   // first backoff, doubled each try
     int post_max_ms = 4000;    // backoff ceiling
-    // How long to wait for gale-key's key to end before post_tx: its key
-    // time is capped at 120 s (greybeard-ale docs/gale-tx.md), plus margin.
+    // How long to poll for key completion before requesting post_tx.
     int key_end_wait_ms = 130000;
     int status_ms = 1500;          // the core's status call: tuner_status read timeout
     int status_max_age_ms = 1000;  // and how long one read serves
