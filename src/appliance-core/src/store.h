@@ -229,8 +229,7 @@ public:
 
     // The resend queue for parts other stations asked for (docs/crypto.md,
     // Parts). One row per part asked for in one request. state: "waiting",
-    // "held" (a resend made, held until `at`), "sent", "flagged" (asked for
-    // again after being sent it often), "not_ours" (never sent to that
+    // "held" (a resend made, held until `at`), "sent", "dropped", "not_ours" (never sent to that
     // station from here) or "unchecked" (the request's signature didn't check).
     struct PartAsk {
         std::string request_id;
@@ -244,7 +243,7 @@ public:
     std::vector<PartAsk> part_asks(const std::string& state = "");  // one state, or all
 
     // Bursts the station controller (or gale-key) reported keyed, for the
-    // status strip's hourly room (docs/api.md, status `cap`, source `keyed`).
+    // status strip's hourly usage (docs/api.md, status `cap`, source `keyed`).
     // One row per burst file name; a second result for the same burst is not
     // counted again. msg_id is "" for an ACK or orderwire, service "" when the
     // burst was no longer known. Rows older than a day are dropped.

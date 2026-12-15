@@ -274,7 +274,7 @@ int main() {
         {
             bbs::Engine& bbs_a = bbs::engine(a);
             r = call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"commands_ct_only", "false"},
-                         {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}});
+                         {"ack_delay_ms", "0"}});
             CHECK(flag(r, "machine_mode"));
             const std::string cmd = a_fr + "-CM DE " + kM.call + " // VER // 1200Z K";
             CHECK(!m.submit(a_fr, 'R', cmd, &e, SendOpts::in(FR)).empty());

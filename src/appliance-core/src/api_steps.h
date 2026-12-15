@@ -23,8 +23,7 @@ constexpr const char* kStepsTraining = "training: the station's steps are not ta
 
 // How long the core waits on the controller (greybeard-ale tools/gale_rx.py:
 // STEP_ASK_S 30 s for a prepare or an act that keys nothing, after the claim
-// and a tune bounded at 9 s; ORDER_TIMEOUT_S 150 s, gale-key's 120 s key cap
-// and 30 s, for a key).
+// and a tune bounded at 9 s, ORDER_TIMEOUT_S 150 s for a key.
 constexpr int kStepsReadMs = 5000;       // `steps`, read only
 constexpr int kStepPrepareMs = 45000;    // `step_prepare`: claim, tune, gale-key's prepare
 constexpr int kStepActMs = 45000;        // `step` for dummy_load, dummy_load_clear, ptt_line, ale_answer: gale-key and the approver

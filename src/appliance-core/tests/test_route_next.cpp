@@ -143,8 +143,7 @@ int main() {
             },
             ms);
     };
-    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"}, {"accept", "all"}, {"ack_delay_ms", "0"},
-                      {"auto_per_hour", "120"}})));
+    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"}, {"accept", "all"}, {"ack_delay_ms", "0"}})));
     // AAR5NO and AAR4NO are not on the air.
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHW"}, {"route", "ALE WEST"}, {"ale", "AAR5NO,AAR9AA"}})));
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHE"}, {"route", "ALE EAST"}, {"ale", "AAR4NO"}})));

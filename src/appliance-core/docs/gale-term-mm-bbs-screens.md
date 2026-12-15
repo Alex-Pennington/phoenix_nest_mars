@@ -110,7 +110,7 @@ Fields:
 - Acknowledge: off / auto QSL after N ms (default 2000).
 - Accept commands only on encrypted circuits: yes/no (default yes); plaintext command gets an error reply.
 - Ignore message with more than N errors (default 3). Accept malformed: yes/no (default no).
-- ZEE: allow multi-message; max size bytes (default computed from data rate x duty cycle; show the number).
+- ZEE allows multiple messages. Page size defaults to the full message body.
 - Allow remote sync: yes/no (default no).
 - Duplicates: exact copy, or same message id + sender + recipients (FL2 re-file is not a duplicate) — fixed, shown.
 - Purge processed/discarded after N days (default 30); auto-mark old processed after N days.
@@ -132,18 +132,17 @@ ALE calling is greybeard-ale's: the core hands the ordered address list to the l
 
 ### RESENDS (added v1.2)
 The pooled resend queue for long key tapes and bundles sent in numbered parts.
-Line 3: the queue's summary line (`Resend queue: 7 sends for 20 stations (...)`) and `Room this hour: N of M`.
+Line 3: the queue's summary line (`Resend queue: 7 sends for 20 stations (...)`).
 List columns: `MESSAGE  STATION  PARTS  AGE  STATE`, one row per resend a station asked for.
-MESSAGE is the title (`tape 4HNPQ2XR`); STATE is WAIT, HELD-EMCON, HELD-CAP, FLAGGED, HELD-NET, SENT or DROPPED
-(FLAGGED: the station asked again after two resends, the operator decides; HELD-NET: in the outbox, held for a net slot).
+MESSAGE is the title (`tape 4HNPQ2XR`); STATE is WAIT, HELD-EMCON, HELD-NET, SENT or DROPPED
+HELD-NET means the outbox holds the part for a net slot.
 Open rows first, oldest ask first, then SENT and DROPPED, latest first.
 Keys: Up/Down move, Enter opens the message (`message`) in MSG-VIEW.
 `s` sends the selected row (confirm, default No, keyboard `y` only; the panel offers Now or Next net slot).
 `d` drops the selected row (confirm, default No).
-`A` sends all eligible (protected: keyboard `y` only, never a click; the panel shows the send count and this hour's
-room first).
-The status strip shows the combined cap (`status.cap`) as on every screen.
-Every send goes through `parts_queue_send`: it obeys EMCON and the per-hour cap and stays on the pinned transmit
+`A` shows the send count and sends all eligible parts after keyboard confirmation with `y`.
+The status strip shows the rolling send count (`status.cap.used`).
+Every send goes through `parts_queue_send`: it obeys EMCON and stays on the pinned transmit
 route; in training mode it goes only to the practice store. A send answers every station that asked for the same part
 (pooling), so one `s` can clear other rows too: redraw from `parts_queue` after each send.
 Core: `parts_queue` `{"limit":N}` (rows), `parts_queue_send` `{"request":id,"when":"NOW"|"NET","net":name}` (one row)
@@ -155,7 +154,7 @@ with the training store; the TRAINING banner shows.
 
 ## 5. Principle 5 (nothing keys without the operator)
 Auto-QSL, answers to QRU/ZEE/VER and routed sends key the radio. They happen only when Machine mode is ON (BBS-SETUP)
-and, for routed sends, routing is ON. They obey EMCON and the per-hour airtime cap, appear in MSG-OUTBOX and IN/OUT,
+and, for routed sends, routing is ON. They obey EMCON, appear in MSG-OUTBOX and IN/OUT,
 and stay on the pinned transmit route until Alex unlocks transmit. Turning Machine mode ON is a confirm, default No.
 
 ## 6. Done means

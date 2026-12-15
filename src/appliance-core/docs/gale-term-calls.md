@@ -23,7 +23,7 @@ each call is in docs/api.md; this file is the checklist to build against.
 |---|---|---|---|
 | Call sign on line 1 | `status` | — | `station` |
 | Status strip, line 25 | `status` | — | `queued`, `sending`, `failed`, `unacked`, `held`, `emcon`, `link.gate`, `link.stations[]` (`station`, `state`) |
-| Airtime cap on the strip | `status` | — | `cap.per_hour`, `cap.used`, `cap.room` (-1: no cap), `cap.resets_at`, `cap.sources[]` (`source`, `active`, `per_hour`, `used`, `room`, `resets_at`) |
+| Send counts on the strip | `status` | — | `cap.per_hour`, `cap.used`, `cap.room` (-1: no cap), `cap.resets_at`, `cap.sources[]` (`source`, `active`, `per_hour`, `used`, `room`, `resets_at`) |
 | TRAINING banner | `training_status` | — | `on`, `since`, `samples`, `practice_station` |
 | EMCON on/off (confirm, default No) | `emcon` | `on` Y/N | `emcon` |
 
@@ -159,7 +159,7 @@ only; the core keeps the log.
 
 | Key | Call | Request | Reply |
 |---|---|---|---|
-| Open | `bbs_get` | — | `machine_mode`, `suffix`, `machine_call`, `accept`, `ack`, `ack_delay_ms`, `ack_to`, `commands_ct_only`, `max_errors`, `accept_malformed`, `zee_multi`, `zee_max_bytes`, `zee_limit`, `data_rate_bps`, `duty_s`, `remote_sync`, `duplicates`, `purge_days`, `auto_mark_days`, `auto_per_hour`, `auto_sent_last_hour`, `routing`, `broadcast_ri`, `version`, `auto_send`, `auto_send_why_not` |
+| Open | `bbs_get` | — | `machine_mode`, `suffix`, `machine_call`, `accept`, `ack`, `ack_delay_ms`, `ack_to`, `commands_ct_only`, `max_errors`, `accept_malformed`, `zee_multi`, `zee_max_bytes`, `zee_limit`, `remote_sync`, `duplicates`, `purge_days`, `auto_mark_days`, `auto_sent_last_hour`, `routing`, `broadcast_ri`, `version`, `auto_send`, `auto_send_why_not` |
 | Save (confirm, default No; machine mode ON has its own confirm) | `bbs_set` | any of the keys above | same as `bbs_get`, or `ok` false with nothing changed |
 | Purge now: dry run | `purge` | `dry_run` Y, `days` (blank: `purge_days`) | `count`, `in`, `out`, `kept` (`pending`, `owed_qsl`, `routing_due`, `on_qru`, `part_resend`), `items[]` (`id`, `direction`, `state`, `age_days`) |
 | Purge now: after `y` on "Delete <count> messages?" | `purge` | `dry_run` N, same `days` | `purged` |
@@ -195,13 +195,12 @@ on yet. Nothing is purged unless the operator runs it.
 |---|---|---|---|
 | Open, redraw after every send | `parts_queue` | `limit` | `summary` (line 3), `sends`, `stations`, `per_hour`, `sent_last_hour`, `room` (-1: no cap), `emcon`, `rows[]` (`request`, `message`, `kind`, `tag`, `title`, `station`, `parts`, `asked`, `age_s`, `state`), `flagged[]`, `held[]`, `unchecked`, `not_ours` |
 | Enter | → MSG-VIEW with `get` `id` = the row's `message` | | |
-| `s` send the row (confirm, default No, keyboard `y` only; Now or Next net) | `parts_queue_send` | `request`, `when` "NOW" or "NET", `net` | `request`, `sent[]` (`id`, `tag`, `part`, `to`, `stations`), `sends`, `stations`, `held`, `left_for_cap`, `room_at`, `failed[]`, `left` |
+| `s` send the row (confirm, default No, keyboard `y` only; Now or Next net) | `parts_queue_send` | `request`, `when` "NOW" or "NET", `net` | `request`, `sent[]` (`id`, `tag`, `part`, `to`, `stations`), `sends`, `stations`, `held`, `failed[]`, `left` |
 | `d` drop the row (confirm, default No) | `parts_queue_drop` | `request` | `request`, `station`, `dropped` |
-| `A` send all (keyboard `y` only; show `sends` and `room` from `parts_queue` first) | `parts_queue_send` | `when`, `net` (no `request`) | same as `s` |
+| `A` send all (keyboard `y` only; show `sends` from `parts_queue` first) | `parts_queue_send` | `when`, `net` (no `request`) | same as `s` |
 
-Row `state`: `WAIT`, `HELD-EMCON`, `HELD-CAP`, `FLAGGED`, `HELD-NET`, `SENT`,
-`DROPPED`. `sends` 0 with `left_for_cap` above 0 means the cap held it:
-show `room_at`. During EMCON a NOW send is refused (`ok` false); a NET send
+Row `state`: `WAIT`, `HELD-EMCON`, `HELD-NET`, `SENT`,
+`DROPPED`. During EMCON a NOW send is refused (`ok` false). A NET send
 is held for the slot. One send answers every row that asked for that part.
 
 Other parts calls, for the MSG-VIEW of a tape or bundle that came in:

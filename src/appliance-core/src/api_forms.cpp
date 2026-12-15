@@ -117,9 +117,7 @@ std::vector<forms::Choice> choices(Core& core, const forms::Library& lib, const 
                 add(s_of(e, "id"), s_of(e, "kind") + " from " + s_of(e, "from") + ", tag " + s_of(e, "tag") +
                                        ", missing parts " + missing);
             } else {
-                bool flagged = false;
-                for (auto& st : arr(e, "states")) flagged = flagged || st.s == "flagged";
-                add(s_of(e, "id"), std::string(flagged ? "FLAGGED, asked again after resends: " : "") + s_of(e, "from") +
+                add(s_of(e, "id"), s_of(e, "from") +
                                        " asks for parts " + missing + " of " + s_of(e, "kind") + " " + s_of(e, "tag"));
             }
         }

@@ -137,10 +137,8 @@ const char* kDuplicates =
 }  // namespace
 
 int zee_limit(const Settings& s) {
-    long long n = s.zee_max_bytes > 0 ? s.zee_max_bytes : static_cast<long long>(s.data_rate_bps) * s.duty_s / 8;
-    if (n > static_cast<long long>(kMaxBody)) n = kMaxBody;
-    if (n < 256) n = 256;
-    return static_cast<int>(n);
+    const int body = static_cast<int>(kMaxBody);
+    return s.zee_max_bytes > 0 ? std::clamp(s.zee_max_bytes, 256, body) : body;
 }
 
 bool matches(const std::string& pattern, const std::string& recipient) {
@@ -339,12 +337,9 @@ Settings Engine::load() {
     b("accept_malformed", s.accept_malformed);
     b("zee_multi", s.zee_multi);
     i("zee_max_bytes", s.zee_max_bytes);
-    i("data_rate_bps", s.data_rate_bps);
-    i("duty_s", s.duty_s);
     b("remote_sync", s.remote_sync);
     i("purge_days", s.purge_days);
     i("auto_mark_days", s.auto_mark_days);
-    i("auto_per_hour", s.auto_per_hour);
     b("routing", s.routing);
     if (kv.count("broadcast_ri")) s.broadcast_ri = kv["broadcast_ri"];
     return s;
@@ -389,22 +384,13 @@ bool Engine::set(const std::map<std::string, std::string>& kv, std::string* erro
             put[k] = std::to_string(iv);
         } else if (k == "zee_max_bytes") {
             if (!as_int(v, 0, static_cast<int>(kMaxBody), iv) || (iv != 0 && iv < 256))
-                return fail(error, "zee_max_bytes must be 0 (worked out) or 256 to " + std::to_string(kMaxBody));
-            put[k] = std::to_string(iv);
-        } else if (k == "data_rate_bps") {
-            if (!as_int(v, 50, 9600, iv)) return fail(error, "data_rate_bps must be 50 to 9600");
-            put[k] = std::to_string(iv);
-        } else if (k == "duty_s") {
-            if (!as_int(v, 5, 3600, iv)) return fail(error, "duty_s must be 5 to 3600");
+                return fail(error, "zee_max_bytes must be 0 (full message body) or 256 to " + std::to_string(kMaxBody));
             put[k] = std::to_string(iv);
         } else if (k == "purge_days") {
             if (!as_int(v, 1, 3650, iv)) return fail(error, "purge_days must be 1 to 3650");
             put[k] = std::to_string(iv);
         } else if (k == "auto_mark_days") {
             if (!as_int(v, 0, 3650, iv)) return fail(error, "auto_mark_days must be 0 (never) to 3650");
-            put[k] = std::to_string(iv);
-        } else if (k == "auto_per_hour") {
-            if (!as_int(v, 0, 120, iv)) return fail(error, "auto_per_hour must be 0 to 120");
             put[k] = std::to_string(iv);
         } else if (k == "broadcast_ri") {
             std::string u = upper(v);
@@ -420,7 +406,7 @@ bool Engine::set(const std::map<std::string, std::string>& kv, std::string* erro
     Settings after = load();
     if (after.machine_mode != before.machine_mode)
         core_.note(after.machine_mode ? "BBS machine mode ON: other stations can pull traffic and this station answers "
-                                        "them by itself (EMCON and the hourly cap still hold)"
+                                        "them by itself (EMCON still holds)"
                                       : "BBS machine mode OFF: no automatic answers");
     if (after.routing != before.routing)
         core_.note(after.routing ? "BBS routing ON: matching traffic is sent on by the rules (needs machine mode on)"
@@ -752,9 +738,6 @@ std::string Engine::gate(bool routed) {
     if (!s.machine_mode) return "machine mode is off";
     if (routed && !s.routing) return "routing is off";
     if (core_.emcon()) return "EMCON is on";
-    if (s.auto_per_hour <= 0) return "automatic sends are set to 0 an hour";
-    if (auto_sent_last_hour() >= s.auto_per_hour)
-        return "the hourly cap of " + std::to_string(s.auto_per_hour) + " automatic sends is used up";
     return "";
 }
 

@@ -10,8 +10,7 @@
 //
 // Then the resend queue: a rally of 30 members, where many miss parts and
 // ask at once. Their asks are pooled, a part several missed goes once to the
-// whole net, the operator sends it all with one press, a member who keeps
-// asking is flagged, and an hourly cap and the next net slot pace the rest.
+// whole net, and repeated requests remain eligible for the next send.
 //
 // Calls and data are made up. The frequencies are public time-signal ones.
 #include "../src/api_server.h"
@@ -186,7 +185,7 @@ struct Box {
 // A box out of the can: it answers only the setup form until the call is
 // given, then starts as that station with the keys setup made.
 static Box out_of_can(const fs::path& dir, const std::string& typed, std::unique_ptr<ModemDriver> modem,
-                      int hold_s = 72 * 3600, int cap = 12) {
+                      int hold_s = 72 * 3600) {
     Box b;
     std::string got;
     JsonValue r = parsed(first_start::handle(dir.string(), g_now, R"({"cmd":"form_list"})", &got));
@@ -211,7 +210,6 @@ static Box out_of_can(const fs::path& dir, const std::string& typed, std::unique
     CoreConfig cfg{got, base + ".db", 3, 1, true};
     cfg.rx_service = "mars";  // a channel-less test link: MARS traffic
     cfg.parts_hold_s = hold_s;
-    cfg.parts_resend_per_hour = cap;
     // Thirty-one stores on one disk: without this the resend drain waits on
     // fsync under a loaded host, not on the core's own pacing.
     cfg.durable_commits = false;
@@ -693,7 +691,7 @@ static void rally(const fs::path& dir) {
         if (m.direction == "out" && m.dst == "ALL") ++bcast;
     CHECK(bcast == 2);
 
-    // A member that keeps asking is flagged, not served a third time.
+    // Repeat requests stay eligible beyond two repeats and twelve sends per hour.
     Box& X = M[20];  // STA-21
     radio_a->hold(true);
     r = form(*A.core, "NET_TAPE", {{"net", "flag net"}, {"members", "STA-21"}, {"days", "31"}});
@@ -703,7 +701,7 @@ static void rally(const fs::path& dir) {
     CHECK(xids.size() >= 2 && A.core->cancel(xids.back(), &err));
     radio_a->hold(false);
     CHECK(wait_for([&] { return num(waiting(*X.core), "have") == static_cast<double>(xids.size() - 1); }));
-    for (int round = 1; round <= 2; ++round) {
+    for (int round = 1; round <= 13; ++round) {
         ask(X, A, "tape");
         radio_a->hold(true);
         r = call(*A.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}});
@@ -713,20 +711,15 @@ static void rally(const fs::path& dir) {
     }
     ask(X, A, "tape");
     r = call(*A.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 0 && arr(r, "flagged").size() == 1 && str(first(arr(r, "flagged")), "station") == "STA-21");
-    CHECK(!ok(call(*A.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}})));  // nothing to send
-    // RESENDS: the flagged ask is a row of its own. A fourth ask is dropped.
+    CHECK(num(r, "sends") == 1 && num(r, "sent_last_hour") > 12 && num(r, "room") == -1);
+    const std::string repeat = str(first(arr(r, "rows")), "request");
+    CHECK(str(first(arr(r, "rows")), "state") == "WAIT");
     {
-        std::string flagged_rq = str(first(arr(r, "flagged")), "request");
-        bool row = false;
-        for (auto& x : arr(r, "rows"))
-            if (str(x, "request") == flagged_rq) row = str(x, "state") == "FLAGGED" && str(x, "station") == "STA-21";
-        CHECK(row);
         ask(X, A, "tape");
         r = call(*A.core, {{"cmd", "parts_queue"}});
         std::string again;
-        for (auto& f : arr(r, "flagged"))
-            if (str(f, "request") != flagged_rq) again = str(f, "request");
+        for (auto& f : arr(r, "rows"))
+            if (str(f, "state") == "WAIT" && str(f, "request") != repeat) again = str(f, "request");
         CHECK(!again.empty());
         CHECK(!ok(call(*A.core, {{"cmd", "parts_queue_drop"}, {"request", "NO-SUCH"}})));
         r = call(*A.core, {{"cmd", "parts_queue_drop"}, {"request", again}});
@@ -734,20 +727,13 @@ static void rally(const fs::path& dir) {
         CHECK(!ok(call(*A.core, {{"cmd", "parts_queue_drop"}, {"request", again}})));  // nothing left
         CHECK(!ok(call(*A.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", again}})));
         r = call(*A.core, {{"cmd", "parts_queue"}});
-        CHECK(arr(r, "flagged").size() == 1);
+        CHECK(num(r, "sends") == 1);
         bool dropped = false;
         for (auto& x : arr(r, "rows"))
             if (str(x, "request") == again) dropped = str(x, "state") == "DROPPED";
         CHECK(dropped);
     }
-    // The operator looks, and sends it by hand.
-    r = show(*A.core, "PARTS_REPEAT");
-    std::string flagged_id;
-    if (auto f = field_of(r, "id"))
-        for (auto& c : arr(*f, "choices"))
-            if (str(c, "label").find("FLAGGED") == 0) flagged_id = str(c, "value");
-    CHECK(!flagged_id.empty());
-    CHECK(ok(form(*A.core, "PARTS_REPEAT", {{"id", flagged_id}})));
+    CHECK(ok(form(*A.core, "PARTS_REPEAT", {{"id", repeat}})));
     CHECK(wait_for([&] { return arr(call(*X.core, {{"cmd", "parts_list"}}), "sets").empty(); }));
     CHECK(arr(call(*A.core, {{"cmd", "parts_queue"}}), "flagged").empty());
 
@@ -789,14 +775,14 @@ static void groups_not_frequencies(Core& c) {
     CHECK(says_frequency(c, "PNA SEALED TAPE 1\nGR 7\n" + tripping + "\nMEET ON 10.000 MHZ\nEND"));
 }
 
-// The cap and the net slot: at most 2 resends an hour here.
+// All requested parts can go at the next net slot.
 static void pacing(const fs::path& dir) {
     g_now = static_cast<int64_t>(std::time(nullptr));
     auto mc = std::make_unique<LoopbackModem>(0);
     auto md = std::make_unique<LoopbackModem>(0);
     LoopbackModem::connect(*mc, *md);
     LoopbackModem* radio_c = mc.get();
-    Box C = out_of_can(dir / "pc", "NCS-C", std::move(mc), 72 * 3600, 2);
+    Box C = out_of_can(dir / "pc", "NCS-C", std::move(mc));
     Box D = out_of_can(dir / "pd", "STA-D", std::move(md));
     if (!pair_up(C, D)) return;
     groups_not_frequencies(*C.core);
@@ -812,7 +798,7 @@ static void pacing(const fs::path& dir) {
     CHECK(wait_for([&] { return num(waiting(*D.core), "have") == of - 3; }));
     ask(D, C, "tape");
     r = call(*C.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 3 && num(r, "room") == 2 && num(r, "per_hour") == 2);
+    CHECK(num(r, "sends") == 3 && num(r, "room") == -1 && num(r, "per_hour") == 0);
     // RESENDS: one row for D's ask, the three parts, ready to go.
     CHECK(arr(r, "rows").size() == 1);
     const std::string rq = str(first(arr(r, "rows")), "request");
@@ -825,45 +811,24 @@ static void pacing(const fs::path& dir) {
     // The status strip's cap: nothing counted yet.
     r = call(*C.core, {{"cmd", "status"}});
     CHECK(!yes(r, "emcon"));
-    CHECK(num(sub(r, "cap"), "per_hour") == 2 && num(sub(r, "cap"), "used") == 0 &&
-          num(sub(r, "cap"), "room") == 2 && num(sub(r, "cap"), "resets_at") == 0);
-    // Both sources are named; machine mode is off, so its cap isn't in the total.
+    CHECK(num(sub(r, "cap"), "per_hour") == 0 && num(sub(r, "cap"), "used") == 0 &&
+          num(sub(r, "cap"), "room") == -1 && num(sub(r, "cap"), "resets_at") == 0);
+    // Both sources are named even with machine mode off.
     CHECK(arr(sub(r, "cap"), "covers").size() == 2 && arr(sub(r, "cap"), "sources").size() == 2);
     CHECK(str(first(arr(sub(r, "cap"), "sources")), "source") == "parts_resend" &&
           str(arr(sub(r, "cap"), "sources")[1], "source") == "bbs_auto" &&
           !yes(arr(sub(r, "cap"), "sources")[1], "active"));
-    // Now: two go, the third waits for the cap.
-    r = form(*C.core, "PARTS_QUEUE", {{"queue", "ALL"}, {"when", "NOW"}});
-    CHECK(ok(r) && num(sub(r, "result"), "sends") == 2 && num(sub(r, "result"), "left_for_cap") == 1);
-    CHECK(!str(sub(r, "result"), "room_at").empty());
-    CHECK(wait_for([&] { return num(waiting(*D.core), "have") == of - 1; }));
-    r = call(*C.core, {{"cmd", "parts_queue"}});
-    CHECK(num(r, "sends") == 1 && num(r, "room") == 0);
-    CHECK(str(first(arr(r, "rows")), "state") == "HELD-CAP");
-    // Sending the row now obeys the cap: nothing goes.
-    r = call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}});
-    CHECK(ok(r) && num(r, "sends") == 0 && num(r, "left_for_cap") == 1 && str(r, "request") == rq);
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "Y"}})));
     CHECK(str(first(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")), "state") == "HELD-EMCON");
     CHECK(!ok(call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}})));
     CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "N"}})));
-    // Status shows the cap spent, and when the rolling hour opens room again.
-    {
-        const double t = static_cast<double>(std::time(nullptr));
-        JsonValue st = call(*C.core, {{"cmd", "status"}});
-        const double at = num(sub(st, "cap"), "resets_at");
-        CHECK(num(sub(st, "cap"), "used") == 2 && num(sub(st, "cap"), "room") == 0);
-        CHECK(at > t + 3500 && at <= t + 3601);
-        // Machine mode on: its own cap joins the one number.
-        CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"auto_per_hour", "5"}})));
-        JsonValue st2 = call(*C.core, {{"cmd", "status"}});
-        CHECK(num(sub(st2, "cap"), "per_hour") == 7 && num(sub(st2, "cap"), "used") == 2 &&
-              num(sub(st2, "cap"), "room") == 5 && num(sub(st2, "cap"), "resets_at") == at);
-        CHECK(yes(arr(sub(st2, "cap"), "sources")[1], "active") && num(arr(sub(st2, "cap"), "sources")[1], "per_hour") == 5);
-        CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "false"}})));
-        CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "Y"}})) && yes(call(*C.core, {{"cmd", "status"}}), "emcon"));
-        CHECK(ok(call(*C.core, {{"cmd", "emcon"}, {"on", "N"}})) && !yes(call(*C.core, {{"cmd", "status"}}), "emcon"));
+    // Machine mode leaves both sources unlimited.
+    CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "true"}})));
+    JsonValue st = call(*C.core, {{"cmd", "status"}});
+    for (auto& source : arr(sub(st, "cap"), "sources")) {
+        CHECK(yes(source, "active") && num(source, "per_hour") == 0 && num(source, "room") == -1);
     }
+    CHECK(ok(call(*C.core, {{"cmd", "bbs_set"}, {"machine_mode", "false"}})));
     // The rest waits for the evening net, three hours on: held till then.
     std::time_t later = std::time(nullptr) + 3 * 3600;
     std::tm tm{};
@@ -873,15 +838,15 @@ static void pacing(const fs::path& dir) {
     CHECK(ok(form(*C.core, "SCHEDULE", {{"name", "evening net"}, {"days", "DAILY"}, {"time", hhmm}})));
     // The row, sent for the net slot (RESENDS s, then N).
     r = call(*C.core, {{"cmd", "parts_queue_send"}, {"service", "mars"}, {"request", rq}, {"when", "NET"}, {"net", "EVENING NET"}});
-    CHECK(ok(r) && yes(r, "held") && num(r, "sends") == 1);
+    CHECK(ok(r) && yes(r, "held") && num(r, "sends") == 3);
     std::string held_id = str(first(arr(r, "sent")), "id");
     CHECK(str(first(arr(call(*C.core, {{"cmd", "parts_queue"}}), "rows")), "state") == "HELD-NET");
     CHECK(C.core->get(held_id) && C.core->get(held_id)->state == "held");
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
-    CHECK(num(waiting(*D.core), "have") == of - 1);  // not on the air yet
-    // The net slot comes: the held part goes out by itself, and D opens the tape.
+    CHECK(num(waiting(*D.core), "have") == of - 3);  // not on the air yet
+    // The net slot comes: the held parts go out together, and D opens the tape.
     for (auto& a : C.core->part_asks())
-        if (a.sent_id == held_id) C.core->set_part_ask(a.request_id, a.part, "held", a.sent_id, now_utc() - 1);
+        if (a.state == "held") C.core->set_part_ask(a.request_id, a.part, "held", a.sent_id, now_utc() - 1);
     CHECK(wait_for([&] { return arr(call(*D.core, {{"cmd", "parts_list"}}), "sets").empty(); }));
     r = call(*D.core, {{"cmd", "key_open"}, {"id", str(waiting(*D.core, "Y"), "id")}});
     CHECK(ok(r) && num(r, "added") == 62);

@@ -178,7 +178,7 @@ int main() {
             ms);
     };
     CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"routing", "true"}, {"accept", "all"},
-                      {"ack", "auto"}, {"ack_delay_ms", "0"}, {"auto_per_hour", "120"}, {"commands_ct_only", "false"}})));
+                      {"ack", "auto"}, {"ack_delay_ms", "0"}, {"commands_ct_only", "false"}})));
     CHECK(ok(call(a, {{"cmd", "route_set"}, {"service", "mars"}, {"match", "UHW"}, {"route", "ALE WEST"}, {"ale", "AAR9AA"}})));
 
     // ---- set-up: a QSL can't be pointed at the amateur world ----------------

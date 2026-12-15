@@ -299,14 +299,9 @@ At the receiver:
   checks and the part was sent to that station before (`not_ours` otherwise).
   A part that comes to `ALL` alone doesn't start a set at a member: some part
   of it must have come to that member by name.
-- **Pacing.** At most 12 resends go out in any hour
-  (`--parts-resend-per-hour`, or `parts-resend-per-hour` in the settings; 0
-  for no cap). What the cap holds back stays in the queue, and the reply says
-  when there is room again. A station that asks again for a part already sent
-  to it twice is flagged, not served a third time: the operator looks into it
-  (its antenna, the path, the band) and can still send it by hand with
-  `parts_resend` (form PARTS_REPEAT). EMCON refuses a send now; a send held
-  for a net slot waits, and goes when EMCON is off.
+- **Repeat requests.** Each signed repeat joins the normal queue. EMCON
+  prevents immediate sends. Scheduled sends wait for their slot and for
+  EMCON to lift.
 - **Tapes don't pool across members.** Each member's tape is sealed to that
   member, so its parts are that member's alone and go to that member. Only a
   block every station got the same, such as a bundle given as a file, goes

@@ -41,7 +41,7 @@ Top to bottom, always present, never covered:
    right = the screen.
 3. Action bar: the keys that work on this screen, as buttons with the key shown first (`k QSL`).
 4. Help line: one-line help for the focused field or row (and for the item under the mouse).
-5. Status strip: queued / on air / failed / link state / EMCON / airtime room this hour (`status.cap`) /
+5. Status strip: queued / on air / failed / link state / EMCON / sends this hour (`status.cap.used`) /
    tuner (when present) / core connection. Click on a counter opens its screen.
 6. F-key bar: `F1 Guide  F2 Compose  F3 Inbox  F4 Pending  F5 Outbox  F6 Search  F7 Activity  F8 BBS  F9 Routes  F10 Main  F11 Resends  F12 Theme`.
 
