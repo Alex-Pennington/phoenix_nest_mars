@@ -12,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <set>
 
 namespace pna {
 
@@ -19,8 +20,9 @@ namespace {
 
 constexpr const char* kNoController =
     "no station controller is set up for this station (controller-socket): no ALE call is placed";
-constexpr const char* kNotIndividual =
-    "to is an individual ALE address: 1 to 15 of A-Z and 0-9; group calls, AllCall and AnyCall are not placed";
+constexpr const char* kNotAddress =
+    "to is an individual ALE address (1 to 15 of A-Z and 0-9), a group call (individual addresses joined by commas), "
+    "an AllCall (@?@, or selective @A@) or an AnyCall (@@?, selective @@A, double selective @AB)";
 
 // A call the operator placed here: the controller's claim, and what was asked.
 struct Placed {
@@ -150,10 +152,33 @@ std::string no_ale(const JsonValue& st) {
     return "";
 }
 
+// Why a collective call (group, AllCall or AnyCall) cannot carry the options asked for, or "".
+std::string collective_refusal(AleCall call, bool follow_on, bool poll, bool select) {
+    const std::string what = call == AleCall::group ? "a group call" : call == AleCall::allcall ? "an AllCall" : "an AnyCall";
+    if (follow_on) {
+        if (call == AleCall::group)
+            return "follow_on is an AQC-ALE follow-on, and AQC-ALE has no group call (MIL-STD-188-141B A.5.2.4.6, "
+                   "A.5.8.1.4.3)";
+        if (call == AleCall::allcall)
+            return "follow_on moves a link, and an AllCall makes no handshake and no link (MIL-STD-188-141B A.5.5.4.4)";
+        return "follow_on moves the link with the one station called, and an AnyCall names no station (MIL-STD-188-141B "
+               "A.5.2.4.8)";
+    }
+    if (poll) {
+        if (call == AleCall::allcall)
+            return "lqa_poll asks for a response, and an AllCall requests none (MIL-STD-188-141B A.5.2.4.7, A.5.5.4.4)";
+        return "lqa_poll reports one station's measurement both ways, and " + what +
+               " is answered in slots by several (MIL-STD-188-141B A.5.5.4.1)";
+    }
+    if (select) return "lqa_select ranks channels by one station's LQA, and " + what + " names no one station: choose the channel";
+    return "";
+}
+
 std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std::string>& req) {
     const std::string service = req["service"], to = req["to"];
     if (service.empty()) return err("give the service the ALE call is in (service)");
-    if (!ale_individual(to)) return err(kNotIndividual);
+    const AleAddress address = ale_address(to);
+    if (address.call == AleCall::invalid) return err(std::string(kNotAddress) + ": " + address.why);
     const auto follow_on = req.find("follow_on");
     if (follow_on != req.end() && follow_on->second != "voice" && follow_on->second != "data")
         return err("follow_on must be voice or data");
@@ -181,6 +206,9 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
     const bool poll = chosen[0];
     const bool select = chosen[1];
     if (amd != req.end() && poll) return err("amd cannot be combined with lqa_poll; nothing sent");
+    if (address.call != AleCall::individual)
+        if (std::string why = collective_refusal(address.call, follow_on != req.end(), poll, select); !why.empty())
+            return err(why + "; nothing sent");
     JsonValue st;
     std::string why;
     if (!read_status(gk, st, &why)) return err(why + "; not prepared");
@@ -242,6 +270,7 @@ std::string prepare_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
         .field("control", "local");
     if (!h.follow_on.empty()) w.field("follow_on", h.follow_on);
     if (!h.amd.empty()) w.field("amd", h.amd).field("text", "AMD: " + h.amd);
+    if (address.call != AleCall::individual) w.field("call", ale_call_name(address.call));
     w.end_object().end_object();
     core.note("ALE call to " + to + " (" + service + ", " + channel + ") prepared for the operator's y");
     return w.str();
@@ -273,6 +302,9 @@ std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
     if (!h.amd.empty()) q.field("amd", h.amd);
     if (!h.follow_on.empty()) q.field("follow_on", h.follow_on);
     if (h.ale_lqa_poll) q.field("lqa_poll", true);
+    // A collective call names its kind; an individual call's claim is as it always was.
+    const AleCall call = ale_address(h.item.to).call;
+    if (call != AleCall::individual) q.field("call", ale_call_name(call));
     q.end_object();
     GaleKeyReply r = gk.ask_within(q.str(), kAleClaimMs);
     if (!r.reached) {
@@ -307,6 +339,7 @@ std::string confirm_reply(AleHost& core, GaleKey& gk, std::map<std::string, std:
         .field("service", h.service)
         .field("channel", h.item.channel)
         .field("granted", granted);
+    if (call != AleCall::individual) w.field("call", ale_call_name(call));
     if (!granted) w.field("waiting", str_of(r.body, "waiting"));
     w.end_object();
     return w.str();
@@ -534,6 +567,128 @@ bool ale_individual(const std::string& to) {
     for (char c : to)
         if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
     return true;
+}
+
+namespace {
+
+// One address of `to`, by MIL-STD-188-141B A.5.2.4: an individual address, or an AllCall or AnyCall special address,
+// global or selective; or none, with why.
+enum class One { invalid, individual, allcall_global, allcall_selective, anycall_global, anycall_selective };
+
+bool alnum(char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+
+One one_address(const std::string& a, std::string* why) {
+    if (ale_individual(a)) return One::individual;
+    if (a.size() == 3 && a[0] == '@') {
+        if (a == "@?@") return One::allcall_global;                                  // A.5.2.4.7
+        if (alnum(a[1]) && a[2] == '@') return One::allcall_selective;               // A.5.2.4.7, "@A@"
+        if (a == "@@?") return One::anycall_global;                                  // A.5.2.4.8
+        if (a[1] == '@' && alnum(a[2])) return One::anycall_selective;               // A.5.2.4.8, "@@A"
+        if (alnum(a[1]) && alnum(a[2])) return One::anycall_selective;               // A.5.2.4.8, double selective "@AB"
+        if (a == "@@@") {
+            *why = "@@@ is the null address, directed to no station (MIL-STD-188-141B A.5.2.4.11)";
+            return One::invalid;
+        }
+    }
+    if (a.empty())
+        *why = "no address";
+    else if (a == "?@?")
+        *why = "?@? is the in-link address, used only inside a link (MIL-STD-188-141B A.5.2.4.12)";
+    else if (a.find('?') != std::string::npos)
+        *why = "a wildcard (?) is not placed (MIL-STD-188-141B A.5.2.4.9; @?B and @?? are not permitted, Table A-XI)";
+    else if (a.size() > 15)
+        *why = "an address is at most 15 characters (MIL-STD-188-141B A.5.2.4.4.2)";
+    else
+        *why = "an address is A-Z and 0-9, or a special address of three characters (MIL-STD-188-141B A.5.2.4.2)";
+    return One::invalid;
+}
+
+}  // namespace
+
+const char* ale_call_name(AleCall call) {
+    switch (call) {
+        case AleCall::individual: return "individual";
+        case AleCall::group: return "group";
+        case AleCall::allcall: return "allcall";
+        case AleCall::anycall: return "anycall";
+        default: return "";
+    }
+}
+
+AleAddress ale_address(const std::string& to) {
+    AleAddress r;
+    if (to.find(',') == std::string::npos) {
+        switch (one_address(to, &r.why)) {
+            case One::individual: r.call = AleCall::individual; break;
+            case One::allcall_global:
+            case One::allcall_selective: r.call = AleCall::allcall; break;
+            case One::anycall_global:
+            case One::anycall_selective: r.call = AleCall::anycall; break;
+            default: break;
+        }
+        return r;
+    }
+    // A list: a group call, or more than one selective AllCall or AnyCall sent by group addressing (A.5.5.4.4,
+    // A.5.5.4.5). Its addresses in call order, which sets each called station's slot (A.5.5.4.3.4).
+    AleCall kind = AleCall::invalid;
+    std::set<std::string> seen, first_words;
+    size_t words = 0, start = 0, n = 0;
+    for (;;) {
+        const size_t comma = to.find(',', start);
+        const std::string a = to.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        ++n;
+        const std::string at = "address " + std::to_string(n) + " of the list: ";
+        if (a.empty()) {
+            r.why = at + "none (addresses are joined by single commas, with no spaces)";
+            return r;
+        }
+        std::string why;
+        const One o = one_address(a, &why);
+        if (o == One::invalid) {
+            r.why = at + why;
+            return r;
+        }
+        if (o == One::allcall_global || o == One::anycall_global) {
+            r.why = at + "the global " + std::string(o == One::allcall_global ? "AllCall @?@" : "AnyCall @@?") +
+                    " is the only address of its call (MIL-STD-188-141B A.5.5.4.4, A.5.5.4.5)";
+            return r;
+        }
+        const AleCall k = o == One::individual        ? AleCall::group
+                          : o == One::allcall_selective ? AleCall::allcall
+                                                        : AleCall::anycall;
+        if (kind != AleCall::invalid && k != kind) {
+            r.why = at + "a list does not mix individual addresses, AllCalls and AnyCalls: AllCall and AnyCall addresses "
+                         "are the only addresses of their call (MIL-STD-188-141B A.5.5.4.4, A.5.5.4.5)";
+            return r;
+        }
+        kind = k;
+        if (!seen.insert(a).second) {
+            // A station's address appears once in a group call (A.5.2.4.6). A.5.2.4.7 lets a selective AllCall's
+            // "@A@" and "@B@" be the same character; the repeat selects no more stations, so the core asks for it once.
+            r.why = at + a + " is already in the list: " +
+                    (kind == AleCall::group ? "a station's address appears once in a group call (MIL-STD-188-141B A.5.2.4.6)"
+                                            : "a repeated subset selects no more stations; give it once");
+            return r;
+        }
+        words += (a.size() + 2) / 3;  // three characters a word (A.5.2.4.4)
+        std::string first = a.substr(0, 3);
+        first.resize(3, '@');  // a short address stuffed with @ (A.5.2.4.3)
+        first_words.insert(first);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (words > 12) {
+        r.why = "the list's addresses come to " + std::to_string(words) +
+                " ALE words, and a group call's are at most 12 (MIL-STD-188-141B A.5.5.4.3)";
+        return r;
+    }
+    if (first_words.size() > 5) {
+        r.why = "the list's addresses have " + std::to_string(first_words.size()) +
+                " different first words, and a group call's have at most 5 (MIL-STD-188-141B A.5.5.4.3)";
+        return r;
+    }
+    r.call = kind;
+    return r;
 }
 
 bool is_ale_call(const std::string& cmd) {

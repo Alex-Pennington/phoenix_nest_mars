@@ -3881,10 +3881,10 @@ In training every step call (`steps`, `step_prepare`, `step_confirm`, `step_canc
 
 ## ALE calls: ale_call_prepare, ale_call_confirm, ale_call_cancel, ale_calls, ale_call_release (Data link: link control)
 
-The operator places a 2G ALE call (MIL-STD-188-141B Appendix A) to one station from the kiosk's
+The operator places a 2G ALE call (MIL-STD-188-141B Appendix A [6]) from the kiosk's
 station book (gale-web's BOOK, `l` on the picked entry; greybeard-ale `docs/station-controller.md`,
 "ALE link control"). This is link control [141B D.4.2.8.1]:
-the core asks the station controller for a link to a station by its ALE address, and the
+the core asks the station controller for a link to a station, or a call to several, by ALE address, and the
 controller reports who is linked. SIS carries no link request, so the request is the controller's
 local `claim` with `to` (greybeard-ale `docs/station-controller.md`, "ALE link control"). The
 controller tunes, reads back, and keys each frame of the call (the call, the acknowledgment, the
@@ -3894,9 +3894,64 @@ and never under a standing grant: `ale` covers only the called station's answer 
 own address, and the controller keys an operator claim's frames under no standing mode. The core
 places no call by itself: no schedule, no automatic mode, no retry.
 
-Only an individual address is called: 1 to 15 of A-Z and 0-9, the controller's own rule. A group
-call, AllCall (`@?@`), AnyCall (`@@?`) or a wildcard (`?`) is refused, and nothing is sent (stage 4
-widens it only as each JITC call type is built). The service must be one the core has a table for.
+### The address: `to`
+
+`to` is always one string: in the request, the y's summary, the claim and `ale_calls`. It names one
+of four calls, each as 141B Appendix A defines it [6]:
+
+| `call` | `to` | 141B |
+|---|---|---|
+| individual | 1 to 15 of A-Z and 0-9, the controller's own rule. A net address has the same form. | A.5.2.4.4, A.5.2.4.5 |
+| group | Two or more individual addresses joined by single commas, no spaces, in call order: `BOB,EDGAR,SAMUEL`. Each address appears once. All the addresses come to at most 12 ALE words (three characters a word), with at most 5 different first words (a short address's first word stuffed with `@`). | A.5.2.4.6, A.5.5.4.3, A.5.2.4.3 |
+| allcall | The global AllCall `@?@`, alone; or a selective AllCall `@A@`, where `A` is one of A-Z and 0-9; or more than one selective AllCall joined by commas, `@A@,@B@`, sent by group addressing. | A.5.2.4.7, A.5.5.4.4 |
+| anycall | The global AnyCall `@@?`, alone; or a selective AnyCall `@@A`, or a double selective AnyCall `@AB`; or more than one of them joined by commas, sent by group addressing as for the AllCall. | A.5.2.4.8, A.5.5.4.5 |
+
+**Why one string, with commas.** 141B has no group address of its own: a group call is the
+sequence of the called stations' own individual addresses (A.5.2.4.6), and their order in the
+leading call sets each station's response slot (A.5.5.4.3.4). So `to` lists the member addresses,
+in that order. It is a string and not a JSON array because the core's request is one flat JSON
+object, and because `ale_calls` rows (the contract's `AleCallState`) and the controller's
+`status.linked` and `status.ale.last` already carry `to` as a string. The comma is not in the Basic
+38 subset (A.5.2.4.2), so it can never be read as part of an address. The controller splits `to` on
+commas, checks it by the rules in the table, and builds the frames from it: the unique first words in
+rotation, THRU and REP, during the scanning call, and the full addresses with TO and REP in the
+leading call (A.5.5.4.3.1, A.5.5.4.3.2). The core and the controller check `to` by the same rules.
+
+The y's summary, the claim, and `ale_call_confirm`'s answer carry `call` (`group`, `allcall` or
+`anycall`) for a collective call. An individual call's carry no `call`, exactly as before.
+
+Refused, with the rule and why, and nothing is sent:
+
+- a wildcard (`?` anywhere but the global AllCall and AnyCall, including `@A?`, `@?B` and `@??`)
+  (A.5.2.4.9, Table A-XI). Wildcard calls are not placed.
+- the null address `@@@`, which is directed to no station (A.5.2.4.11).
+- the in-link address `?@?`, which is used only inside a link (A.5.2.4.12).
+- a list that mixes individual addresses, AllCalls and AnyCalls. AllCall and AnyCall addresses are
+  the only addresses of their call (A.5.5.4.4, A.5.5.4.5).
+- the global AllCall or AnyCall in a list.
+- an empty member (`BOB,,SAM`, `BOB,`, a space).
+- an address twice. In a group call a station's address appears once (A.5.2.4.6). A.5.2.4.7 lets a
+  selective AllCall list repeat a character; the repeat selects no more stations, so the core asks
+  for it once.
+- more than 12 words or 5 different first words (A.5.5.4.3).
+
+**The options on a collective call.** Each refusal below comes at the prepare, before the
+controller is asked anything:
+
+- `follow_on`: refused. AQC-ALE has no group call (A.5.2.4.6 note, A.5.8.1.4.3). An AllCall makes no
+  handshake and no link to move (A.5.5.4.4). The controller's follow-on moves the link with the one
+  station called (greybeard-ale `docs/ale-follow-on-channel.md`), and an AnyCall names no station
+  (A.5.2.4.8).
+- `lqa_poll`: refused. An AllCall requests no response (A.5.2.4.7, A.5.5.4.4). A group call and an
+  AnyCall are answered in slots by several stations (A.5.5.4.1), and an LQA poll's outcome is one
+  station's measurement both ways (`AleLqa`). A.5.5.4.5 lets an AnyCall ask for LQA in its slotted
+  responses, but the core does not report it.
+- `lqa_select`: refused. The controller ranks channels by one station's LQA, and a collective call
+  names no one station. Choose the channel.
+- `amd`: accepted, as for an individual call. The message section is part of a group call's frame
+  (A.5.5.4.3.3), and of the AllCall and AnyCall frames (A.5.5.4.4, A.5.5.4.5).
+
+The service must be one the core has a table for.
 
 ### ale_call_prepare
 If `ale_calls.ale` advertises the corresponding capability, prepare accepts
@@ -3933,7 +3988,8 @@ placed there, and the claim names it. As with
 `key_prepare` on the controller link, the y is the core's own and no gale-key token is held. The
 dialog belongs to the connection that opened it, lasts 120 s, and is confirmed only there; a new
 prepare on the same connection drops the one before. Refused, with nothing held and no claim
-sent: no `service`, a `to` that is not an individual address, EMCON on, no controller socket set,
+sent: no `service`, a `to` that is none of the addresses above, an option that does not apply to a
+collective call, EMCON on, no controller socket set,
 a controller that does not answer, a controller whose `status.ale.radio` is null (no ALE link
 control: its `why`), a service with no `send_channel` (when no channel is picked), and a picked
 channel that is not a channel of the service in the channel plan (or a core with no station book).
@@ -3944,6 +4000,11 @@ channel that is not a channel of the service in the channel plan (or a core with
 sends the controller
 
     {"cmd":"claim","owner":"core","service":"S","kind":"operator","to":"<ADDRESS>","channel":"<LABEL>"}
+
+and, for a collective call, with its `call`:
+
+    {"cmd":"claim","owner":"core","service":"S","kind":"operator","to":"BOB,EDGAR,SAMUEL","channel":"<LABEL>",
+     "confirmed":true,"call":"group"}
 
 with no `hold_s` (the controller's `claim-max-s`), and answers
 
@@ -4133,3 +4194,7 @@ when verifying the sample-based forms.
 
 [5] DoD, *Interoperability and Performance Standards for Medium and High Frequency Radio Systems*,
 MIL-STD-188-141B, Appendix D.
+
+[6] DoD, *Interoperability and Performance Standards for Medium and High Frequency Radio Systems*,
+MIL-STD-188-141B, Appendix A, A.5.2.4 (Addressing), A.5.5.4 (One-to-many calling) and A.5.8.1.4
+(AQC-ALE address formats).
