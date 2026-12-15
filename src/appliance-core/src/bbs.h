@@ -23,7 +23,7 @@
 //
 // Principle 5 (nothing keys without the operator): every automatic send
 // needs machine mode on (and routing on, for routed traffic), is refused or
-// waits while EMCON is on, counts against auto_per_hour, and goes into the
+// waits while EMCON is on and goes into the
 // core's ordinary queue, so it is seen in the outbox and goes out the pinned
 // transmit route like everything else. Commands heard while machine mode was
 // off are never answered later.
@@ -73,19 +73,15 @@ struct Settings {
     int max_errors = 3;             // a message with more warnings is not held for QRU
     bool accept_malformed = false;  // garbled copies listed to QRU
     bool zee_multi = false;         // ZEE may send more than one message at once
-    int zee_max_bytes = 0;          // composite ZEE answer size; 0: worked out from the two below
-    int data_rate_bps = 600;        // for the worked-out size
-    int duty_s = 120;               // longest single transmission the radio takes, seconds
+    int zee_max_bytes = 0;          // composite ZEE answer size; 0: full message body
     bool remote_sync = false;
     int purge_days = 30;            // processed/discarded traffic kept this long
     int auto_mark_days = 0;         // processed marked old after this many days; 0: never
-    int auto_per_hour = 12;         // automatic sends an hour, all kinds; 0: none at all
     bool routing = false;
     std::string broadcast_ri;
 };
 
-// The ZEE answer size actually used (zee_max_bytes, or rate x duty / 8, at
-// most what one message can carry).
+// ZEE page size in bytes, bounded by the message format.
 int zee_limit(const Settings& s);
 
 struct Alias {
@@ -169,8 +165,7 @@ public:
 
     // Automatic sends in the last hour, and what the gate says now.
     int auto_sent_last_hour();
-    // When the oldest of those went (unix seconds), 0 when none: the cap
-    // has room again an hour after it.
+    // When the oldest of those went (unix seconds), 0 when none.
     int64_t auto_oldest_last_hour();
     // The message ids of those sends, so the status strip counts a send once
     // when the station controller's key of it counts too.

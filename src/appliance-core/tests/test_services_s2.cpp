@@ -115,6 +115,15 @@ int main() {
         CHECK(!one->valid("broken") && r.size() == 1 && contains(r[0], "missing column messages.names_private"));
     }
 
+    // Installed tables may still contain the retired controller columns.
+    {
+        auto legacy = replace_all(third_table("legacy", true), R"("keying": {)",
+                                  R"("keying": { "keys_per_hour": 1, "max_key_s": 1,)");
+        std::vector<std::string> refused;
+        auto old = pna::Services::from_texts({{"legacy", legacy}}, &refused);
+        CHECK(old->valid("legacy") && refused.empty());
+    }
+
     // The Step 0 keyed tools read an optional boolean from the service table.
     {
         const auto table = [](const std::string& name, const std::string& value) {

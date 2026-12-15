@@ -279,9 +279,9 @@ practice", and nothing is written.
 "queued":0,"sent":0,"acked":0,"failed":0,"received":0,"unacked":0,"held":0,"cancelled":0,
 "overheard":0,"garbled":0,"acks_waiting":0,"frames_dropped":0,"emcon":false,
 "receipted":0,"unacked_not_receipted":0,
-"cap":{"per_hour":12,"used":0,"room":12,"resets_at":0,"covers":["parts_resend","bbs_auto"],
-"sources":[{"source":"parts_resend","active":true,"per_hour":12,"used":0,"room":12,"resets_at":0},
-{"source":"bbs_auto","active":false,"per_hour":12,"used":0,"room":12,"resets_at":0}]},"advisor":""}`
+"cap":{"per_hour":0,"used":0,"room":-1,"resets_at":0,"covers":["parts_resend","bbs_auto"],
+"sources":[{"source":"parts_resend","active":true,"per_hour":0,"used":0,"room":-1,"resets_at":0},
+{"source":"bbs_auto","active":false,"per_hour":0,"used":0,"room":-1,"resets_at":0}]},"advisor":""}`
 
 `unacked`, `held`, `cancelled`, `overheard`, `garbled` and `emcon` are
 explained under "Working with MSC stations" below.
@@ -296,50 +296,21 @@ Transport ("A receipt back: `receipted`", under `list, get`):
 - `unacked_not_receipted`: `unacked` messages with no receipt back. This is
   the count an operator acts on. A next-hop receipt stops retries of that copy.
 
-`cap` is the airtime cap, for a status strip: one number for every source
-of transmissions the operator doesn't press for one by one. Each source has
-its own cap over a rolling hour (not a clock hour):
+`cap` reports usage over the last hour. The total and every source always
+report unlimited airtime with `per_hour` 0 and `room` -1. The core omits
+`keying.key_cap` even if a controller supplies it.
 
-- `parts_resend`: the resend queue of asked-for parts
-  (`--parts-resend-per-hour`, default 12; see parts_queue). Each send counts
-  once, however many stations asked. Always active.
-- `bbs_auto`: machine mode's automatic sends, answers and routed traffic
-  (`auto_per_hour` in bbs_set, default 12; see BBS). Active only while
-  machine mode is on.
-- `keyed`: every burst the station controller (or gale-key, on `link = burst`)
-  reported keyed in the hour: the operator's sends, automatic sends, ACKs and
-  orderwires alike, each burst once. Its `per_hour` is the `keys_per_hour` of
-  every service on this station that transmits, added up, and its `room` is what
-  is left of each service's count, added up, because the controller counts each
-  service on its own. A key of a service not on this station counts in `used`
-  only. Listed only on a station with a controller (`--link controller`, or
-  gale-key); always active there. The count is kept in the store, so it holds
-  across a restart.
+`covers` lists the sources. Each entry in `sources` reports its own `used`
+count and whether it is active.
 
-The top-level numbers are for the automatic sources (`parts_resend`, and
-`bbs_auto` while active), bounded by `keyed` where it is listed, because no
-automatic send goes once the controller's hourly count is used up:
-- `per_hour`: the automatic sources' caps added up; with `keyed`, the smaller of
-  that and `keyed`'s. 0 when a source has no cap (`--parts-resend-per-hour 0`)
-  and there is no `keyed`; `room` is then -1. With `keyed`, an automatic source
-  with no cap leaves `keyed`'s numbers.
-- `used`: sends counted in the last hour, each once, whichever sources count it
-  (a machine answer the controller keyed counts in both `bbs_auto` and `keyed`).
-- `room`: how many more automatic sends may go now; with `keyed`, never more
-  than `keyed`'s room.
-- `resets_at`: Unix time the oldest counted send ages out of its hour and
-  room opens again; 0 when nothing counts against the cap.
+- `parts_resend` counts each pooled resend once.
+- `bbs_auto` counts automatic BBS sends and is active in machine mode.
+- `keyed` counts each burst reported keyed by a connected controller once.
 
-`sources` gives the same for each source, with `active`. Ordinary traffic the
-operator sends, ACKs and orderwire have no per-hour cap of the core's own, but
-their keys use up `keyed`'s room as the controller counts them.
-
-`keyed` counts only the keys the core is told of: a result on the SIS socket
-(confirm) or in `BURST.key.json`. A key the controller makes on its own (a
-sounding, a link call, anything not handed down by the core) never reaches the
-core, and the 5066 interface carries no count of it, so `keyed` leaves it out
-and can show more room than the controller has. The controller's own count, and
-its refusal ("the hourly cap"), decide.
+The total `used` counts distinct sends across active sources. A message
+reported by multiple sources counts once. `resets_at` is the Unix time when
+the oldest reported event leaves the rolling hour, or zero for no events.
+These statistics never delay a send.
 
 `advisor` names the helper plugged in with `--advisor`, or is empty.
 
@@ -401,11 +372,6 @@ its state; `gale_key` carries the same value for one release:
     "keying":{"controller":"not answering","gale_key":"not answering","socket":"/run/gale-rx/control.sock",
       "why":"the station controller isn't running (no socket at /run/gale-rx/control.sock): nothing is keyed, bursts stay written",
       "standing":[],"held":0,"answers_written":0}
-
-When the controller reports the key budget, `keying.key_cap` has
-`per_hour`, `used`, `room` and `resets_at` (Unix seconds or zero when no
-opening time is known). This counts controller keys. The top-level `cap`
-still tracks the core's automatic-send budget.
 
 - `controller`: `answering` (the last request had its reply), `busy` (the
   controller took the last request and hadn't answered within the timeout;
@@ -1484,8 +1450,8 @@ standing ones alike, it runs the daemon's sequence:
    retried on `refused-keyed` with a bounded backoff, each try in the log.
    gale-key answers a key when it has ended. When its reply came after
    `--gale-key-timeout-ms` (it was still keying), the core first waits until
-   gale-key's `status` says it is no longer keyed (at most 130 s, gale-key's
-   120 s key cap and a margin). When `tuner_post_tx` is never taken, the
+   gale-key's `status` says it is no longer keyed (polling for up to 130 s).
+   When `tuner_post_tx` is never taken, the
    message's log says the tuner didn't go back to the RX antenna.
 
 With no tuner daemon set up, or none answering on its socket, gale-key is
@@ -2560,7 +2526,7 @@ A tape or bundle over 6000 bytes goes as numbered, signed parts
   lists the requests that came in and are still open (all of them with
   `all=Y`): each has `id`, `from`, `kind`, `tag`, `missing` and `states`, one
   per part: `waiting` (in the queue), `held` (for a net slot), `sent`,
-  `flagged` (asked again after resends), `not_ours` (never sent to that
+  `not_ours` (never sent to that
   station) or `unchecked` (the signature can't be checked here).
 - `parts_request {id}`: asks the set's sender for the missing parts, by
   number, in a signed message. Returns `to`, `tag`, `id` (the request sent)
@@ -2568,33 +2534,30 @@ A tape or bundle over 6000 bytes goes as numbered, signed parts
 - `parts_resend {id} | {to, tag, parts}`: sends parts again, for a request
   that came in (`id`; its signature must check) or as named (`parts="2 4"`).
   Only to a station they were sent to before. Returns `to`, `tag`,
-  `resent` (each `part` and `id`), `not_found` and `failed`. Serves a flagged
-  request too, by hand.
+  `resent` (each `part` and `id`), `not_found` and `failed`.
 - `parts_queue`: the resend queue, pooled. Returns `summary` (one line for the
   operator), `sends`, `stations`, `items` (each `kind`, `tag`, `part`, `to`:
-  a station or `ALL` when several asked, and `asked_by`), `flagged` (each
-  `station`, `tag`, `part`, `request`), `held` (each `id`, `tag`, `part`,
-  `goes_at`), `unchecked`, `not_ours`, `per_hour`, `sent_last_hour`, `room`
-  (-1 with no cap), `emcon`, and `rows` for the RESENDS screen: one per
+  a station or `ALL` when several asked, and `asked_by`), `flagged` (always empty
+  for compatibility), `held` (each `id`, `tag`, `part`, `goes_at`), `unchecked`,
+  `not_ours`, `per_hour` (0), `sent_last_hour`, `room` (-1), `emcon`,
+  and `rows` for the RESENDS screen, one per
   request a station sent (signed, for parts this station sent it), at most
   `limit` (default 100), open ones first. Each has `request`, `message` (the
   first part this station sent of that block, to open in MSG-VIEW), `kind`,
   `tag`, `title`, `station`, `parts` ("2 4"), `asked`, `age_s` and `state`:
-  `WAIT` (can go now), `HELD-EMCON`, `HELD-CAP` (past this hour's room),
-  `FLAGGED` (asked again after two resends), `HELD-NET` (held in the outbox
+  `WAIT` (can go now), `HELD-EMCON`, `HELD-NET` (held in the outbox
   for a net slot), `SENT` or `DROPPED`.
 - `parts_queue_send {when, net, request}`: sends the queue, or with `request`
-  only the parts that request asked for (its flagged parts too: the
-  operator chose to), each still pooled with every station asking for the
+  only the parts that request asked for, pooled with every station asking for the
   same part. Returns `request` when given. `when=NOW` (the default;
   refused during EMCON) or `when=NET` with `net` naming a net on the schedule
   (default: the next to sit); parts for a slot still to come are held and go
-  out when it starts. Up to the hourly cap. Returns `when`, `net`, `goes_at`,
+  out when it starts. Returns `when`, `net`, `goes_at`,
   `sent` (each `id`, `tag`, `part`, `to`, `stations`), `sends`, `stations`,
-  `held`, `left_for_cap` and `room_at` when the cap held some back, `failed`
+  `held`, `failed`
   and `left` (what stays in the queue).
 - `parts_queue_drop {request, part}`: drops a request's parts still waiting
-  or flagged (one of them with `part`): they won't be resent. Returns
+  (one of them with `part`). Returns
   `request`, `station`, `dropped`. Refused when nothing is left to drop.
 
 ### Keymaster
@@ -2754,7 +2717,7 @@ operator turns it on.
 
 Nothing here keys the radio by itself unless the operator turned machine mode
 on (and routing on, for routed traffic). Every automatic send is refused or
-waits while EMCON is on, counts against `auto_per_hour`, and goes into the
+waits while EMCON is on and goes into the
 ordinary queue, so it shows in the Out Box and Activity and goes out the
 pinned transmit route. A command heard while machine mode was off is never
 answered later.
@@ -2772,12 +2735,11 @@ nothing by itself.
 - `bbs_get` returns the settings: `machine_mode`, `suffix` (`-CM`),
   `machine_call` (this call with `-CM`), `accept`, `ack`, `ack_delay_ms`,
   `ack_to`, `commands_ct_only`, `max_errors`, `accept_malformed`,
-  `zee_multi`, `zee_max_bytes`, `data_rate_bps`, `duty_s`, `zee_limit` (the
+  `zee_multi`, `zee_max_bytes`, `zee_limit` (the
   ZEE answer size used), `remote_sync`, `duplicates` (the rule, as text),
-  `purge_days`, `auto_mark_days`, `auto_per_hour`, `auto_sent_last_hour`,
+  `purge_days`, `auto_mark_days`, `auto_sent_last_hour`,
   `routing`, `broadcast_ri`, `version`, and `auto_send` with
-  `auto_send_why_not` (empty, or `machine mode is off`, `EMCON is on`,
-  `the hourly cap of N automatic sends is used up`, ...).
+  `auto_send_why_not` (empty or a reason such as `machine mode is off` or `EMCON is on`).
 - `bbs_set` takes any of those keys and returns the same reply. A bad value
   refuses the whole call and changes nothing.
 
@@ -2792,11 +2754,9 @@ nothing by itself.
 | `max_errors` | 3 | a message with more parse warnings isn't held |
 | `accept_malformed` | false | hold those anyway |
 | `zee_multi` | false | ZEE may send more than one message |
-| `zee_max_bytes` | 0 | 0: worked out from `data_rate_bps` x `duty_s` / 8 (256 to 8192) |
-| `data_rate_bps`, `duty_s` | 600, 120 | for that |
+| `zee_max_bytes` | 0 | ZEE page size in bytes, 256 to 8192. Zero uses the full message body. |
 | `remote_sync` | false | refused either way for now |
 | `purge_days`, `auto_mark_days` | 30, 0 | `purge_days` is the age `purge` uses (In box, below); `auto_mark_days` is stored, not acted on yet |
-| `auto_per_hour` | 12 | automatic sends an hour, all kinds; 0 is none |
 | `routing` | false | send matching traffic on by the rules |
 | `broadcast_ri` | empty | struck from routed traffic, never picks a route |
 
@@ -3670,7 +3630,7 @@ calls. ALE call answers retain their own `ale` grant. Like `ale`,
 `{"ok":true,"mode":"routing","on":false,"gale_key":{...}}`. The mode is off in
 the core at once, whatever gale-key answers, and gale-key is sent `revoke`.
 EMCON turned on turns every mode off the same way. gale-key also revokes
-grants itself (EMCON, the hourly cap). A burst
+grants itself during EMCON. A burst
 keyed under a grant gale-key no longer holds comes back refused, and the
 message is `failed`; gale-key's reply turns that mode off in the core, so the
 next bursts wait for the operator's y. gale-key has no exit code of its own
@@ -3699,8 +3659,8 @@ standing request for that (#27). It asks again every 0.2 s:
 - `standing_off`, and EMCON's revoke of every grant: off in the core at once,
   as above; the revoke is asked with no end until the controller answers it.
   Still busy at 3 s, `standing_off` answers `"pending":true` with the
-  controller's reply. A revoke refused for 30 s (gale-key's `max_key_s`, its
-  longest key) is told once in the log and marked `overdue` in
+  controller's reply. The core logs a revoke still pending at 30 s once
+  and marks it `overdue` in
   `keying.standing_waiting`. A revoke drops a grant of its mode still being
   asked, so that grant never lands.
 
@@ -3846,7 +3806,7 @@ send, through the gate key_confirm uses. The core sends
 A step that keys nothing carries `marker` only when the controller gives one. The controller's exact
 `dummy_load_clear` reply is defined in greybeard-ale `docs/station-controller.md`. A `first_on_air` reply also carries `marker` (`{"name":"ON_AIR_ENABLED","written"}`, or null) and
 `marker_why`. A step that keys is answered when its key ends: the core waits up to 160 s for it
-(the controller's own wait on gale-key is 150 s, gale-key's 120 s key cap and 30 s), and up to
+(the controller waits up to 150 s for gale-key), and up to
 45 s for a step that keys nothing. A key that ended badly is the controller's refusal, `"error":"the
 station controller: <reason>"`, with its `exit`, `reason`, `keyed`, `keyed_s` and `unkey` beside it at
 the top level. A step that went unanswered gives "the station controller isn't answering (<why>)",

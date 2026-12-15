@@ -46,8 +46,6 @@ const std::vector<std::pair<const char*, std::vector<Col>>>& groups() {
           {"identity_file", K::StrOrNull},
           {"call_pattern", K::StrOrNull},
           {"listen_only_without_call", K::Bool},
-          {"max_key_s", K::Num},
-          {"keys_per_hour", K::Num},
           {"step0_bench", K::OptBool}}},
         {"priority", {{"radio", K::Num}, {"operator", K::Num}, {"automatic", K::Num}}},
         {"messages",
@@ -181,6 +179,8 @@ bool check_cols(const JsonValue& obj, const std::vector<Col>& cols, const std::s
         }
         if (!check_one(*v, c.kind, name, why)) return false;
     }
+    // Accept obsolete columns in installed tables without reading or requiring them.
+    if (where == "keying") known.insert({"max_key_s", "keys_per_hour"});
     for (auto& [k, _] : obj.obj)
         if (!known.count(k)) {
             if (why) *why = "unknown key " + where + "." + key_text(k);
@@ -305,8 +305,6 @@ bool parse_service_table(const std::string& stem, const std::string& text, Servi
     s.identity_file = str_or_empty(keying.get("identity_file"));
     s.call_pattern = str_or_empty(keying.get("call_pattern"));
     s.listen_only_without_call = keying.get("listen_only_without_call")->b;
-    s.keys_per_hour = static_cast<int>(keying.get("keys_per_hour")->n);
-    s.max_key_s = keying.get("max_key_s")->n;
     if (!s.call_pattern.empty()) {
         try {
             std::regex re(s.call_pattern);

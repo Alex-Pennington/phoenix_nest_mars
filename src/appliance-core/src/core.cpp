@@ -1443,8 +1443,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     const std::string kd = "keyed by " + by + (sis && keyed && !why.empty() ? " on " + why : std::string());
     const std::string failure = undelivered ? "ARQ delivery failed" : "not keyed";
     const std::string said = keyed ? kd : failure + " by " + by + ": " + (why.empty() ? "no reason given" : why);
-    // Every key the core is told of counts toward the hourly room (docs/api.md,
-    // status `cap`, source `keyed`), whatever state its message is in now.
+    // Count reported keys for usage statistics regardless of message state.
     if (keyed) {
         auto a = answer_bursts_.find(burst);
         store_.add_keyed(Store::Keyed{burst, m ? m->id : std::string(),
@@ -1474,7 +1473,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
     }
     if (unknown) store_.set_state(m->id, "written", "");
     if (!keyed) {
-        // gale-key revokes grants itself (EMCON, the hourly cap). A burst keyed
+        // gale-key revokes grants itself (e.g. EMCON). A burst keyed
         // under a grant it no longer holds comes back refused with its wording,
         // and that mode goes off here too, so the next bursts wait for the y.
         if (auto row = store_.key_row(m->id); row && !row->mode.empty() && gk_ &&

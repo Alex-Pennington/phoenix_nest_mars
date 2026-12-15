@@ -183,6 +183,8 @@ Store::Store(const std::string& path, bool durable) {
          " station TEXT NOT NULL, kind TEXT NOT NULL, tag TEXT NOT NULL, state TEXT NOT NULL,"
          " sent_id TEXT NOT NULL DEFAULT '', asked INTEGER NOT NULL, at INTEGER NOT NULL DEFAULT 0,"
          " PRIMARY KEY(request_id, part))");
+    // Return previously flagged repeats to the operator's normal resend queue.
+    exec("UPDATE part_asks SET state = 'waiting' WHERE state = 'flagged'");
     exec("CREATE TABLE IF NOT EXISTS keyed (burst TEXT PRIMARY KEY, msg_id TEXT NOT NULL, service TEXT NOT NULL,"
          " at INTEGER NOT NULL)");
     // What became of each received frame's automatic ACK (Data link): one row

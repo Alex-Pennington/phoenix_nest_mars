@@ -919,7 +919,7 @@ int main() {
     }
 
     // ---- automatic modes stay MARS only until stage 5 -----------------------
-    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"}, {"auto_per_hour", "120"},
+    CHECK(ok(call(a, {{"cmd", "bbs_set"}, {"machine_mode", "true"}, {"ack_delay_ms", "0"},
                       {"commands_ct_only", "false"}})));
     // A net with no channel has no service, so it takes a station of any
     // service heard while it is the one net open (audit C; docs/api.md, Nets).

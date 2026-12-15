@@ -3,7 +3,7 @@
 // A standing prepare, grant or revoke answered busy is asked again until it is
 // acknowledged, within a bound: a grant never outlives its y token and fails
 // in the log when the token runs out; a revoke is never given up, and is
-// shown when it is still refused after gale-key's longest key.
+// shown when it is still refused after 30 seconds.
 // Against a scripted link: no socket, nothing keyed. Every call is made up.
 #include "../src/gale_key.h"
 #include "../src/json.h"
@@ -244,7 +244,7 @@ int main() {
     }
 
     // ---- EMCON's revoke-every-grant under a long key: never given up, shown
-    // once it has been refused past gale-key's longest key, and done when the
+    // once it has been refused for 30 seconds, and done when the
     // key is down.
     {
         Rig r;

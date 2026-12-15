@@ -33,15 +33,13 @@ inline std::string test_identity_pattern(std::string table) {
 }
 
 // An explicit test policy for cases that exercise an ID-bearing service with
-// a low cap and no automatic data sends.
+// no automatic data sends.
 inline std::string test_amateur_key_policy(std::string table) {
     const auto modes = table.find("[", table.find("\"automatic_modes\""));
     table.replace(modes, table.find("]", modes) - modes + 1, R"(["ale"])");
     const auto id = table.find("null", table.find("\"station_id\""));
     table.replace(id, 4, R"({"interval_s":600,"margin_s":30,"form":"cw","wpm":20,"tone_hz":1000,
                             "level_dbfs":-10,"gap_s":0.3,"counts":["air","first"]})");
-    const auto cap = table.find_first_of("0123456789", table.find("\"keys_per_hour\""));
-    table.replace(cap, table.find_first_not_of("0123456789", cap) - cap, "12");
     return table;
 }
 

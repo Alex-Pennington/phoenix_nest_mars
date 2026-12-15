@@ -16,9 +16,7 @@
     "station_id": null,
     "identity_file": null,
     "call_pattern": null,
-    "listen_only_without_call": false,
-    "max_key_s": 30,
-    "keys_per_hour": 12
+    "listen_only_without_call": false
   },
   "priority": {"radio": 10, "operator": 60, "automatic": 20},
   "messages": {

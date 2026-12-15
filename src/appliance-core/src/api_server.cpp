@@ -1397,8 +1397,7 @@ std::vector<std::string> send_in_parts(Core& core, const std::string& to, const 
 // request is a row (Store::PartAsk). Rows asking for the same part of the
 // same block are one send: to the station, or to ALL when several stations
 // asked for a block that went to each of them. Nothing goes out until the
-// operator sends the queue (parts_queue_send), now or at the next net slot,
-// and then at most parts_resend_per_hour parts an hour.
+// operator sends the queue (parts_queue_send), now or at the next net slot.
 
 // The part's text as first sent to station (header to END line), or empty.
 std::string part_text_sent(Core& core, const std::string& station, const std::string& tag, int n,
@@ -1415,13 +1414,7 @@ std::string part_text_sent(Core& core, const std::string& station, const std::st
 // Takes requests that came in into the queue, once each.
 void sync_asks(Core& core, const std::vector<Message>& msgs) {
     std::set<std::string> known;
-    std::map<std::string, std::set<std::string>> served;  // station|tag|part -> resends made
-    for (auto& a : core.part_asks()) {
-        known.insert(a.request_id);
-        if ((a.state == "sent" || a.state == "held") && !a.sent_id.empty())
-            served[a.station + "|" + a.tag + "|" + std::to_string(a.part)].insert(a.sent_id);
-    }
-    // Oldest first, so a later repeat is weighed against what was sent before it.
+    for (auto& a : core.part_asks()) known.insert(a.request_id);
     for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
         const Message& m = *it;
         if (m.direction != "in" || m.state == "overheard" || known.count(m.id)) continue;
@@ -1442,9 +1435,6 @@ void sync_asks(Core& core, const std::vector<Message>& msgs) {
                 a.state = "unchecked";
             else if (part_text_sent(core, from, tag, n, msgs).empty())
                 a.state = "not_ours";
-            else if (core.parts_flag_after() > 0 &&
-                     static_cast<int>(served[from + "|" + tag + "|" + std::to_string(n)].size()) >= core.parts_flag_after())
-                a.state = "flagged";
             else
                 a.state = "waiting";
             core.put_part_ask(a);
@@ -1522,22 +1512,16 @@ std::string queue_summary(const std::vector<ResendGroup>& gs) {
 
 // The RESENDS screen's rows: one per request a station sent, with the parts
 // it asked for and where they stand. state, first that applies: WAIT (can
-// go now), HELD-EMCON, HELD-CAP (past this hour's room), FLAGGED (asked again
-// after two resends: the operator's call), HELD-NET (sent into the outbox,
+// go now), HELD-EMCON, HELD-NET (sent into the outbox,
 // held for a net slot), SENT, DROPPED. Requests that weren't signed, or ask
 // for parts this station never sent, aren't rows (unchecked, not_ours).
 void write_resend_rows(JsonWriter& w, Core& core, const std::vector<Store::PartAsk>& asks,
-                       const std::vector<ResendGroup>& groups, int room, const std::vector<Message>& msgs,
+                       const std::vector<Message>& msgs,
                        int64_t now, int limit) {
-    std::set<std::string> in_room;  // request|part inside this hour's room
-    for (size_t i = 0; i < groups.size(); ++i)
-        if (room < 0 || static_cast<int>(i) < room)
-            for (auto& [rid, n] : groups[i].rows) in_room.insert(rid + "|" + std::to_string(n));
     struct Row {
         std::string request, station, kind, tag;
         std::vector<int> parts;
         std::set<std::string> states;
-        bool any_in_room = false;
         int64_t asked = 0, at = 0;
     };
     std::map<std::string, Row> by;
@@ -1555,11 +1539,9 @@ void write_resend_rows(JsonWriter& w, Core& core, const std::vector<Store::PartA
         r.at = std::max(r.at, a.at);
         r.parts.push_back(a.part);
         r.states.insert(a.state);
-        if (a.state == "waiting" && in_room.count(a.request_id + "|" + std::to_string(a.part))) r.any_in_room = true;
     }
     auto label = [&](const Row& r) -> std::string {
-        if (r.states.count("waiting")) return core.emcon() ? "HELD-EMCON" : r.any_in_room ? "WAIT" : "HELD-CAP";
-        if (r.states.count("flagged")) return "FLAGGED";
+        if (r.states.count("waiting")) return core.emcon() ? "HELD-EMCON" : "WAIT";
         if (r.states.count("held")) return "HELD-NET";
         if (r.states.count("sent")) return "SENT";
         return "DROPPED";
@@ -1619,7 +1601,7 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         for (auto& id : order) {
             auto& rows = by_req[id];
             bool open = false;
-            for (auto& a : rows) open = open || a.state == "waiting" || a.state == "flagged" || a.state == "held";
+            for (auto& a : rows) open = open || a.state == "waiting" || a.state == "held";
             if (!open && req["all"] != "Y") continue;
             w.begin_object().field("id", id).field("from", rows[0].station)
                 .field("kind", rows[0].kind == "TAPE" ? std::string("tape") : std::string("bundle")).field("tag", rows[0].tag);
@@ -1633,7 +1615,7 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         return w.str();
     }
     // parts_queue_drop: the operator drops one station's request (RESENDS d):
-    // its parts still waiting, or flagged, won't be sent. part= drops one.
+    // its parts still waiting won't be sent. part= drops one.
     if (cmd == "parts_queue_drop") {
         const std::string rid = req["request"];
         if (rid.empty()) return error_reply("give the request to drop (parts_queue rows[].request)");
@@ -1643,7 +1625,7 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
             if (a.request_id != rid) continue;
             station = a.station;
             if (!req["part"].empty() && std::to_string(a.part) != req["part"]) continue;
-            if (a.state != "waiting" && a.state != "flagged" && a.state != "unchecked" && a.state != "not_ours")
+            if (a.state != "waiting" && a.state != "unchecked" && a.state != "not_ours")
                 continue;
             core.set_part_ask(a.request_id, a.part, "dropped", "", now_utc());
             ++dropped;
@@ -1661,15 +1643,13 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         auto msgs = core.list(5000);
         sync_asks(core, msgs);
         auto asks = core.part_asks();
-        // RESENDS s: send one request's parts. Its flagged parts go too (the
-        // operator chose to), pooled with anyone else asking for the same part.
+        // Pool selected parts with other requests for the same parts.
         const std::string only = cmd == "parts_queue_send" ? req["request"] : std::string();
         if (!only.empty()) {
             bool found = false, open = false;
             for (auto& a : asks)
                 if (a.request_id == only) {
                     found = true;
-                    if (a.state == "flagged") a.state = "waiting";
                     open = open || a.state == "waiting";
                 }
             if (!found) return error_reply("no request " + only + " in the resend queue");
@@ -1686,7 +1666,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
                     }
             groups = keep;
         }
-        const int cap = core.parts_resend_per_hour();
         const int64_t now = now_utc();
         auto write_queue = [&](JsonWriter& w, const std::vector<ResendGroup>& gs) {
             w.field("summary", queue_summary(gs));
@@ -1702,10 +1681,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
                 w.end_array().end_object();
             }
             w.end_array().begin_array("flagged");
-            for (auto& a : core.part_asks())
-                if (a.state == "flagged")
-                    w.begin_object().field("station", a.station).field("tag", a.tag).field("part", a.part)
-                        .field("request", a.request_id).end_object();
             w.end_array().begin_array("held");
             std::set<std::string> seen;
             for (auto& a : core.part_asks())
@@ -1721,17 +1696,14 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
             w.field("unchecked", unchecked).field("not_ours", not_ours);
         };
         if (cmd == "parts_queue") {
-            int64_t oldest = 0;
-            int used = resends_near(asks, now, &oldest);
             JsonWriter w;
             w.begin_object().field("ok", true);
             write_queue(w, groups);
-            const int room = cap > 0 ? std::max(0, cap - used) : -1;
-            w.field("per_hour", cap).field("sent_last_hour", used).field("room", room);
+            w.field("per_hour", 0).field("sent_last_hour", resends_near(asks, now, nullptr)).field("room", -1);
             w.field("emcon", core.emcon());
             int lim = 100;
             if (!req["limit"].empty()) lim = std::atoi(req["limit"].c_str());
-            write_resend_rows(w, core, asks, groups, room, msgs, now, lim);
+            write_resend_rows(w, core, asks, msgs, now, lim);
             w.end_object();
             return w.str();
         }
@@ -1759,9 +1731,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         } else if (core.emcon()) {
             return error_reply("EMCON is on, so nothing was sent. Send at the next net slot (when=NET), or when EMCON is lifted.");
         }
-        int64_t oldest = 0;
-        int used = resends_near(asks, go_at, &oldest);
-        int room = cap > 0 ? std::max(0, cap - used) : static_cast<int>(groups.size());
         const bool held = go_at > now;
         JsonWriter w;
         w.begin_object().field("ok", true).field("when", when);
@@ -1773,10 +1742,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         int done = 0;
         std::set<std::string> who;
         for (auto& g : groups) {
-            if (done >= room) {
-                left.push_back(g);
-                continue;
-            }
             std::string text;
             for (auto& st : g.stations)
                 if (text.empty()) text = part_text_sent(core, st, g.tag, g.part, msgs);
@@ -1794,9 +1759,6 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
         }
         w.end_array();
         w.field("sends", done).field("stations", static_cast<int>(who.size())).field("held", held);
-        w.field("left_for_cap", static_cast<int>(left.size()) - static_cast<int>(failed.size()));
-        if (!left.empty() && cap > 0 && room == done)
-            w.field("room_at", keys::time_text((oldest ? oldest : go_at) + 3600));
         w.begin_array("failed");
         for (auto& f : failed) w.field("", f);
         w.end_array();
@@ -1875,9 +1837,9 @@ std::optional<std::string> parts_cmd(Core& core, const station::Identity& me, co
             continue;
         }
         w.begin_object().field("part", n).field("id", id).end_object();
-        // Asks from that station for this part are answered (flagged ones too).
+        // Asks from that station for this part are answered.
         for (auto& a : core.part_asks())
-            if (a.station == to && a.tag == tag && a.part == n && (a.state == "waiting" || a.state == "flagged"))
+            if (a.station == to && a.tag == tag && a.part == n && a.state == "waiting")
                 core.set_part_ask(a.request_id, a.part, "sent", id, now_utc());
     }
     w.end_array().begin_array("not_found");
@@ -3417,18 +3379,16 @@ StatusHead Core::status_head() {
     return h;
 }
 
-// The cap's sources that are the message core's: the parts resend queue, and
-// the BBS's automatic sends (counted in the total only while machine mode is on).
+// Report rolling send counts for the status strip.
 void Core::cap_sources(std::vector<CapSource>& srcs, std::set<std::string>& sent_ids) {
     int64_t oldest = 0;
     const int64_t t = now_utc();
-    const int pc = parts_resend_per_hour();
     const int pu = resends_near(part_asks(), t, &oldest, &sent_ids);
-    srcs.push_back({"parts_resend", true, pc > 0 ? pc : -1, pu, oldest, -1});
+    srcs.push_back({"parts_resend", true, pu, oldest});
     bbs::Engine& be = bbs::engine(*this);
     const bbs::Settings bs = be.settings();
-    srcs.push_back({"bbs_auto", bs.machine_mode, std::max(0, bs.auto_per_hour), be.auto_sent_last_hour(),
-                    be.auto_oldest_last_hour(), -1});
+    srcs.push_back({"bbs_auto", bs.machine_mode, be.auto_sent_last_hour(),
+                    be.auto_oldest_last_hour()});
     if (bs.machine_mode)
         for (auto& id : be.auto_ids_last_hour()) sent_ids.insert(id);
 }

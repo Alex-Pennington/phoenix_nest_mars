@@ -151,8 +151,6 @@ std::vector<Row> make_table() {
                     "Hours after filing that a message still queued, held or unacked expires; 0 never."));
     t.push_back(num("parts-hold-h", "Traffic", "Hold incomplete parts", 0, 720, "h", "72",
                     "Hours to hold a message sent in parts for its missing parts; 0 holds forever."));
-    t.push_back(num("parts-resend-per-hour", "Traffic", "Parts sent again per hour", 0, 600, "", "12",
-                    "Parts sent again from the resend queue, at most this many an hour; 0 no cap."));
     t.push_back(pick("raw-rx-log", "Traffic", "Keep every burst heard", {"on", "off"}, "on",
                      "Keep each burst as heard, one file a day."));
     // ---- Book (ask 30) ----

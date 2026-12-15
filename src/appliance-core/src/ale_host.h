@@ -35,15 +35,12 @@ struct StatusHead {
     LinkState link;  // socket empty: no link source
 };
 
-// One source of the per-hour airtime cap `status` reports, besides the
-// controller's own count of keys (api_station.h).
+// Rolling usage for one source in status.cap.
 struct CapSource {
     std::string name;
     bool active = true;
-    int cap = -1;  // -1: no cap
     int used = 0;
     int64_t oldest = 0;
-    int room = -1;  // -1: from cap - used
 };
 
 // A burst the controller reported keyed in the last hour.
@@ -133,7 +130,7 @@ public:
     // The rest of `status`, rx_raw, voice_audio and station_log: what a host
     // with no message core has none of.
     virtual StatusHead status_head();
-    // The cap's sources other than the controller's keys, and the ids they counted.
+    // Usage sources other than the controller's keys, and the ids they counted.
     virtual void cap_sources(std::vector<CapSource>& sources, std::set<std::string>& sent_ids) {
         (void)sources;
         (void)sent_ids;

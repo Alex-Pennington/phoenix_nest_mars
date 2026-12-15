@@ -671,15 +671,15 @@ int main() {
         CHECK(m && has(m->last_error, "not keyed: refused: channel P1: passband outside the data segments"));
         CHECK(!s.in_outbox(rj_burst));  // a reject is final too
 
-        // ---- the status strip's hourly room counts the controller's keys: two keyed
-        //      (one in each service), the refused one not. Each fixture service allows 12.
+        // ---- the status strip's usage counts the controller's keys: two keyed
+        //      (one in each service), the refused one not.
         {
             JsonValue cap = sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap");
             JsonValue k = cap_source(cap, "keyed");
             if (num(k, "used") != 2) std::cout << "  cap: " << call(*s.core, {{"cmd", "status"}}) << "\n";
-            CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 24 && num(k, "room") == 22);
+            CHECK(flag(k, "active") && num(k, "used") == 2 && num(k, "per_hour") == 0 && num(k, "room") == -1);
             CHECK(num(k, "resets_at") > 0);
-            CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 12 && num(cap, "room") == 12);
+            CHECK(num(cap, "used") == 2 && num(cap, "per_hour") == 0 && num(cap, "room") == -1);
         }
 
         // ---- ARQ while the controller's status.linked says it for the message's station: mode 1, client
@@ -902,7 +902,7 @@ int main() {
         CHECK(s.core->get(ho)->last_error == kSisResultUnknown);
         CHECK(has(s.events_text(), "no answer from the station controller within 5 s"));
         CHECK(s.in_outbox(ho_burst));  // unknown: kept, a late answer is read against it
-        // The grace past the TTL covers the longest key and gale-key's order timeout.
+        // The grace past the TTL covers the controller response window.
         CHECK(SisLinkConfig().answer_grace_s >= 120 + 150);
 
         // ---- a dropped connection: what it held is settled the same way, and the link binds again
@@ -1010,13 +1010,13 @@ int main() {
             CHECK(s.core->get(stuck)->last_error == kSisResultUnknown);
             CHECK(has(s.events_text(), "its status gave no result within 1 s"));
             CHECK(s.gk->unsettled() == 0);
-            // The hourly room holds across the restarts: keyed, slow and down were keyed.
+            // The usage count holds across the restarts: keyed, slow and down were keyed.
             JsonValue k = cap_source(sub(parsed(call(*s.core, {{"cmd", "status"}})), "cap"), "keyed");
-            CHECK(num(k, "used") == 3 && num(k, "room") == 24 - 3);
+            CHECK(num(k, "used") == 3 && num(k, "room") == -1);
         }
         CHECK(f2.count_reqs() == 0);  // nothing went down a second time
         f2.stop();
-        // The settle wait covers the longest key and gale-key's order timeout.
+        // The settle wait covers the controller response window.
         CHECK(SisLinkConfig().settle_wait_s >= 120 + 150);
     }
 
