@@ -97,23 +97,31 @@ base="$(basename -- "$IN")"
 base="$(printf '%s' "${base%.*}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)"
 NAME="send-$(date -u +%Y%m%dT%H%M%SZ)-$$-$base.wav"
 PART=".$NAME.part"
+SIZE="$(stat -Lc %s -- "$IN")"
 SUM="$(sha256sum < "$IN" | cut -d' ' -f1)"
 
 q() { printf '%q' "$1"; }
 SPOOL="$(q "$PI_TX_SPOOL")"
-REMOTE_COPY="cd $SPOOL && umask 002 && cat > $(q "$PART") && sha256sum < $(q "$PART")"
-REMOTE_DROP="cd $SPOOL && rm -f -- $(q "$PART")"
-# shellcheck disable=SC2016  # $? and $rc are for the Pi's shell
-REMOTE_SEND="cd $SPOOL && mv -- $(q "$PART") $(q "$NAME") && { $(q "$PI_TXWAV") $TXWAV_ARGS$(q "$NAME"); rc=\$?; rm -f -- $(q "$NAME"); exit \$rc; }"
+# Only the WAV occupies the first SIZE bytes of stdin. The optional go
+# answer follows later. The Pi continues immediately after reporting a match.
+GO_ENV=""
+[[ -z "${DRAWS_SEND_GO:-}" ]] || GO_ENV="DRAWS_TXWAV_GO=1 "
+REMOTE_SEND="cd $SPOOL || exit 10
+trap 'rm -f -- $PART $NAME' EXIT
+(umask 002 && head -c $SIZE > $PART) || exit 10
+got=\$(sha256sum < $PART) || exit 10
+got=\${got%% *}
+if [ \"\$got\" != $SUM ]; then
+    echo draws-mismatch \"\$got\"
+    exit 10
+fi
+echo draws-verified || exit 10
+mv -- $PART $NAME && $GO_ENV$(q "$PI_TXWAV") $TXWAV_ARGS$NAME"
 
 if [[ "${DRAWS_DRY_RUN:-0}" == 1 ]]; then
-    echo "DRY: $SSH ${SSH_OPTS[*]} $DRAWS_PI_HOST '$REMOTE_COPY' < $(q "$IN")"
-    echo "DRY: compare the Pi's SHA-256 with $SUM; on a mismatch: $SSH ${SSH_OPTS[*]} $DRAWS_PI_HOST '$REMOTE_DROP'"
-    echo "DRY: $SSH ${SSH_OPTS[*]} $DRAWS_PI_HOST '$REMOTE_SEND'"
+    echo "DRY: $SSH ${SSH_OPTS[*]} $DRAWS_PI_HOST $(q "$REMOTE_SEND") < $(q "$IN")"
     exit 0
 fi
-
-drop() { "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_DROP" </dev/null >/dev/null 2>&1 || true; }
 
 # The timed go's answer (DRAWS_SEND_GO_WAIT=1): go once the go file's first line is go; stop on a stop line, the
 # file gone, or GO_HOLD_MS without a go. Times are EPOCHREALTIME in microseconds: no fork while it waits.
@@ -136,44 +144,45 @@ go_answer() {
     done
 }
 
-if ! got="$("$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_COPY" < "$IN")"; then
-    drop
-    die "the copy to $DRAWS_PI_HOST failed; nothing was keyed" 10
-fi
-got="${got%% *}"
-if [[ "$got" != "$SUM" ]]; then
-    drop
-    die "the copy on $DRAWS_PI_HOST does not match (local $SUM, Pi ${got:-none}); nothing was keyed" 10
-fi
-
 # From here the Pi may key. Ctrl-C does not stop it; say so.
 trap 'echo "draws-send: interrupted; the Pi may still be sending. draws-txwav ends it at the end of the file or at TX_MAX_SECONDS." >&2; exit 130' INT
-set +e
-if [[ -n "${DRAWS_SEND_GO:-}" ]]; then
-    # The go? (above): the send order as a coprocess, its output read line by line here. The fds are copied at
-    # once: bash closes the coprocess's own when it reaps it, which could lose the tx line still to be read.
-    coproc SENDER { exec "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "export DRAWS_TXWAV_GO=1 && $REMOTE_SEND"; }
-    SENDER_CHILD="$SENDER_PID"
-    exec {GO_OUT}<&"${SENDER[0]}" {GO_IN}>&"${SENDER[1]}"
-    # The timed go's wait between reads of the go file: a read with a timeout on a pipe nobody writes (no fork).
-    (( ! GO_TIMED )) || exec {NAP}<> <(:)
-    while IFS= read -r line <&"$GO_OUT"; do
-        if [[ "$line" == "draws-txwav: go?" ]]; then
-            if (( GO_TIMED )); then
-                go_answer >&"$GO_IN"
-            elif [[ -e "$DRAWS_SEND_GO" ]]; then echo go >&"$GO_IN"; else echo stop >&"$GO_IN"; fi
-        else
-            printf '%s\n' "$line"
-        fi
-    done
-    exec {GO_IN}>&- {GO_OUT}<&-
-    wait "$SENDER_CHILD"
-    rc=$?
-else
-    "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_SEND" </dev/null
-    rc=$?
+# Save stdout before Bash reaps the coprocess. Use the original stdin so closing GO_IN sends EOF.
+coproc SENDER { exec "$SSH" "${SSH_OPTS[@]}" "$DRAWS_PI_HOST" "$REMOTE_SEND"; }
+SENDER_CHILD="$SENDER_PID"
+exec {GO_OUT}<&"${SENDER[0]}"
+GO_IN="${SENDER[1]}"
+# Bound the local read too, so a growing file cannot supply its own go.
+if ! head -c "$SIZE" < "$IN" >&"$GO_IN" ||
+   [[ -z "${DRAWS_SEND_GO:-}" ]] || (( $(stat -Lc %s -- "$IN" || echo 0) < SIZE )); then
+    exec {GO_IN}>&-
 fi
-set -e
+(( ! GO_TIMED )) || exec {NAP}<> <(:)
+verified=0
+mismatch=""
+while IFS= read -r line <&"$GO_OUT"; do
+    if [[ "$line" == draws-verified ]]; then
+        printf 'draws-copy-end %s\n' "$EPOCHREALTIME" >&2
+        verified=1
+    elif [[ "$line" == draws-mismatch\ * ]]; then
+        mismatch="${line#* }"
+    elif [[ "$line" == "draws-txwav: go?" && -n "${DRAWS_SEND_GO:-}" ]]; then
+        if (( GO_TIMED )); then
+            go_answer >&"$GO_IN"
+        elif [[ -e "$DRAWS_SEND_GO" ]]; then echo go >&"$GO_IN"; else echo stop >&"$GO_IN"; fi
+    else
+        printf '%s\n' "$line"
+    fi
+done
+exec {GO_OUT}<&-
+rc=0
+wait "$SENDER_CHILD" || rc=$?
+if [[ -n "$mismatch" ]]; then
+    die "the copy on $DRAWS_PI_HOST does not match (local $SUM, Pi $mismatch); nothing was keyed" 10
+fi
+if (( ! verified && rc == 10 )); then
+    die "the copy to $DRAWS_PI_HOST failed; nothing was keyed" 10
+fi
+# A dropped connection can lose even the verification message.
 if (( rc == 255 )); then
     die "ssh to $DRAWS_PI_HOST failed during the send order: the burst MAY HAVE GONE OUT. Do not retry automatically; check the radio and the Pi first" 11
 fi

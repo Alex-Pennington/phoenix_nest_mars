@@ -120,6 +120,26 @@ pass "keying path refuses a file naming another host (exit 3)"
 write 2026-11-30 "garbled"
 rc="$(key)"; [[ $rc == 3 ]] || fail "keying path, malformed written: rc=$rc"
 pass "keying path refuses a malformed file (exit 3)"
+# A verified upload must still reach the same refusal before any PTT call.
+mkdir "$T/tx"
+cat > "$T/upstream.env" <<UP
+DRAWS_PI_HOST=fake-pi
+PI_TX_SPOOL=$T/tx
+PI_TXWAV=$TXWAV
+UP
+cat > "$T/fake-ssh" <<'FAKE'
+#!/bin/bash
+echo session >> "$TMPDIR/sessions"
+export DRAWS_DRY_RUN=1
+exec bash -c "${!#}"
+FAKE
+chmod +x "$T/fake-ssh"
+rc=0
+DRAWS_UPSTREAM_ENV="$T/upstream.env" DRAWS_SSH="$T/fake-ssh" DRAWS_DRY_RUN=0 \
+    "$HERE/bin/draws-send" --ale-answer "$T/burst.wav" >"$T/out" 2>"$T/err" || rc=$?
+[[ $rc == 3 && $(cat "$T/sessions") == session && -z $(ls -A "$T/tx") ]] || fail "verified send refusal: rc=$rc"
+grep -q '^draws-copy-end ' "$T/err" || fail "upload did not verify"
+pass "one-session send refuses malformed interlock after verification (exit 3)"
 [[ ! -e "$T/ptt.log" ]] || fail "PTT was called: $(cat "$T/ptt.log")"
 pass "PTT never called"
 

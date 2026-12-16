@@ -141,7 +141,7 @@ if written.date() != date:
 '
 check_interlock() {
     command -v python3 >/dev/null || die "keying is off: python3 is not installed, so the interlock cannot be checked" 3
-    python3 -I -c "$INTERLOCK_PY" "${TX_ENABLE_FILE:-}" "${TX_ENABLE_RADIO:-}" \
+    python3 -IS -c "$INTERLOCK_PY" "${TX_ENABLE_FILE:-}" "${TX_ENABLE_RADIO:-}" \
         "${TX_ENABLE_HOST:-}" "${TX_ENABLE_OWNER:-root}" || exit 3
 }
 
@@ -159,58 +159,25 @@ fi
 [[ $# -eq 1 && "$1" != -* ]] || die "usage: draws-txwav [--ale-answer] BURST.wav | draws-txwav --check" 2
 IN="$1"
 [[ -f "$IN" ]] || die "no such file: $IN" 2
-check_interlock
-command -v sox >/dev/null || die "sox is not installed"
-command -v soxi >/dev/null || die "soxi is not installed (comes with sox)"
-
-case "${DRAWS_PORT:-left}" in
-    left)  PCM="${TX_PCM_LEFT:-draws_left_tx}" ;;
-    right) PCM="${TX_PCM_RIGHT:-draws_right_tx}" ;;
-    *) die "DRAWS_PORT must be left or right" 2 ;;
-esac
-
-# Length check before anything is keyed.
-DUR="$(soxi -D "$IN")"
-BUDGET_MS=$(( TX_MAX_SECONDS * 1000 - PTT_LEAD_MS - PTT_TAIL_MS ))
-DUR_MS="$(awk -v d="$DUR" 'BEGIN { printf "%d", d * 1000 + 0.5 }')"
-(( DUR_MS > 0 )) || die "$IN has no audio"
-(( DUR_MS <= BUDGET_MS )) || die "$IN is ${DUR}s; the limit is ${TX_MAX_SECONDS}s with PTT lead and tail"
-
-# One transmission at a time.
-LOCK="${DRAWS_LOCK:-/run/lock/draws-tx.lock}"
-exec 9>"$LOCK" || die "cannot open lock $LOCK"
-flock -n 9 || die "another transmission is running"
-
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/draws-tx.XXXXXX")"
-TXFILE="$WORK/tx48k.wav"
-# High-quality resample to the card rate, mono; asound.conf routes it to the port.
-sox -q "$IN" -r 48000 -c 1 -b 16 -e signed-integer "$TXFILE" rate -v 48000
-
-WATCHDOG_PID=""
+# Overlap the client's Python startup and imports with the interlock and
+# audio preparation. No lock fd exists yet for the client to inherit.
 TXPLAY_CHILD=""
-unkey() {
-    "$PTT" off >&2 || true
-    if [[ -n "$WATCHDOG_PID" ]]; then kill "$WATCHDOG_PID" 2>/dev/null || true; fi
-    # the held player drops the file as soon as this client's socket closes
-    if [[ -n "${TXPLAY_CHILD:-}" ]]; then kill "$TXPLAY_CHILD" 2>/dev/null || true; fi
-    rm -rf "$WORK"
-}
-trap unkey EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-
-# Watchdog: its own session, so it survives a kill of this script. It must not
-# hold the lock (fd 9), or back-to-back sends would be refused. If a killed
-# send's watchdog is still waiting, it may cut the next send short: safe side.
-# shellcheck disable=SC2016  # $1 and $2 are for the inner bash
-setsid bash -c 'sleep "$1"; "$2" off' _ "$TX_MAX_SECONDS" "$PTT" </dev/null >/dev/null 2>&1 9>&- &
-WATCHDOG_PID=$!
-
 # The held player takes the file before anything is keyed, or it is not used.
 # shellcheck disable=SC2016
 TXPLAY_PY='
 import os, select, socket, sys
-path, wav = sys.argv[1:3]
+path = sys.argv[1]
+# The parent writes a NUL-terminated path only after conversion. An early
+# refusal closes the pipe, so this client exits without touching the socket.
+wav = bytearray()
+while True:
+    c = sys.stdin.buffer.read(1)
+    if not c:
+        sys.exit(6)
+    if c == b"\0":
+        break
+    wav.extend(c)
+wav = bytes(wav)
 buf = b""
 def say(t):
     sys.stdout.write(t + "\n")
@@ -276,12 +243,66 @@ if [[ "$DRY" == 1 && -z "${DRAWS_TXPLAY_SOCK:-}" ]]; then
 elif [[ ! -S "$TXPLAY_SOCK" ]]; then
     HELD_WHY="no held player (no socket $TXPLAY_SOCK)"
 else
-    coproc TXPLAY { exec 9>&- timeout --signal=KILL "$(( TX_MAX_SECONDS + 15 ))" python3 -I -c "$TXPLAY_PY" "$TXPLAY_SOCK" "$TXFILE"; }
+    coproc TXPLAY { exec 9>&- timeout --signal=KILL "$(( TX_MAX_SECONDS + 15 ))" python3 -IS -c "$TXPLAY_PY" "$TXPLAY_SOCK"; }
     # bash unsets TXPLAY_PID itself once it reaps the coprocess: keep our own copy
     # shellcheck disable=SC2153  # set by coproc
     TXPLAY_CHILD="$TXPLAY_PID"
     TXPLAY_IN="${TXPLAY[1]}"
     TXPLAY_OUT="${TXPLAY[0]}"
+fi
+
+check_interlock
+command -v sox >/dev/null || die "sox is not installed"
+command -v soxi >/dev/null || die "soxi is not installed (comes with sox)"
+
+case "${DRAWS_PORT:-left}" in
+    left)  PCM="${TX_PCM_LEFT:-draws_left_tx}" ;;
+    right) PCM="${TX_PCM_RIGHT:-draws_right_tx}" ;;
+    *) die "DRAWS_PORT must be left or right" 2 ;;
+esac
+
+# Length check before anything is keyed.
+DUR="$(soxi -D "$IN")"
+BUDGET_MS=$(( TX_MAX_SECONDS * 1000 - PTT_LEAD_MS - PTT_TAIL_MS ))
+DUR_MS="$(awk -v d="$DUR" 'BEGIN { printf "%d", d * 1000 + 0.5 }')"
+(( DUR_MS > 0 )) || die "$IN has no audio"
+(( DUR_MS <= BUDGET_MS )) || die "$IN is ${DUR}s; the limit is ${TX_MAX_SECONDS}s with PTT lead and tail"
+
+# One transmission at a time.
+LOCK="${DRAWS_LOCK:-/run/lock/draws-tx.lock}"
+exec 9>"$LOCK" || die "cannot open lock $LOCK"
+flock -n 9 || die "another transmission is running"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/draws-tx.XXXXXX")"
+TXFILE="$WORK/tx48k.wav"
+# High-quality resample to the card rate, mono; asound.conf routes it to the port.
+sox -q "$IN" -r 48000 -c 1 -b 16 -e signed-integer "$TXFILE" rate -v 48000
+
+WATCHDOG_PID=""
+unkey() {
+    "$PTT" off >&2 || true
+    if [[ -n "$WATCHDOG_PID" ]]; then kill "$WATCHDOG_PID" 2>/dev/null || true; fi
+    # the held player drops the file as soon as this client's socket closes
+    if [[ -n "${TXPLAY_CHILD:-}" ]]; then kill "$TXPLAY_CHILD" 2>/dev/null || true; fi
+    rm -rf "$WORK"
+}
+trap unkey EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Watchdog: its own session, so it survives a kill of this script. It must not
+# hold the lock (fd 9), or back-to-back sends would be refused. If a killed
+# send's watchdog is still waiting, it may cut the next send short: safe side.
+# shellcheck disable=SC2016  # $1 and $2 are for the inner bash
+setsid bash -c 'sleep "$1"; "$2" off' _ "$TX_MAX_SECONDS" "$PTT" </dev/null >/dev/null 2>&1 9>&- &
+WATCHDOG_PID=$!
+
+# Only now let the client connect and LOAD. Ignore a possible broken
+# pipe (client died during startup) during this write and use normal fallback.
+if [[ -n "$TXPLAY_CHILD" ]]; then
+    trap '' PIPE
+    printf '%s\0' "$TXFILE" >&"$TXPLAY_IN" || true
+    trap - PIPE
     line=""
     read -r -t 3 -u "$TXPLAY_OUT" line || true
     if [[ "$line" == "READY "* ]]; then

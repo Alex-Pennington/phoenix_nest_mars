@@ -260,10 +260,12 @@ export DRAWS_DRY_RUN=1
 if [[ -n "${CORRUPT_TEE:-}" && "$*" == *"tee "* ]]; then
     head -c 10 | bash -c "$*"; exit
 fi
-if [[ -n "${CORRUPT_COPY:-}" && "$*" == *"cat > "* ]]; then
-    head -c 100 | bash -c "$*"; exit
+if [[ -n "${CORRUPT_COPY:-}" && "$*" == *"head -c "* ]]; then
+    { printf X; tail -c +2; } | bash -c "$*"; exit
 fi
 if [[ -n "${FAIL_SEND:-}" && "$*" == *"draws-txwav"* ]]; then
+    cat >/dev/null
+    echo draws-verified
     exit 255
 fi
 if [[ -n "${CORRUPT_CAT:-}" && "$*" == "cat -- "*"$CORRUPT_CAT" ]]; then
@@ -306,11 +308,11 @@ rm -f "$T/tx-enabled"
 
 # 9. draws-send.
 out="$("$HERE/bin/draws-send" "$T/burst.wav")"
-[[ "$(grep -c '^DRY: ' <<<"$out")" == 3 ]] || fail "send dry run: $out"
+[[ "$(grep -c '^DRY: ' <<<"$out")" == 1 ]] || fail "send dry run: $out"
 [[ ! -s "$SSH_LOG" && -z "$(ls -A "$T/tx")" ]] || fail "send dry run reached the Pi"
 grep -q "draws-txwav send-[0-9TZ]*-[0-9]*-burst.wav" <<<"$out" || fail "send dry run does not name the file: $out"
-[[ "$(grep -c -- "-i $T/fake-key -o HostKeyAlias=fake-alias fake-pi" <<<"$out")" == 3 ]] || fail "send dry run does not use the settings file's ssh options: $out"
-pass "draws-send dry run prints its three ssh steps and touches nothing"
+[[ "$(grep -c -- "-i $T/fake-key -o HostKeyAlias=fake-alias fake-pi" <<<"$out")" == 1 ]] || fail "send dry run does not use the settings file's ssh options: $out"
+pass "draws-send dry run prints one ssh command and touches nothing"
 
 rc=0; out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" 2>&1)" || rc=$?
 [[ $rc == 3 && "$out" == *"keying is off"* && "$out" != *"op dh"* ]] || fail "send without the enable file: rc=$rc $out"
@@ -318,18 +320,26 @@ rc=0; out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/
 pass "draws-send without the enable file: draws-txwav's refusal (exit 3) comes back, nothing keyed, spool empty"
 
 enable
+mv "$T/tx" "$T/tx-away"
+rc=0; out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" 2>&1)" || rc=$?
+mv "$T/tx-away" "$T/tx"
+[[ $rc == 10 && "$out" == *"nothing was keyed"* && "$out" != *"op dh"* ]] || fail "copy failure: rc=$rc $out"
+pass "draws-send with no spool: exit 10, never keyed"
+
+: > "$SSH_LOG"
 rc=0; out="$(CORRUPT_COPY=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" 2>&1)" || rc=$?
+[[ $(grep -c "^fake-pi :: " "$SSH_LOG") == 1 && "$out" != *draws-copy-end* ]] || fail "bad copy session or stamp"
 [[ $rc == 10 && "$out" == *"does not match"* && "$out" != *"op dh"* ]] || fail "send with a bad copy: rc=$rc $out"
 [[ -z "$(ls -A "$T/tx")" ]] || fail "bad copy left in the spool: $(ls -A "$T/tx")"
 pass "draws-send with a copy that does not verify: exit 10, never keyed, copy deleted"
 
 rc=0; out="$(FAIL_SEND=1 DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav" 2>&1)" || rc=$?
 [[ $rc == 11 && "$out" == *"MAY HAVE GONE OUT"* ]] || fail "send-stage ssh failure: rc=$rc $out"
-rm -f "$T/tx/".send-*.part
 pass "draws-send: ssh failing during the send order is exit 11 (may have keyed), not the copy stage's 10"
 
+: > "$SSH_LOG"
 out="$(DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" "$T/burst.wav")"
-while IFS= read -r l; do echo "     $l"; done <<<"$out"
+[[ $(grep -c "^fake-pi :: " "$SSH_LOG") == 1 && "$out" != *draws-verified* ]] || fail "send session or stdout"
 seq="$(echo "$out" | grep -v '"event":"tx"' | grep -n -E 'op dh|aplay|op dl' | cut -d: -f2- | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
 [[ "$seq" == "op dh aplay op dl " ]] || fail "send sequence was: $seq"
 echo "$out" | grep -q '"file":"send-[0-9TZ]*-[0-9]*-burst.wav"' || fail "send: no tx record for the sent file"
@@ -350,11 +360,36 @@ for bad in "--ale-answer" "--other $T/burst.wav" "--ale-answer --ale-answer $T/b
 done
 pass "draws-send --ale-answer: only the send order carries it, to draws-txwav; a bad option is exit 2"
 
+# Capture both sides of the Pi conversion. The original send handed the
+# entire input to draws-txwav. Use repeatable SoX dither only in this test.
+mkdir "$T/capture"
+cat > "$T/capture/sox" <<'FAKE'
+#!/bin/bash
+set -eu
+cp -- "$2" "$TMPDIR/received.wav"
+"$REAL_SOX" "$@"
+cp -- "${11}" "$TMPDIR/converted.wav"
+FAKE
+chmod +x "$T/capture/sox"
+sox -q "$T/burst.wav" -r 48000 -c 1 -b 16 "$T/native.wav"
+for wav in "$T/native.wav" "$T/burst.wav"; do
+    rm -f "$T/received.wav" "$T/converted.wav"
+    sox -R -q "$wav" -r 48000 -c 1 -b 16 -e signed-integer "$T/reference.wav" rate -v 48000
+    SOX_OPTS=-R REAL_SOX="$(command -v sox)" FAKEBIN="$T/capture" DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" \
+        "$HERE/bin/draws-send" --ale-answer "$wav" >/dev/null 2>"$T/send.err"
+    [[ $(grep -c draws-copy-end "$T/send.err") == 1 ]] || fail "copy stamp count"
+    grep -Exq 'draws-copy-end [0-9]{10}\.[0-9]{6}' "$T/send.err" || fail "bad copy stamp"
+    cmp "$wav" "$T/received.wav" || fail "changed spool bytes for $wav"
+    cmp "$T/reference.wav" "$T/converted.wav" || fail "changed conversion for $wav"
+done
+pass "draws-send: identical input and converted WAV bytes at 48 and 8 kHz"
+
 # 9b. The go file (greybeard-ale#95): with DRAWS_SEND_GO, draws-send has draws-txwav ask go? just before PTT on and
 # answers go only while that file is there. Its other output passes through; the go? line does not.
 : > "$SSH_LOG"
 touch "$T/go"
 out="$(DRAWS_SEND_GO="$T/go" DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" "$HERE/bin/draws-send" --ale-answer "$T/burst.wav")"
+[[ $(grep -c "^fake-pi :: " "$SSH_LOG") == 1 ]] || fail "go session count"
 grep -q "DRAWS_TXWAV_GO=1 .*draws-txwav --ale-answer send-" "$SSH_LOG" || fail "send go: the order: $(cat "$SSH_LOG")"
 seq="$(echo "$out" | grep -v '"event":"tx"' | grep -E 'op dh|aplay|op dl' | sed -E 's/.*(op dh|aplay|op dl).*/\1/' | tr '\n' ' ')"
 [[ "$seq" == "op dh aplay op dl " ]] || fail "send go: sequence was: $seq"
