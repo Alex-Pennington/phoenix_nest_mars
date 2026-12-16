@@ -350,6 +350,29 @@ for bad in "--ale-answer" "--other $T/burst.wav" "--ale-answer --ale-answer $T/b
 done
 pass "draws-send --ale-answer: only the send order carries it, to draws-txwav; a bad option is exit 2"
 
+# Capture both sides of the Pi conversion. The original send handed the
+# entire input to draws-txwav. Use repeatable SoX dither only in this test.
+mkdir "$T/capture"
+cat > "$T/capture/sox" <<'FAKE'
+#!/bin/bash
+set -eu
+cp -- "$2" "$TMPDIR/received.wav"
+"$REAL_SOX" "$@"
+cp -- "${11}" "$TMPDIR/converted.wav"
+FAKE
+chmod +x "$T/capture/sox"
+sox -q "$T/burst.wav" -r 48000 -c 1 -b 16 "$T/native.wav"
+for wav in "$T/native.wav" "$T/burst.wav"; do
+    rm -f "$T/received.wav" "$T/converted.wav"
+    sox -R -q "$wav" -r 48000 -c 1 -b 16 -e signed-integer "$T/reference.wav" rate -v 48000
+    SOX_OPTS=-R REAL_SOX="$(command -v sox)" FAKEBIN="$T/capture" DRAWS_DRY_RUN=0 DRAWS_SSH="$T/fake-ssh" \
+        "$HERE/bin/draws-send" --ale-answer "$wav" >/dev/null 2>"$T/send.err"
+    grep -qx draws-copy-end "$T/send.err" || fail "no copy stamp"
+    cmp "$wav" "$T/received.wav" || fail "changed spool bytes for $wav"
+    cmp "$T/reference.wav" "$T/converted.wav" || fail "changed conversion for $wav"
+done
+pass "draws-send: identical input and converted WAV bytes at 48 and 8 kHz"
+
 # 9b. The go file (greybeard-ale#95): with DRAWS_SEND_GO, draws-send has draws-txwav ask go? just before PTT on and
 # answers go only while that file is there. Its other output passes through; the go? line does not.
 : > "$SSH_LOG"

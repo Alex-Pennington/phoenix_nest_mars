@@ -146,6 +146,9 @@ if [[ "$got" != "$SUM" ]]; then
     die "the copy on $DRAWS_PI_HOST does not match (local $SUM, Pi ${got:-none}); nothing was keyed" 10
 fi
 
+# The upstream observer timestamps receipt of this line.
+echo "draws-copy-end" >&2
+
 # From here the Pi may key. Ctrl-C does not stop it; say so.
 trap 'echo "draws-send: interrupted; the Pi may still be sending. draws-txwav ends it at the end of the file or at TX_MAX_SECONDS." >&2; exit 130' INT
 set +e
