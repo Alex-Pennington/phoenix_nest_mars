@@ -1953,9 +1953,8 @@ GaleKey::Prepared GaleKey::prepare_sis(const KeyItem& it) {
 }
 
 bool GaleKey::linked_arq(const std::string& service, const std::string& to) {
-    // greybeard-ale docs/station-controller.md, status: "linked":[{"service","to","arq",...}]:
-    // arq true while the controller's 5066 node would take a message to that
-    // station now. Not answered, or no such entry: non-ARQ, as before.
+    // The controller labels a linked node with its first address (to).
+    // A receipt may be addressed to any of the node's other addresses.
     if (to.empty()) return false;
     GaleKeyReply st = status();
     const JsonValue* l = st.answered ? member(st.body, "linked") : nullptr;
@@ -1964,10 +1963,17 @@ bool GaleKey::linked_arq(const std::string& service, const std::string& to) {
         for (auto& ch : x) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         return x;
     };
-    for (auto& e : l->arr) {
+    const auto destination = upper(to);
+    for (const auto& e : l->arr) {
         const JsonValue* a = member(e, "arq");
         const bool arq = a && a->type == JsonValue::Type::Bool && a->b;
-        if (arq && text_of(e, "service") == service && upper(text_of(e, "to")) == upper(to)) return true;
+        if (!arq || text_of(e, "service") != service) continue;
+        if (upper(text_of(e, "to")) == destination) return true;
+        const auto* addresses = member(e, "addresses");
+        if (!addresses || !addresses->is_array()) continue;
+        for (const auto& address : addresses->arr) {
+            if (address.type == JsonValue::Type::String && upper(address.s) == destination) return true;
+        }
     }
     return false;
 }

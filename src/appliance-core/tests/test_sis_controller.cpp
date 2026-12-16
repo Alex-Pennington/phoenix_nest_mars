@@ -682,7 +682,8 @@ int main() {
         }
 
         // ---- ARQ while the controller's status.linked says it for the message's station: mode 1, client
-        // The ARQ request is written until the SIS delivery confirmation arrives.
+        // A legacy entry without addresses still matches on to. The ARQ request
+        // is written until the SIS delivery confirmation arrives.
         {
             std::lock_guard<std::mutex> g(f.mu);
             f.linked = R"([{"radio":"ft897d","service":"amateur","to":"FARAM","role":"caller","arq":true},)"
@@ -716,6 +717,23 @@ int main() {
         CHECK(s.state(nq) == "written");
         CHECK(f.answer_one(true));
         CHECK(wait_for([&] { return s.state(nq) == "sent"; }, 5000));
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.linked = R"([{"service":"amateur","to":"label","addresses":["label","rEpLy"],"arq":true},)"
+                       R"({"service":"mars","to":"peer","addresses":["peer","absent"],"arq":true}])";
+        }
+        auto check_mode = [&](const std::string& destination, bool expect_arq) {
+            const auto before = f.count_reqs();
+            const auto id = s.written(destination, "CHECK LINK", "amateur");
+            s.y(id);
+            CHECK(wait_for([&] { return f.count_reqs() == before + 1; }, 5000));
+            CHECK(f.req(before).p.service.tx_mode == (expect_arq ? s5066::kArq : s5066::kNonArqBroadcast));
+            CHECK(f.answer_one(true));
+            CHECK(wait_for([&] { return s.state(id) == (expect_arq ? "delivered" : "sent"); }, 5000));
+        };
+        check_mode("LABEL", true);
+        check_mode("REPLY", true);
+        check_mode("ABSENT", false);  // only listed on another service
         {
             std::lock_guard<std::mutex> g(f.mu);
             f.linked = "[]";
