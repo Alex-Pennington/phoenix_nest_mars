@@ -2170,6 +2170,27 @@ std::string first_word(const std::string& s) {
     in >> w;
     return w;
 }
+
+// As in the station book's resolution, entries with the same call name
+// one station. A shared address cannot identify which station sent a QSL.
+std::set<std::string> receipt_addresses(Ops* ops, const std::string& service, const std::string& from) {
+    std::set<std::string> addresses{from};
+    if (!ops) return addresses;
+    std::map<std::string, std::string> owners;
+    for (const auto& entry : ops->book_list()) {
+        if (entry.kind != "station" || entry.world != service) continue;
+        for (const auto& address : {entry.name, entry.call, entry.ri, entry.ale}) {
+            if (address.empty() || address != first_word(address)) continue;
+            auto [it, added] = owners.emplace(address, entry.call);
+            if (!added && it->second != entry.call) it->second.clear();
+        }
+    }
+    auto sender = owners.find(from);
+    if (sender != owners.end() && !sender->second.empty())
+        for (const auto& [address, owner] : owners)
+            if (owner == sender->second) addresses.insert(address);
+    return addresses;
+}
 }  // namespace
 
 void Core::loose_in(const std::string& bytes) {
@@ -2271,7 +2292,13 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
     // the log when nothing matches, so a miss names its cause.
     std::vector<std::string> misses;
     auto miss = [&](const Message& m, const std::string& why) { misses.push_back(m.id + ": " + why); };
-    const auto candidates = store_.out_for(from);
+    const auto addresses = receipt_addresses(ops_.get(), rx_service_, from);
+    const bool named = std::any_of(by.begin(), by.end(), [&](const auto& b) { return addresses.count(b); });
+    std::vector<Message> candidates;
+    for (const auto& address : addresses) {
+        auto rows = store_.out_for(address);
+        candidates.insert(candidates.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+    }
     for (const Message& m : candidates) {
         if (m.world != rx_service_) {
             miss(m, "sent in " + (m.world.empty() ? std::string("(no service)") : m.world) + ", heard in " +
@@ -2279,11 +2306,11 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
             continue;
         }
         const std::string to = up_call(first_word(m.dst));
-        if (from != to) {
+        if (!addresses.count(to)) {
             miss(m, "sent to " + to + ", not to " + from);
             continue;
         }
-        if (!by.count(to)) {
+        if (!named) {
             miss(m, "the receipt's receiving stations don't name " + to);
             continue;
         }
@@ -2319,7 +2346,7 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
                          "; nothing changes");
             return;
         }
-        // Candidates are newest first. Prefer the original sent copy.
+        // Copies for each destination are newest first. Prefer the original sent copy.
         hit = m;
     }
     if (!hit) {

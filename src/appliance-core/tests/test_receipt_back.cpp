@@ -11,6 +11,7 @@
 #include "../src/core.h"
 #include "../src/json.h"
 #include "../src/loopback_modem.h"
+#include "../src/ops.h"
 #include "check.h"
 #include "services_fixture.h"
 
@@ -294,6 +295,18 @@ int main() {
     b.set_services(test_services_with_amateur_key_policy());
     Core c(cfg("TEST-RXC", (dir / "c.db").string()), std::move(mc));
     c.set_services(test_services_with_amateur_key_policy());
+    auto book = std::make_shared<Ops>(a->station(), adb);
+    BookEntry peer;
+    peer.name = peer.call = b.station();
+    peer.world = ca.rx_service;
+    peer.ale = b.station().substr(1).erase(3, 1);
+    CHECK(book->book_put(peer, &e));
+    BookEntry other;
+    other.name = other.call = c.station();
+    other.world = ca.rx_service;
+    other.ale = c.station().substr(1).erase(3, 1);
+    CHECK(book->book_put(other, &e));
+    a->set_ops(book);
     a->start();
     b.start();
     c.start();
@@ -425,6 +438,29 @@ int main() {
     // The miss names the condition each message of ours failed.
     CHECK(logged(*a, unknown, f1 + ": serial 0011, not 9999"));
     CHECK(!flag(msg(*a, f3), "receipted") && str(msg(*a, unknown), "receipt_for").empty());
+    // The station book works without a live link. Check both ends of the
+    // receipt association and retain the address that actually sent it.
+    for (const std::string serial : {"0016", "0017"}) {
+        const auto& local = a->station();
+        const auto id = a->submit(peer.call, 'R', acp127(peer.call, local, serial, "BOOK ADDRESS"), &e,
+                                  SendOpts::in(peer.world));
+        CHECK(!id.empty());
+        CHECK(wait_for([&] { auto m = b.get(id); return m && m->state == "received"; }));
+        auto send_receipt = [&](Core& station, const std::string& from, const std::string& by) {
+            return station.submit(local, 'R', receipt_line(local, from, local, serial, by), &e,
+                                  SendOpts::in(peer.world, "", "ACP201_CHAT"));
+        };
+        const auto wrong = send_receipt(c, other.ale, peer.call);
+        CHECK(!wrong.empty() && wait_for([&] { return logged(*a, wrong, "a receipt for no message of ours"); }));
+        CHECK(!flag(msg(*a, id), "receipted"));
+        const auto& sender = serial == "0016" ? peer.call : peer.ale;
+        const auto rid = send_receipt(b, sender, sender);
+        CHECK(!rid.empty() && wait_for([&] { return receipt_id_of(msg(*a, id)) == rid; }));
+        const auto out = msg(*a, id);
+        CHECK(out.get("receipt") && str(*out.get("receipt"), "by") == sender);
+        CHECK(str(msg(*a, rid), "receipt_for") == id);
+    }
+
     // ---- plain: the message and its receipt as bare text ----
     CHECK(a->set_link_format("TEST-RXB", "plain", &e) && b.set_link_format("TEST-RXA", "plain", &e));
     // Two plain lines back to back are two messages: each burst ends its line,
