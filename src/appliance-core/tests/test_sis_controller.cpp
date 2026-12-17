@@ -1816,6 +1816,47 @@ int main() {
         if (auto m = s.core->get("FARSTN-0042")) CHECK(m->body == "THE NEXT CAPTURE IS WHOLE" && m->world == "mars");
         // A whole frame is never cut.
         for (auto& ev : s.core->events(0, 5000)) CHECK(!(ev.msg_id == dec_id(whole) && has(ev.text, cut_note)));
+
+        // A receipt can reach the core before the same transmission's ARQ confirm.
+        {
+            std::lock_guard<std::mutex> g(f.mu);
+            f.linked = R"([{"service":"mars","to":"FARSTN","arq":true}])";
+        }
+        f.mode = "hold";
+        for (bool early : {true, false}) {
+            const std::string serial = early ? "0051" : "0052";
+            const std::string id = s.written(
+                "FARSTN", "VZCZC\r\nRR FARSTN DE AAA #" + serial +
+                          " 3331200\r\nR 291200Z NOV 2099\r\nFM AAA\r\nTO FARSTN\r\nBT\r\nUNCLAS\r\nARQ\r\nBT\r\nNNNN\r\n");
+            auto receipt = [&](const std::string& rid) {
+                const auto data = frame(rid, "FARSTN", "AAA", "AAA-CM DE FARSTN-CM//QSL _R_AAA #" + serial +
+                                                             " 3331200/FARSTN  //1200K");
+                CHECK(f.indicate("mars", 13, ind(data)));
+                CHECK(wait_for([&] { return s.state(rid) == "received"; }, 5000));
+            };
+            if (early) {
+                // Written to the outbox, still waiting for the operator.
+                receipt("QSL-UNSENT");
+                CHECK(has(s.events_text(), id + ": no completed send"));
+                CHECK(!s.core->out_receipt(id));
+            }
+            const auto before = f.count_reqs();
+            CHECK(flag(s.y(id), "asked"));
+            CHECK(wait_for([&] { return f.count_reqs() > before; }, 5000));
+            CHECK(f.req(before).p.service.tx_mode == s5066::kArq);
+            const auto rid = "QSL-" + serial;
+            if (early) {
+                receipt(rid);
+                CHECK(s.state(id) == "written" && s.core->get(id)->sends == 0);
+                CHECK(s.core->out_receipt(id).has_value());
+            }
+            CHECK(f.answer_one(true));
+            CHECK(wait_for([&] { return s.state(id) == "delivered"; }, 5000));
+            if (!early) receipt(rid);
+            const auto recorded = s.core->out_receipt(id);
+            CHECK(recorded && recorded->receipt_id == rid);
+            CHECK(s.state(id) == "delivered" && s.core->get(id)->sends == 1);
+        }
         f.stop();
     }
 
