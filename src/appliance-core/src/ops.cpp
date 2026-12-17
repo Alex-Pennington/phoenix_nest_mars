@@ -380,6 +380,19 @@ std::optional<BookEntry> Ops::book_find(const std::string& any) {
     return row_entry(s);
 }
 
+std::string Ops::unique_station_call(const std::string& address) {
+    const auto key = book_key(address);
+    if (key.empty()) return address;
+    std::lock_guard<std::recursive_mutex> g(mu_);
+    Stmt s(db_,
+           "SELECT DISTINCT call FROM book WHERE kind = 'station'"
+           " AND (name = ?1 OR call = ?1 OR ri = ?1 OR ale = ?1) LIMIT 2");
+    s.bind(1, key);
+    if (!s.step()) return address;
+    const auto call = s.text(0);
+    return s.step() ? address : call;
+}
+
 std::vector<BookEntry> Ops::book_list() {
     std::lock_guard<std::recursive_mutex> g(mu_);
     Stmt s(db_, "SELECT name, kind, call, ri, ale, members, note, source, world FROM book ORDER BY kind DESC, name");

@@ -457,6 +457,8 @@ private:
     std::string heard_service(const ModemDecode& d);
     // The label of the radio's channel, as the controller last reported it ("" unknown).
     std::string radio_label_locked();
+    std::string link_format_key(const std::string& station);
+    std::string link_format_locked(const std::string& station);
     // Every line goes through without_dial_tags first (no capture name with its
     // _<dial>kHz tag reaches the log).
     void log(const std::string& msg_id, const std::string& text);
