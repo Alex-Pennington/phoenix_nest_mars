@@ -984,7 +984,7 @@ void Core::tick() {
     f.dst = next->dst;
     f.prec = next->prec;
     f.body = next->body;
-    const bool plain = next->link == "plain" || (!is_broadcast(f.dst) && store_.link_format(f.dst) == "plain");
+    const bool plain = next->link == "plain" || (!is_broadcast(f.dst) && link_format_locked(f.dst) == "plain");
     // An ACP 201 chat line sent plain ends its line, as an orderwire or CP
     // answer does: a receiver cuts these lines (a QSL receipt among them) only
     // at a line end or after a quiet spell, so two with none run into one.
@@ -1487,7 +1487,7 @@ void Core::handle_key_result(const std::string& burst, bool keyed, const std::st
         log(m->id, burst + " " + said + "; failed (requeue to try again)");
         return;
     }
-    const bool plain = m->link == "plain" || (!is_broadcast(m->dst) && store_.link_format(m->dst) == "plain");
+    const bool plain = m->link == "plain" || (!is_broadcast(m->dst) && link_format_locked(m->dst) == "plain");
     const bool cp_chat = plain && m->body.compare(0, 5, "chat|") == 0;
     const bool awaits = !delivered && !is_broadcast(m->dst) && cfg_.send_acks && (!plain || cp_chat);
     store_.mark_sent(m->id, awaits && cfg_.ack_timeout_s > 0 ? now_utc() + cfg_.ack_timeout_s : 0, delivered);
@@ -2035,18 +2035,28 @@ bool Core::requeue(const std::string& id, std::string* error) {
     return true;
 }
 
+std::string Core::link_format_key(const std::string& station) {
+    return ops_ ? ops_->unique_station_call(station) : station;
+}
+
+std::string Core::link_format_locked(const std::string& station) {
+    return store_.link_format(link_format_key(station));
+}
+
 bool Core::set_link_format(const std::string& station, const std::string& format, std::string* error) {
-    if (!valid_station(station) || is_broadcast(station)) return refuse(error, "give one station, not ALL");
-    if (!valid_link_format(format)) return refuse(error, "link format must be pna1 or plain");
     std::lock_guard<std::mutex> g(mu_);
-    store_.set_link_format(station, format);
-    log("", station + (format == "plain" ? " is reached as plain text (an MSC CP station)" : " is reached with PNA1 frames"));
+    const auto key = link_format_key(station);
+    if (is_broadcast(station) || !valid_station(key) || is_broadcast(key))
+        return refuse(error, "give one station, not ALL");
+    if (!valid_link_format(format)) return refuse(error, "link format must be pna1 or plain");
+    store_.set_link_format(key, format);
+    log("", key + (format == "plain" ? " is reached as plain text (an MSC CP station)" : " is reached with PNA1 frames"));
     return true;
 }
 
 std::string Core::link_format(const std::string& station) {
     std::lock_guard<std::mutex> g(mu_);
-    return store_.link_format(station);
+    return link_format_locked(station);
 }
 
 std::vector<std::pair<std::string, std::string>> Core::link_formats() {

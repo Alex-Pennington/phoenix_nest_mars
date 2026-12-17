@@ -10,6 +10,7 @@
 #include "../src/core.h"
 #include "../src/frame.h"
 #include "../src/json.h"
+#include "../src/ops.h"
 #include "check.h"
 #include "services_fixture.h"
 
@@ -402,6 +403,59 @@ static void keeps_copies(const fs::path& dir) {
     c->stop();
 }
 
+static void station_formats(const fs::path& dir) {
+    fs::create_directories(dir);
+    CoreConfig cfg{"NCS-A", (dir / "formats.db").string(), 3, 1, true};
+    cfg.rx_service = "mars";
+    auto modem = std::make_unique<ScriptModem>();
+    auto* m = modem.get();
+    Core c(cfg, std::move(modem));
+    c.set_services(test_services());
+    std::string err;
+
+    // A call-keyed row predating the book must remain visible through every alias.
+    CHECK(c.set_link_format("STA-C", "plain", &err));
+    auto book = std::make_shared<Ops>(c.station(), cfg.db_path);
+    c.set_ops(book);
+    BookEntry peer;
+    peer.world = cfg.rx_service;
+    peer.name = "TEST PEER";
+    peer.call = "STA-C";
+    peer.ale = "SHORTC";
+    peer.ri = "RTEST";
+    CHECK(book->book_put(peer, &err));
+    CHECK(c.link_format(peer.call) == "plain");
+    CHECK(c.link_format(peer.ale) == "plain");
+    CHECK(c.link_format(peer.name) == "plain");
+    CHECK(c.link_format(peer.ri) == "plain");
+    CHECK(c.set_link_format(peer.name, "pna1", &err));
+    CHECK(c.link_formats().empty());
+    CHECK(c.set_link_format(peer.call, "plain", &err));
+    CHECK(c.link_format(peer.ale) == "plain");
+    CHECK(c.set_link_format(peer.call, "pna1", &err));
+
+    CHECK(c.set_link_format("UNKNOWN", "plain", &err));
+    CHECK(c.link_format("UNKNOWN") == "plain");
+    CHECK(c.link_format("unknown") == "pna1");
+    BookEntry other = peer;
+    other.name = other.call = "STA-B";
+    other.ale = "SHORTB";
+    CHECK(book->book_put(other, &err));
+    CHECK(c.set_link_format(peer.ri, "plain", &err));  // shared RI
+    CHECK(c.link_format(peer.ri) == "plain");
+    CHECK(c.link_format(peer.call) == "pna1");
+    CHECK(c.link_format(other.call) == "pna1");
+
+    CHECK(c.set_link_format(peer.ale, "plain", &err));
+    c.start();
+    const std::string body = "PLAIN TEST";
+    CHECK(!c.submit(peer.call, 'R', body, &err, SendOpts::in("mars")).empty());
+    CHECK(wait_for([&] { return m->count() == 1; }));
+    CHECK(m->last() == body);
+    m->finish();
+    c.stop();
+}
+
 // A CP station: plain text both ways, CP chat with its ack.
 static void cp_station(const fs::path& dir) {
     ScriptModem* m = nullptr;
@@ -489,6 +543,7 @@ int main() {
     late_decode(dir / "late");
     keeps_copies(dir / "copies");
     decoded_burst_after_fragment(dir / "fragment");
+    station_formats(dir / "formats");
     cp_station(dir / "cp");
     fs::remove_all(dir);
     return check::report("test_cp_link");

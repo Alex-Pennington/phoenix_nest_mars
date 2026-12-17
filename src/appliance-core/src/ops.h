@@ -189,6 +189,8 @@ public:
     std::optional<BookEntry> book_get(const std::string& name);
     // By name, call, RI or ALE address.
     std::optional<BookEntry> book_find(const std::string& any);
+    // Return the original address unless all matching stations share one call.
+    std::string unique_station_call(const std::string& address);
     std::vector<BookEntry> book_list();
     // CSV with a header row: name,kind,call,ri,ale,members,note,world (members
     // split on ';' or '|'; service is read as world). Other columns are dropped
