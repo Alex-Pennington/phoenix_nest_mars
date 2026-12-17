@@ -2347,7 +2347,9 @@ void Core::receipt_in(const std::string& rid, const std::string& text) {
             miss(m, "went out under " + de + ", not " + of);
             continue;
         }
-        if (m.sends == 0) {
+        // A receipt can precede the ARQ confirm that counts the first send.
+        // A burst still waiting for operator approval has not been handed down.
+        if (m.sends == 0 && !handed_down(m, nullptr)) {
             miss(m, "no completed send");
             continue;
         }
