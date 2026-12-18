@@ -285,8 +285,10 @@ void write_store(JsonWriter& w, const Paths& p) {
     w.end_object();
 }
 
-std::map<std::string, std::string> load_addresses(const std::string& path, bool* found) {
-    std::map<std::string, std::string> out;
+// Keep file order: the core sends from the first address in an identity file.
+std::vector<std::pair<std::string, std::string>> load_addresses(const std::string& path, bool* found) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::set<std::string> seen;
     std::ifstream f(path);
     *found = static_cast<bool>(f);
     std::string line;
@@ -302,11 +304,11 @@ std::map<std::string, std::string> load_addresses(const std::string& path, bool*
         for (char c : a)
             if (!std::isupper(static_cast<unsigned char>(c)) && !std::isdigit(static_cast<unsigned char>(c)) && c != '@')
                 ok = false;
-        if (!ok) continue;
+        if (!ok || !seen.insert(a).second) continue;
         std::string name;
         std::getline(in, name);
         size_t b = name.find_first_not_of(" \t"), e = name.find_last_not_of(" \t\r");
-        out[a] = b == std::string::npos ? "" : printable(name.substr(b, e - b + 1));
+        out.emplace_back(a, b == std::string::npos ? "" : printable(name.substr(b, e - b + 1)));
     }
     return out;
 }
@@ -399,25 +401,30 @@ void set_services(std::vector<Transmission>& txs, const ChannelNames& names, con
 // whose table names none, or a transmission of no service) the station's own
 // address. The services never mix.
 struct OwnCalls {
-    std::map<std::string, std::string> station;
-    std::map<std::string, std::map<std::string, std::string>> by_service;  // services with an identity file
-    const std::map<std::string, std::string>& of(const std::string& svc) const {
+    std::set<std::string> station;
+    std::map<std::string, std::set<std::string>> by_service;  // services with an identity file
+    const std::set<std::string>& of(const std::string& svc) const {
         auto it = by_service.find(svc);
         return it == by_service.end() ? station : it->second;
     }
 };
 
 OwnCalls own_calls(AleHost& core, const Paths& p, bool* station_found) {
+    auto calls = [](const std::string& file, bool* found) {
+        std::set<std::string> result;
+        for (const auto& entry : load_addresses(file, found)) result.insert(entry.first);
+        return result;
+    };
     OwnCalls o;
     bool f = false;
-    o.station = load_addresses(p.own, &f);
+    o.station = calls(p.own, &f);
     if (station_found) *station_found = f;
     if (const Services* all = core.services())
         for (const Service* x : all->all()) {
             const std::string file = service_own(p, *x);
             if (file.empty()) continue;
             bool sf = false;
-            o.by_service[x->name] = load_addresses(file, &sf);
+            o.by_service[x->name] = calls(file, &sf);
         }
     return o;
 }
@@ -802,7 +809,8 @@ std::string heard_stations(AleHost& core, std::map<std::string, std::string>& re
     }
     ChannelNames names(core);
     bool ffound = false;
-    auto favs = load_addresses(p.favourites, &ffound);
+    auto favourites = load_addresses(p.favourites, &ffound);
+    std::map<std::string, std::string> favs(favourites.begin(), favourites.end());
     struct Row {
         std::string addr, channel, service;
         double last = 0, sinad = 0;
@@ -1024,7 +1032,7 @@ std::string heard_stations(AleHost& core, std::map<std::string, std::string>& re
         w.raw("best_signal_sinad_score", score_text(r.best_signal_sinad_score));
         w.end_object();
     }
-    for (auto& [a, name] : favs)
+    for (auto& [a, name] : favourites)
         if (!heard.count(a))
             w.begin_object()
                 .field("address", a)
