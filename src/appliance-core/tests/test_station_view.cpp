@@ -966,6 +966,22 @@ int main() {
         }
         v = parsed(api(*core, R"({"cmd":"identity_get"})"));
         CHECK(okv(v) && bl(v, "file_found") && sub(v, "addresses").arr.size() == 2 && !bl(v, "listen_only"));
+        // The first address is the sender, even when the call sorts before it.
+        write(idf, "ZZ1ABC\nAA1CALL\nzz1abc\n");
+        {
+            v = parsed(api(*core, R"({"cmd":"identity_get","service":"amateur"})"));
+            const auto& addresses = sub(v, "addresses").arr;
+            CHECK(okv(v) && addresses.size() == 2 && addresses[0].s == "ZZ1ABC" && addresses[1].s == "AA1CALL");
+        }
+        {
+            v = parsed(api(*core, R"({"cmd":"word_feed"})"));
+            const auto& own = sub(v, "own_addresses").arr;
+            CHECK(own.size() >= 2 && str(own[1], "service") == "amateur");
+            if (own.size() >= 2) {
+                const auto& addresses = sub(own[1], "addresses").arr;
+                CHECK(addresses.size() == 2 && addresses[0].s == "ZZ1ABC" && addresses[1].s == "AA1CALL");
+            }
+        }
         // Empty: listen only. Bad addresses: refused, the file left as it was.
         CHECK(bl(parsed(api(*core, R"({"cmd":"identity_set","addresses":""})")), "listen_only"));
         CHECK(bl(parsed(api(*core, R"({"cmd":"identity_get"})")), "listen_only"));
