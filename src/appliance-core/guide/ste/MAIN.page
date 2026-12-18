@@ -15,8 +15,9 @@ shows "no content check". No comparison with the original transmission
 occurred. Click the button for the decode to read it in Message View.
 
 On the new screens, the line also gives the time, waveform (for example
-110A), channel label and size. Click a Received row or use Up and Down to
-select it. On a decode, press Enter or double-click to open the details.
+110A), channel label and size. You can select a Received row with a click
+or with Up and Down. To open the details of a decode, press Enter.
+A double click also opens the details.
 
 The details show the modem, waveform, channel, service, radio and reception
 time. They include the byte count, whether the bytes are text and the

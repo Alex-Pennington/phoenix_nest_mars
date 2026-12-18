@@ -9,8 +9,8 @@ BEGIN_TEXT
 A new transmitter has four steps. Do the steps in the sequence below. The
 screen shows the status from the station controller for each step. It shows
 completion, the reason for an incomplete step, the age and the next step.
-For a step on hold, it shows the service, channel and remaining seconds. No
-screen shows a frequency or a call.
+For a step on hold, it shows the service, channel and time left in seconds.
+No screen shows a frequency or a call.
 
 Open the step. The controller checks all its conditions and asks a
 question. Type the specified answer. Then press y. Complete both parts on

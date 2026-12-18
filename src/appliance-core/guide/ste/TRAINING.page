@@ -16,8 +16,8 @@ It acknowledges them as a real station does.
 
 Training does not change your real traffic. The real station continues to
 receive traffic. The screen shows the real scanner. The training screen
-counts real traffic that still waits, including messages that wait for
-keying.
+counts real traffic that still waits. This count includes messages that
+the station has written but has not yet keyed.
 
 Training uses only practice keys. It never uses your real tapes or cards. A
 retransmission goes only to the practice station. It never reaches the
@@ -31,7 +31,7 @@ Set training to off to return to the real station. The practice store stays
 until you reload it. You can continue your practice later.
 END
 BEGIN_EXAMPLE
-Set training to on. The In Box shows approximately 80 sample messages. Some
+Set training to on. The In Box shows about 80 sample messages. Some
 are overheard or garbled as on a real net.
 
 TRAIN-NCS sends three messages. One welcomes you. One requests a check-in.

@@ -19,7 +19,7 @@ again.
 You can change settings here. The selected row shows when a change takes
 effect, immediately or at the next start. The station rejects a change to a
 row with the locked mark. Press Enter to see the reason. Press r to remove
-your value and restore the default.
+your value. The station restores the default.
 
 DETAILS has a read-only table that shows what the unit includes.
 END

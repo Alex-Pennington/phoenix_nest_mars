@@ -17,15 +17,15 @@ incorrect.
 Health check
 The unit checks itself every few minutes and lists problems. The engine is
 the decoder. It should have a connection to the radio. The scanner log
-shows if the scanner operates and if decoding occurs on the engine or on
-this unit. It also gives the number of radio overloads from strong signals
-nearby and the number of restarts.
+shows if the scanner operates. It shows if the scanner decodes on the
+engine or on this unit. It also gives the number of radio overloads from
+strong signals nearby and the number of restarts.
 
 Radio
 If the unit cannot find a radio, the screen gives the reason.
 
 Data store
-The unit first stores all received data on its own data drive. If the drive
-is not mounted, all screens show a notice. In this condition, the screens
-do not show the stored data.
+The unit first stores all received data on its own data drive. If the unit
+does not mount the drive, all screens show a notice. In this case,
+the screens do not show the stored data.
 END

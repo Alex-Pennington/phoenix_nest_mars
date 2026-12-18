@@ -7,7 +7,8 @@ SCREENS GW-STATION STATION
 SEE KEYS GW-BOOK START
 BEGIN_TEXT
 This screen shows your station call, fingerprint and the card that contains
-them. Read the fingerprint to your keymaster by voice or show it in person.
+them. You can read the fingerprint to your keymaster by voice. You can
+also show it to your keymaster in person.
 The keymaster uses the fingerprint to verify that the card is yours.
 
 Some services key the radio with their own calls. Set the calls that this

@@ -40,9 +40,9 @@ A channel in the table keeps the service in the table. You cannot remove
 the channel manually. It leaves with the table. You can change its label,
 use and tuner ports here.
 
-Nets, schedules and the tuner use channel labels. When you set the radio to
-a channel through the tuner, nets on that channel accept check-ins from
-stations that the radio hears on that channel.
+Nets, schedules and the tuner use channel labels. When you use the tuner to
+select a channel, nets on that channel accept check-ins from stations the
+radio hears there.
 
 The channel plan on this unit supplies the labels. For a channel without a
 label, the screen shows the scan plan position. For example, W1C2 means

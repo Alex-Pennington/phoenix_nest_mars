@@ -1,6 +1,6 @@
 ; EN_SHA256 b68c363355cfe36a304a34e01aa13cffed850560c20430264c6f4055bc64265e
 PAGE MSG-VIEW
-TITLE Reading a message
+TITLE Read a message
 KIND screen
 SCREENS MSG-VIEW
 SEE MSG-INBOX MSG-OUTBOX EMCON
@@ -30,6 +30,6 @@ Press t to add your own tag. Only this station sees the note.
 
 CAUTION
 Only the a key can transmit from this screen. The screen shows the route
-and asks for confirmation first. If the route goes over the air, forwarding
-the message keys the radio. While EMCON is on, nothing goes out.
+and asks for confirmation first. If the route goes over the air, the radio
+keys when you forward the message. While EMCON is on, nothing goes out.
 END

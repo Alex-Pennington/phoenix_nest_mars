@@ -1,6 +1,6 @@
 ; EN_SHA256 f3d29820e8d6f0a0ac62522334fa412730d23839aa424d99c6ebc547698ba293
 PAGE MSG-SENDING
-TITLE How a message is sent
+TITLE How the station sends a message
 KIND topic
 SEE MSG-OUTBOX EMCON
 BEGIN_TEXT
