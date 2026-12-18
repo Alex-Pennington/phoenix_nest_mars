@@ -24,6 +24,7 @@
 #include "../src/loopback_modem.h"
 #include "../src/ops.h"
 #include "../src/station.h"
+#include "../src/sha256.h"
 #include "../src/training.h"
 #include "check.h"
 #include "services_fixture.h"
@@ -39,6 +40,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -509,10 +511,44 @@ static void training(const fs::path& dir) {
     far_radio->stop();
 }
 
+static void check_language(const fs::path& dir) {
+    fs::create_directories(dir / "ste");
+    guide::Library pages(dir.string());
+    guide::Context ctx;
+    ctx.pages = &pages;
+    const std::string header = "PAGE SAMPLE\nTITLE Sample\nSCREENS SAMPLE\nBEGIN_TEXT\n";
+    const std::string english = header + "Original.\nEND\n";
+    CHECK(pages.put(english, nullptr, nullptr, nullptr));
+    auto request = [&](const std::string& cmd) {
+        std::map<std::string, std::string> req{{"language", "ste"}, {"id", "SAMPLE"}, {"screen", "SAMPLE"}};
+        return parsed(guide::handle(ctx, cmd, req).value());
+    };
+    auto r = request("guide_get");
+    CHECK(str(sub(r, "page"), "language") == "en" && yes(sub(r, "page"), "fallback"));
+    CHECK(str(sub(r, "page"), "text") == "Original." && !yes(sub(r, "page"), "stale"));
+
+    std::ofstream(dir / "ste" / "SAMPLE.page") << "; EN_SHA256 " << sha256_hex(english) << "\n"
+                                               << header << "Simplified.\nEND\n";
+    for (auto cmd : {"guide_get", "guide_help"}) {
+        r = request(cmd);
+        CHECK(str(sub(r, "page"), "language") == "ste" && !yes(sub(r, "page"), "fallback"));
+        CHECK(str(sub(r, "page"), "text") == "Simplified.");
+    }
+    CHECK(pages.put(header + "Updated.\nEND\n", nullptr, nullptr, nullptr));
+    r = request("guide_list");
+    std::vector<std::string> stale;
+    for (const auto& page : arr(r, "pages"))
+        if (yes(page, "stale")) stale.push_back(str(page, "id"));
+    CHECK(stale == std::vector<std::string>{"SAMPLE"});
+    r = request("guide_get");
+    CHECK(str(sub(r, "page"), "language") == "en" && str(sub(r, "page"), "text") == "Updated.");
+}
+
 int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_guide_" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);
+    check_language(dir / "language");
     check_guide(dir / "g");
     fs::create_directories(dir / "t");
     training(dir / "t");

@@ -2,6 +2,8 @@
 
 #include "frequency_text.h"
 #include "json.h"
+#include "settings.h"
+#include "sha256.h"
 
 #include <algorithm>
 #include <cctype>
@@ -199,6 +201,33 @@ std::optional<Library::Entry> Library::get(const std::string& id) const {
     return std::nullopt;
 }
 
+bool Library::select_ste(Page& page, bool& stale) const {
+    stale = false;
+    if (page.written.empty()) return false;  // Generated form or type.
+    std::string text;
+    if (!dir_.empty()) text = read_file(fs::path(dir_) / "ste" / (page.id + ".page"));
+    if (text.empty()) {
+        for (const auto& [id, body] : builtin_texts(true))
+            if (id == page.id) {
+                text = body;
+                break;
+            }
+    }
+    if (text.empty()) return false;
+    // The digest is a comment so the ordinary page parser can read both sets.
+    if (text.rfind("; EN_SHA256 " + sha256_hex(page.written) + "\n", 0) != 0) {
+        stale = true;
+        return false;
+    }
+    Page translated;
+    if (!parse(text, translated, nullptr) || translated.id != page.id || translated.kind != page.kind ||
+        translated.screens != page.screens || translated.see != page.see ||
+        translated.example.empty() != page.example.empty())
+        return false;
+    page = std::move(translated);
+    return true;
+}
+
 bool Library::put(const std::string& text, std::string* result, std::string* id, std::string* error) {
     std::string norm = text;
     if (!norm.empty() && norm.back() != '\n') norm += '\n';
@@ -352,11 +381,27 @@ std::vector<Step> setup_steps(bool call_set) {
 std::optional<std::string> handle(const Context& ctx, const std::string& cmd, std::map<std::string, std::string>& req) {
     if (cmd.rfind("guide_", 0) != 0) return std::nullopt;
 
+    // An explicit client language takes precedence over the screen profile.
+    const auto language = req.count("language") ? req.at("language") : req["lang"];
+    const bool ste = language.empty() ? settings::value("screen-profile") == "new:ste" : upper(language) == "STE";
+    auto localize = [&](JsonWriter& w, Page& page) {
+        bool stale = false;
+        bool translated = ste && ctx.pages && ctx.pages->select_ste(page, stale);
+        w.field("language", std::string(translated ? "ste" : "en"));
+        if (ste) w.field("fallback", !translated).field("stale", stale);
+    };
+    auto render = [&](JsonWriter& w, Page& page, const std::string& origin) {
+        localize(w, page);
+        write_page(w, page, origin, ctx.training);
+    };
+
     if (cmd == "guide_list") {
         JsonWriter w;
         w.begin_object().field("ok", true).field("training", ctx.training).begin_array("pages");
-        auto entry = [&](const Page& p, const std::string& origin) {
-            w.begin_object().field("id", p.id).field("title", p.title).field("kind", p.kind).field("origin", origin);
+        auto entry = [&](Page p, const std::string& origin) {
+            w.begin_object();
+            localize(w, p);
+            w.field("id", p.id).field("title", p.title).field("kind", p.kind).field("origin", origin);
             w.begin_array("screens");
             for (auto& s : p.screens) w.field("", s);
             w.end_array().end_object();
@@ -410,20 +455,20 @@ std::optional<std::string> handle(const Context& ctx, const std::string& cmd, st
             w.begin_object().field("ok", true).field("found", false).field("asked", asked).field("training", ctx.training);
             if (main) {
                 w.begin_object("page");
-                write_page(w, *main, "built in", ctx.training);
+                render(w, *main, "built in");
                 w.end_object();
             }
             return w.end_object().str();
         }
         w.begin_object().field("ok", true).field("found", true).field("asked", asked).field("training", ctx.training);
         w.begin_object("page");
-        write_page(w, *p, origin, ctx.training);
+        render(w, *p, origin);
         w.end_object();
         // On the compose screen, the page for the message type being written.
         if (cmd == "guide_help" && !req["type"].empty())
             if (auto t = find(ctx, "TYPE-" + upper(req["type"]))) {
                 w.begin_object("type");
-                write_page(w, *t, "built in", ctx.training);
+                render(w, *t, "built in");
                 w.end_object();
             }
         return w.end_object().str();
@@ -455,7 +500,7 @@ std::optional<std::string> handle(const Context& ctx, const std::string& cmd, st
         else w.field("next", std::string()).field("next_title", std::string("Every step is done"));
         if (auto p = find(ctx, "START")) {
             w.begin_object("page");
-            write_page(w, *p, "built in", ctx.training);
+            render(w, *p, "built in");
             w.end_object();
         }
         return w.end_object().str();

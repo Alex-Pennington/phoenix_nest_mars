@@ -57,7 +57,7 @@ constexpr size_t kMaxPage = 16384;  // longest page, as written
 bool parse(const std::string& text, Page& out, std::string* error);
 
 // The pages built into this program (guide/*.page in the source tree).
-const std::vector<std::pair<std::string, std::string>>& builtin_texts();
+const std::vector<std::pair<std::string, std::string>>& builtin_texts(bool ste = false);
 
 // The built-in pages, overlaid by pages kept in `dir` (changed on the box).
 class Library {
@@ -70,6 +70,9 @@ public:
     };
     std::vector<Entry> list() const;
     std::optional<Entry> get(const std::string& id) const;
+    // Select guide/ste/<ID>.page only if EN_SHA256 matches the effective
+    // English page. A stale translation could hide a local caution.
+    bool select_ste(Page& page, bool& stale) const;
     // Checks and keeps a page. result: added, replaced or same.
     bool put(const std::string& text, std::string* result, std::string* id, std::string* error);
     // Back to the built-in. False when there was no local copy.
