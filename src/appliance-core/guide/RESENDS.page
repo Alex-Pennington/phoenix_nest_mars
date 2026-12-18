@@ -2,12 +2,7 @@ PAGE RESENDS
 TITLE Resends: missing parts other stations asked for
 KIND screen
 SCREENS RESENDS
-HELP Enter open  s send  d drop  A send all  ? guide
 SEE FORM-PARTS_ASK FORM-PARTS_QUEUE FORM-PARTS_REPEAT EMCON MSG-VIEW
-KEY Enter Opens the tape or bundle the row is about.
-KEY s Sends the parts this row asked for, now or at the next net slot (asks first, No by default).
-KEY d Drops the row: those parts won't be resent (asks first).
-KEY A Sends everything that can go, after showing how many sends (press y).
 BEGIN_TEXT
 Long key tapes and bundles go in numbered parts. A member missing some
 asks for them by number (PARTS_ASK). Each ask is a row here.

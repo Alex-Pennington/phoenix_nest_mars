@@ -2,12 +2,6 @@ PAGE RADIO
 TITLE The scanner
 KIND screen
 SCREENS RADIO
-HELP h hold  H pick window  r release  c record  g read again  ? guide
-KEY h Holds the displayed window for 10 minutes.
-KEY H Holds a window you enter for up to 900 seconds.
-KEY r Release: scan again.
-KEY c Record a channel for a while (at most 15 minutes).
-KEY g Reads scanner status again, or the radio table if there is no scanner.
 SEE CALLS HEALTH CAPTURES
 BEGIN_TEXT
 The radio listens by scanning: it visits each window of the scan plan in

@@ -4,9 +4,6 @@ PAGE START
 TITLE Getting started
 KIND start
 SCREENS START
-HELP Enter open the next step  Up/Down steps  Esc back  ? guide
-KEY Enter Opens the form for the next step still to do.
-KEY t Turns training on, to practice with sample traffic first.
 SEE MAIN TRAINING KEYS
 BEGIN_TEXT
 This box sends and receives traffic with no shell and no settings file.

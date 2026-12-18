@@ -2,12 +2,6 @@ PAGE DUTY
 TITLE Duty and station log
 KIND screen
 SCREENS DUTY
-HELP o on duty  f off duty  a add entry  g read again  Esc back
-KEY o Opens the box to start a shift.
-KEY f Opens the box to end the current shift.
-KEY a Opens a new log entry.
-KEY Ctrl+Enter Asks you to confirm the change.
-KEY g Reads the duty status and the log again.
 SEE NET MONTHLY CONFIRM
 BEGIN_TEXT
 Check who is on duty and when the shift started. Read the last

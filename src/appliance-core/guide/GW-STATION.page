@@ -3,7 +3,6 @@ PAGE GW-STATION
 TITLE This station
 KIND screen
 SCREENS GW-STATION STATION
-HELP ? guide
 SEE KEYS GW-BOOK START
 BEGIN_TEXT
 Your station's call and fingerprint, and the card that carries them.

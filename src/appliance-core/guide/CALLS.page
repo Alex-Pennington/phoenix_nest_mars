@@ -2,8 +2,6 @@ PAGE CALLS
 TITLE Calls heard
 KIND screen
 SCREENS CALLS
-HELP Enter details  s stations  ? guide
-KEY s Stations heard, and your favourites.
 SEE RADIO HEARD
 BEGIN_TEXT
 Every ALE transmission the radio has decoded, newest first: when, on

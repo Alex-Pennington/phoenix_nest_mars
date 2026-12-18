@@ -2,9 +2,6 @@ PAGE CONFIRM
 TITLE Answer a confirmation question
 KIND topic
 SCREENS CONFIRM
-HELP y yes  Esc no
-KEY y Confirms the action on the screen.
-KEY Esc Cancels the action.
 SEE HELP MSG-SENDING
 BEGIN_TEXT
 Read the question. Check the details before you answer. If the panel

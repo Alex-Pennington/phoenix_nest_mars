@@ -3,11 +3,6 @@ PAGE GW-SCHEDULE
 TITLE Net schedule
 KIND screen
 SCREENS GW-SCHEDULE SCHEDULE
-HELP a add  Enter edit  Del remove  g read again  ? guide
-KEY a Adds a schedule entry.
-KEY Enter Edits the selected entry.
-KEY Del Asks to remove the selected entry.
-KEY g Reads the schedule again.
 SEE GW-CHANNELS GW-BOOK FORM-SCHEDULE
 BEGIN_TEXT
 When each of your nets meets: its name, the days, the start time (Zulu),

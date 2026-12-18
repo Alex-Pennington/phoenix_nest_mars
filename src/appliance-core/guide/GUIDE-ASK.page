@@ -2,16 +2,12 @@ PAGE GUIDE-ASK
 TITLE Ask for help
 KIND topic
 SCREENS GUIDE-ASK
-HELP Enter ask  Esc leave the box  Left Right topic  N new  1-9 pick
-KEY Enter Asks the question you typed. Outside the box: back to the box.
-KEY Esc Leaves the box. Then Left and Right change topic.
-KEY Left Goes to the topic before. From the first topic it lands on Ask.
-KEY 1-9 Picks a numbered choice the help offers.
-KEY N Starts a new conversation.
 SEE MAIN START TRAINING
 BEGIN_TEXT
 Ask is the last topic in GUIDE. Press ? or F1 on any screen, then Left
 from the first topic.
+
+Left goes to the topic before. From the first topic it lands on Ask.
 
 Type your question and press Enter. The box shows waiting. An answer can
 take some minutes.

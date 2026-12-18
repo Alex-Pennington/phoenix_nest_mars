@@ -2,7 +2,6 @@ PAGE HEALTH
 TITLE Station health
 KIND screen
 SCREENS HEALTH
-HELP ? guide
 SEE RADIO START
 BEGIN_TEXT
 How the radio side of the box is doing, in one place.

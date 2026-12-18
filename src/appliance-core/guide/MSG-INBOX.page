@@ -2,15 +2,6 @@ PAGE MSG-INBOX
 TITLE In Box
 KIND screen
 SCREENS MSG-INBOX
-HELP Enter open  k QSL  x processed  e export  M D P filters  ? guide
-KEY Enter Opens the message.
-KEY k QSL it: tells the sender you have it.
-KEY x Marks it processed: you have acted on it.
-KEY e Exports it to the export folder.
-KEY M Shows only messages for this station.
-KEY D Hides delivered messages.
-KEY P Shows processed messages too.
-KEY / Filters the list as you type.
 SEE MSG-VIEW MSG-PENDING MSG-SEARCH
 BEGIN_TEXT
 Every message that came in, newest first. Columns: number, date-time

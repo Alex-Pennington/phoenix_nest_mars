@@ -2,9 +2,6 @@ PAGE GW-FORM-EDIT
 TITLE Fill in a form
 KIND screen
 SCREENS GW-FORM-EDIT FORM-EDIT
-HELP Ctrl+Enter run or queue  Esc back  ? form help
-KEY Ctrl+Enter Checks the form and asks for confirmation.
-KEY Esc Goes back.
 SEE FORMS CONFIRM MSG-OUTBOX
 BEGIN_TEXT
 Fill in each required field. Put a block of text

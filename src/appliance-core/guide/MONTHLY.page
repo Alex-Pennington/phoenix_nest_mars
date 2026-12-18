@@ -2,10 +2,6 @@ PAGE MONTHLY
 TITLE Monthly report
 KIND screen
 SCREENS MONTHLY
-HELP Enter read month  g read again  Esc back
-KEY Enter Reads the report from the month field.
-KEY g Reads the report for the month in the field.
-KEY Esc Goes back.
 SEE DUTY MSG-REPORTS
 BEGIN_TEXT
 Leave the month field empty for the current month. To read a

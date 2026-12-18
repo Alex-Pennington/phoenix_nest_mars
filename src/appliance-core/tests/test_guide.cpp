@@ -18,6 +18,7 @@
 #include "../src/api_server.h"
 #include "../src/core.h"
 #include "../src/first_start.h"
+#include "../src/guide.h"
 #include "../src/json.h"
 #include "../src/keys.h"
 #include "../src/loopback_modem.h"
@@ -118,6 +119,12 @@ static const JsonValue* step(const JsonValue& start, const std::string& id) {
         if (str(s, "id") == id) return &s;
     return nullptr;
 }
+static bool no_key_list(const JsonValue& page) {
+    if (!sub(page, "keys").is_array() || !arr(page, "keys").empty()) return false;
+    for (const auto& line : arr(page, "lines"))
+        if (line.s == "Keys:") return false;
+    return true;
+}
 static bool lines_fit(const JsonValue& page) {
     if (arr(page, "lines").empty()) return false;
     for (auto& l : arr(page, "lines"))
@@ -168,7 +175,7 @@ static bool has_word(const std::string& text, const std::string& word) {
     return false;
 }
 
-static void guide(const fs::path& dir) {
+static void check_guide(const fs::path& dir) {
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     const std::string d = dir.string();
     std::string got;
@@ -207,6 +214,17 @@ static void guide(const fs::path& dir) {
     core.set_identity(id, base + ".id");
     core.start();
 
+    // Check the sources too, since the loader tolerates older local pages.
+    for (const auto& [id, text] : pna::guide::builtin_texts()) {
+        std::istringstream lines(text);
+        for (std::string line; std::getline(lines, line);) {
+            std::string word;
+            std::istringstream(line) >> word;
+            if (word == "KEY" || word == "HELP") std::cerr << "  " << id << " still has " << word << "\n";
+            CHECK(word != "KEY" && word != "HELP");
+        }
+    }
+
     // Every page: screens, forms and message types, each fits the screen.
     r = call(core, {{"cmd", "guide_list"}});
     std::set<std::string> ids;
@@ -219,19 +237,20 @@ static void guide(const fs::path& dir) {
     for (auto& i : ids) {
         JsonValue p = call(core, {{"cmd", "guide_get"}, {"id", i}});
         CHECK(ok(p) && lines_fit(sub(p, "page")));
+        CHECK(no_key_list(sub(p, "page")));
         if (!lines_fit(sub(p, "page"))) std::cerr << "  page doesn't fit: " << i << "\n";
     }
 
-    // The Ask page: listed, a topic page, found by its screen id, with its keys.
+    // The Ask page: listed, a topic page, found by its screen id, without a key list.
     r = call(core, {{"cmd", "guide_help"}, {"screen", "GUIDE-ASK"}});
     CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "GUIDE-ASK" && str(sub(r, "page"), "kind") == "topic" &&
-          arr(sub(r, "page"), "keys").size() >= 5);
+          no_key_list(sub(r, "page")));
     r = call(core, {{"cmd", "guide_get"}, {"id", "GUIDE-ASK"}});
     CHECK(ok(r) && str(sub(r, "page"), "title") == "Ask for help");
 
     // ? on a screen: the page that lists it; on compose, the type's page too.
     r = call(core, {{"cmd", "guide_help"}, {"screen", "msg-inbox"}});
-    CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "MSG-INBOX" && !arr(sub(r, "page"), "keys").empty());
+    CHECK(ok(r) && yes(r, "found") && str(sub(r, "page"), "id") == "MSG-INBOX" && no_key_list(sub(r, "page")));
     r = call(core, {{"cmd", "guide_help"}, {"screen", "MSG-COMPOSE"}, {"type", "FREE_FORM"}});
     CHECK(ok(r) && str(sub(r, "page"), "id") == "MSG-COMPOSE" && str(sub(r, "type"), "id") == "TYPE-FREE_FORM");
     r = call(core, {{"cmd", "guide_help"}, {"screen", "FORM-BOOK"}});
@@ -255,34 +274,17 @@ static void guide(const fs::path& dir) {
     // built-in page that lists the same screen, until it is reset.
     CHECK(ok(call(core, {{"cmd", "guide_page_put"},
                          {"text", "PAGE AA-LOCAL\nTITLE Our schedule\nKIND screen\nSCREENS SCHEDULE\n"
+                                  "HELP Enter open\nKEY Enter Opens it.\n"
                                   "BEGIN_TEXT\nOUR OWN SCHEDULE PAGE.\nEND\n"}})));
     r = call(core, {{"cmd", "guide_help"}, {"screen", "SCHEDULE"}});
     CHECK(ok(r) && str(sub(r, "page"), "id") == "AA-LOCAL" && str(sub(r, "page"), "origin") == "edited here");
+    // Older local pages still load, without their key list or help strip.
+    CHECK(no_key_list(sub(r, "page")) && str(sub(r, "page"), "help").empty());
     r = call(core, {{"cmd", "guide_help"}, {"screen", "GW-SCHEDULE"}});
     CHECK(ok(r) && str(sub(r, "page"), "id") == "GW-SCHEDULE");
     CHECK(ok(call(core, {{"cmd", "guide_page_reset"}, {"id", "AA-LOCAL"}})));
     r = call(core, {{"cmd", "guide_help"}, {"screen", "SCHEDULE"}});
     CHECK(ok(r) && str(sub(r, "page"), "id") == "GW-SCHEDULE");
-
-    const std::pair<const char*, std::vector<const char*>> guide_keys[] = {
-        {"CAPTURES", {"A", "S", "g"}},
-        {"GW-BOOK", {"a", "Enter", "Del", "t", "g"}},
-        {"GW-CHANNELS", {"a", "Enter", "Del", "r", "g"}},
-        {"GW-SCHEDULE", {"a", "Enter", "Del", "g"}},
-        {"RADIO", {"H", "g"}},
-        {"MSG-COMPOSE", {"Ctrl+Enter", "Alt+T", "Alt+R", "Alt+P", "Ctrl+V"}},
-    };
-    for (const auto& [id, required] : guide_keys) {
-        r = call(core, {{"cmd", "guide_get"}, {"id", id}});
-        CHECK(ok(r));
-        std::set<std::string> keys;
-        for (const auto& row : arr(sub(r, "page"), "keys")) keys.insert(str(row, "key"));
-        for (const char* key : required) {
-            if (!keys.count(key)) std::cerr << "  " << id << " omits " << key << "\n";
-            CHECK(keys.count(key));
-        }
-        if (std::string(id) == "MSG-COMPOSE") CHECK(!keys.count("F5"));
-    }
 
     // The text #39 added, checked by meaning: the words that carry it, in one
     // paragraph of the page, never whole sentences.
@@ -300,6 +302,21 @@ static void guide(const fs::path& dir) {
         std::cerr << "\n";
         return false;
     };
+    // Cautions and conditions stay in the card when the screen supplies the keys.
+    CHECK(has_para("MSG-OUTBOX", {"x", "cancel", "controller", "may", "still", "key", "check", "log", "a"}));
+    CHECK(has_para("MSG-OUTBOX", {"a", "failed", "controller", "wait", "result"}));
+    CHECK(has_para("MSG-VIEW", {"a", "route", "air", "keys", "radio"}));
+    CHECK(has_para("MSG-VIEW", {"t", "tag", "only", "station", "sees"}));
+    CHECK(has_para("BBS-ROUTES", {"first", "rule", "matches", "wins"}));
+    CHECK(has_para("MSG-COMPOSE", {"?", "page", "type", "picked"}));
+    CHECK(has_para("MSG-REPORTS", {"1", "station", "log", "dates", "picked"}));
+    CHECK(has_para("MSG-REPORTS", {"3", "COMTRAFICSUM", "draft", "send"}));
+    CHECK(has_para("GUIDE-ASK", {"Left", "first", "topic", "lands", "Ask"}));
+    CHECK(has_para("RX-LOG", {"A", "recording", "if", "audio", "available"}));
+    CHECK(has_para("FKEYS", {"F4", "Pending", "Station", "setup"}));
+    CHECK(has_para("FKEYS", {"F6", "Search", "Station", "setup"}));
+    CHECK(has_para("FKEYS", {"F7", "Activity", "Station", "setup"}));
+    CHECK(has_para("FKEYS", {"F9", "routing", "rules", "Station", "setup"}));
     // GW-SCHEDULE: the day syntax, and the Now column with its three states.
     CHECK(has_para("GW-SCHEDULE", {"DAILY", "WEEKDAYS", "WEEKENDS", "1SAT", "LSUN"}));
     CHECK(has_para("GW-SCHEDULE", {"Now", "column", "upcoming", "due", "open"}));
@@ -310,7 +327,7 @@ static void guide(const fs::path& dir) {
         const std::string t = squeezed(page_text("CAPTURES"));
         if (t.find("not on this screen") != std::string::npos) std::cerr << "  CAPTURES still says playback is not on this screen\n";
         CHECK(t.find("not on this screen") == std::string::npos);
-        CHECK(has_para("CAPTURES", {"A", "play"}));
+        CHECK(has_para("CAPTURES", {"A", "play", "closed", "audio", "available"}));
     }
 
     // A form's page is made from the form: edit the form, the page follows.
@@ -496,7 +513,7 @@ int main() {
     fs::path dir = fs::temp_directory_path() / ("pna_guide_" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);
-    guide(dir / "g");
+    check_guide(dir / "g");
     fs::create_directories(dir / "t");
     training(dir / "t");
     fs::remove_all(dir);

@@ -2,12 +2,6 @@ PAGE MSG-PENDING
 TITLE Pending
 KIND screen
 SCREENS MSG-PENDING
-HELP Enter open  x processed  X all processed  d discard  ? guide
-KEY Enter Opens the message.
-KEY x Marks it processed.
-KEY X Marks every pending message processed (asks first, No by default).
-KEY d Discards a message with format errors (errors list only).
-KEY D Discards every message with format errors (asks first).
 SEE MSG-INBOX MSG-VIEW
 BEGIN_TEXT
 Two lists. The top one is every message not yet acted on. The bottom one

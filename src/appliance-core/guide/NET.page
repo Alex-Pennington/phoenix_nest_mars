@@ -2,17 +2,6 @@ PAGE NET
 TITLE Nets and check-ins
 KIND screen
 SCREENS NET
-HELP a open by hand  s schedule  i check in  o check out  x close net
-KEY s Shows the schedule.
-KEY a Opens a box for the net details.
-KEY i Opens a check-in for the selected open net.
-KEY j Selects the next station.
-KEY k Selects the previous station.
-KEY o Asks you to check out the selected station.
-KEY c Requests a call-up for missing stations.
-KEY C Requests a call-up for the full roster.
-KEY x Asks you to close the net.
-KEY g Reads the current list again.
 SEE GW-SCHEDULE DUTY CONFIRM
 BEGIN_TEXT
 Press s to use the schedule. Select a slot with Up or Down.

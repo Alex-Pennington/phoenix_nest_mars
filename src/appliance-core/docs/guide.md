@@ -19,8 +19,6 @@ changed on the box without a rebuild:
     TITLE In Box
     KIND screen
     SCREENS MSG-INBOX
-    HELP Enter open  ? guide
-    KEY Enter Opens the message.
     SEE MSG-VIEW MSG-PENDING
     BEGIN_TEXT
     Every message that came in, newest first. ...
@@ -33,10 +31,13 @@ changed on the box without a rebuild:
 - `KIND`: `start` (the walkthrough), `screen` (a screen's own page) or
   `topic` (an idea several screens share, like EMCON).
 - `SCREENS`: the screen ids whose `?` opens this page.
-- `HELP`: the one-line key strip for the bottom of that screen.
-- `KEY`: a key and what it does, one per line.
 - `SEE`: other page ids worth reading next.
 - `BEGIN_TEXT` / `BEGIN_EXAMPLE` ... `END`: the text, and a worked example.
+
+In GUIDE, gale-web draws the Keys block from the screen's sheet. Put
+cautions and conditions for using a key in `BEGIN_TEXT`. The core ignores
+`HELP` and `KEY` lines in older pages saved on the box and returns an empty
+`keys` array.
 
 A page may not hold a tab or a frequency; the check is the one compose uses.
 Text is wrapped to 78 columns for the 80x25 screen.

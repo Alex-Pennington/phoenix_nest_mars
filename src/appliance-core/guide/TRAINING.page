@@ -2,9 +2,6 @@ PAGE TRAINING
 TITLE Training mode
 KIND topic
 SCREENS TRAINING
-HELP t training on or off  Enter open  Esc back  ? guide
-KEY t Turns training on or off. Off returns you to your real traffic.
-KEY Enter In training: reload the sample traffic, as new.
 SEE START MSG-INBOX MSG-COMPOSE
 BEGIN_TEXT
 Training is a practice copy of the box. It has its own store, filled with

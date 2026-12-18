@@ -2,7 +2,6 @@ PAGE HEARD
 TITLE Stations heard
 KIND screen
 SCREENS HEARD
-HELP Enter calls from this station  ? guide
 SEE CALLS RADIO
 BEGIN_TEXT
 Every station the radio has heard calling or sounding, the most recent

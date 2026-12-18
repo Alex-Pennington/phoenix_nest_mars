@@ -2,8 +2,6 @@ PAGE BBS-SETUP
 TITLE Machine mode
 KIND screen
 SCREENS BBS-SETUP
-HELP Tab next field  Enter save (asks first)  Esc back  ? guide
-KEY Enter Saves the settings (asks first, No by default).
 SEE BBS-GUARD BBS-ROUTES EMCON
 BEGIN_TEXT
 Machine mode lets other stations pull traffic from this one, and this box

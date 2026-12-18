@@ -3,7 +3,6 @@ PAGE GW-STEPS
 TITLE Station steps
 KIND screen
 SCREENS GW-STEPS STEPS
-HELP ? guide
 SEE GW-CHANNELS RADIO EMCON
 BEGIN_TEXT
 The four steps that bring a new station's transmitter into use, in order:

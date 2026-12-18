@@ -10,9 +10,6 @@
 //   TITLE In Box
 //   KIND screen
 //   SCREENS MSG-INBOX
-//   HELP Enter open  k QSL  x processed  e export  ? guide
-//   KEY k QSL the message: tells the sender you have it.
-//   KEY x Mark it processed: you have acted on it.
 //   SEE MSG-VIEW MSG-PENDING
 //   BEGIN_TEXT
 //   Every message that came in, newest first. ...
@@ -43,15 +40,10 @@
 namespace pna {
 namespace guide {
 
-struct Key {
-    std::string key, what;
-};
-
 struct Page {
     std::string id, title, kind;      // start, screen, topic; form, type (made)
     std::vector<std::string> screens;  // the screen ids it answers ? on
     std::string help;                 // the screen's help line (line 24)
-    std::vector<Key> keys;
     std::string text, example;
     std::vector<std::string> see;     // other pages
     std::string source;               // made pages: the template it came from

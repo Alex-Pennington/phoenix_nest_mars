@@ -2,9 +2,6 @@ PAGE SETTINGS
 TITLE Settings
 KIND screen
 SCREENS SETTINGS
-HELP / find  Enter change  r reset  e radio silence  ? guide
-KEY / Finds a setting by its label.
-KEY Enter Changes the picked setting (asks first).
 SEE EMCON KEYS GW-SCHEDULE GW-CHANNELS GW-BOOK GW-STEPS START
 BEGIN_TEXT
 Radio silence and ALE answers come first, because they are the two

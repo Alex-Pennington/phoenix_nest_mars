@@ -2,9 +2,6 @@ PAGE HELP
 TITLE Keys and states
 KIND screen
 SCREENS HELP
-HELP Shift+F1 keys and states  Esc back
-KEY Shift+F1 Shows the keys for the screen you are on.
-KEY Esc Returns to that screen.
 SEE FKEYS GUIDE MAIN
 BEGIN_TEXT
 Press Shift+F1 when you need a key. Look under the name of the

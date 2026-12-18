@@ -2,9 +2,6 @@ PAGE CHAT
 TITLE Chat
 KIND screen
 SCREENS CHAT
-HELP Ctrl+Enter send  g read again  Esc back
-KEY Ctrl+Enter Asks you to confirm the message.
-KEY g Reads the links and recent messages again.
 SEE CONFIRM MSG-OUTBOX MAIN
 BEGIN_TEXT
 Use Chat to send one line to one station. You need a plain link to

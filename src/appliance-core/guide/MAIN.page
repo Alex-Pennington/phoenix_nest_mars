@@ -2,22 +2,6 @@ PAGE MAIN
 TITLE Main screen
 KIND screen
 SCREENS MAIN
-HELP m inbox  o outbox  c compose  p pending  ? guide  q quit
-KEY m In Box: every message that came in.
-KEY p Pending: messages still to act on, and ones with format errors.
-KEY o Out Box: waiting to go, on the air, or failed.
-KEY c Compose a new message.
-KEY s Search the messages.
-KEY a Activity: what came in and went out, as it happens.
-KEY r Reports: station log, traffic status and summary.
-KEY b Machine mode (BBS) settings.
-KEY g Guard list and collective aliases.
-KEY u Routing rules.
-KEY e Resends: missing parts other stations asked for.
-KEY ? This guide, for the screen you are on.
-KEY Up Picks the previous Received row.
-KEY Down Picks the next Received row.
-KEY Enter Opens the picked Received row: a decode's details, a message in Message View.
 SEE START TRAINING EMCON
 BEGIN_TEXT
 The main screen shows the station at a glance: your call and the UTC clock

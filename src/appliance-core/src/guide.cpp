@@ -142,13 +142,9 @@ bool parse(const std::string& text, Page& out, std::string* error) {
                 if (!good_id(s)) return where("a screen id is capitals, digits and dashes");
                 out.screens.push_back(s);
             }
-        } else if (word == "HELP") {
-            if (rest.size() > kWidth) return where("HELP is one line of 78 characters at most");
-            out.help = rest;
-        } else if (word == "KEY") {
-            size_t k = rest.find(' ');
-            if (rest.empty() || k == std::string::npos) return where("KEY needs the key and what it does");
-            out.keys.push_back({rest.substr(0, k), trim(rest.substr(k + 1))});
+        } else if (word == "HELP" || word == "KEY") {
+            // Older pages saved on the box can still have these lines.
+            continue;
         } else if (word == "SEE") {
             for (auto& s : words(upper(rest))) out.see.push_back(s);
         } else if (word == "BEGIN_TEXT" || word == "BEGIN_EXAMPLE") {
@@ -285,18 +281,6 @@ std::vector<std::string> lines_of(const Page& p, bool training) {
     L.push_back(std::string(std::min(p.title.size(), kWidth), '='));
     L.push_back("");
     for (auto& l : wrap(p.text)) L.push_back(l);
-    if (!p.keys.empty()) {
-        L.push_back("");
-        L.push_back("Keys:");
-        size_t w = 0;
-        for (auto& k : p.keys) w = std::max(w, k.key.size());
-        for (auto& k : p.keys) {
-            std::string head = "  " + k.key + std::string(w - k.key.size() + 2, ' ');
-            auto body = wrap(k.what, kWidth - head.size());
-            for (size_t i = 0; i < body.size(); ++i)
-                L.push_back((i == 0 ? head : std::string(head.size(), ' ')) + body[i]);
-        }
-    }
     if (!p.example.empty()) {
         L.push_back("");
         L.push_back("Example:");
@@ -316,9 +300,7 @@ void write_page(JsonWriter& w, const Page& p, const std::string& origin, bool tr
     w.begin_array("screens");
     for (auto& s : p.screens) w.field("", s);
     w.end_array();
-    w.begin_array("keys");
-    for (auto& k : p.keys) w.begin_object().field("key", k.key).field("what", k.what).end_object();
-    w.end_array();
+    w.begin_array("keys").end_array();  // Keep the reply shape for older clients.
     w.field("text", p.text).field("example", p.example);
     w.begin_array("see");
     for (auto& s : p.see) w.field("", s);
