@@ -212,7 +212,9 @@ static void guide(const fs::path& dir) {
     std::set<std::string> ids;
     for (auto& p : arr(r, "pages")) ids.insert(str(p, "id"));
     for (const char* want : {"START", "MAIN", "TRAINING", "MSG-INBOX", "MSG-COMPOSE", "MSG-SENDING", "EMCON", "KEYS",
-                             "RESENDS", "GUIDE-ASK", "FORM-SETUP", "FORM-BOOK", "FORM-NET_TAPE", "FORM-PARTS_QUEUE", "TYPE-FREE_FORM"})
+                             "RESENDS", "GUIDE-ASK", "CHAT", "CISA-FOG", "CONFIRM", "DUTY", "FIRST-RUN", "FKEYS", "FORMS",
+                             "GUIDE", "GW-FORM-EDIT", "HELP", "MONTHLY", "MSG-LIST", "NET", "NO-DATA", "RX-LOG",
+                             "FORM-SETUP", "FORM-BOOK", "FORM-NET_TAPE", "FORM-PARTS_QUEUE", "TYPE-FREE_FORM"})
         CHECK(ids.count(want));
     for (auto& i : ids) {
         JsonValue p = call(core, {{"cmd", "guide_get"}, {"id", i}});
