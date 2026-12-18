@@ -1,0 +1,560 @@
+{
+  "allowed_external_includes": {
+    "ale_api.cpp": [
+      "api_audio.h",
+      "api_channels.h",
+      "api_help.h",
+      "api_key.h",
+      "api_station.h",
+      "api_steps.h",
+      "channels.h",
+      "json.h",
+      "records.h",
+      "settings.h",
+      "station_view.h",
+      "store_mode.h",
+      "tuner.h"
+    ],
+    "ale_api.h": [
+      "line_server.h"
+    ],
+    "ale_host.cpp": [
+      "settings.h",
+      "station_view.h"
+    ],
+    "ale_host.h": [
+      "gale_key.h",
+      "services.h"
+    ],
+    "api_ale.cpp": [
+      "channels.h",
+      "gale_key.h",
+      "json.h"
+    ],
+    "api_audio.cpp": [
+      "ale_host.h",
+      "gale_key.h",
+      "json.h"
+    ],
+    "api_bbs.cpp": [
+      "core.h",
+      "json.h"
+    ],
+    "api_channels.cpp": [
+      "ale_host.h",
+      "frame.h",
+      "gale_key.h",
+      "json.h"
+    ],
+    "api_forms.cpp": [
+      "api_server.h",
+      "bundle.h",
+      "core.h",
+      "json.h",
+      "parts.h"
+    ],
+    "api_guide.cpp": [
+      "api_forms.h",
+      "api_help.h",
+      "api_server.h",
+      "channels.h",
+      "compose.h",
+      "core.h",
+      "forms.h",
+      "gale_key.h",
+      "json.h",
+      "keys.h",
+      "ops.h",
+      "parts.h",
+      "settings.h",
+      "station_view.h"
+    ],
+    "api_help.cpp": [
+      "ale_host.h",
+      "gale_key.h",
+      "guide.h",
+      "help_ask.h",
+      "json.h",
+      "settings.h",
+      "station_view.h"
+    ],
+    "api_inbox.cpp": [
+      "acp127.h",
+      "acp201.h",
+      "bbs.h",
+      "cipher_slot.h",
+      "codress.h",
+      "core.h",
+      "crypto.h",
+      "digest.h",
+      "frame.h",
+      "json.h",
+      "keys.h",
+      "ops.h",
+      "sqlite_stmt.h",
+      "store.h"
+    ],
+    "api_key.cpp": [
+      "ale_host.h",
+      "channels.h",
+      "json.h"
+    ],
+    "api_ops.cpp": [
+      "acp126.h",
+      "channels.h",
+      "compose.h",
+      "core.h",
+      "frame.h",
+      "gale_key.h",
+      "json.h",
+      "mars_import.h",
+      "services.h",
+      "table.h"
+    ],
+    "api_ops.h": [
+      "api_channels.h"
+    ],
+    "api_roundtrip.cpp": [
+      "api_steps.h",
+      "core.h",
+      "gale_key.h",
+      "json.h",
+      "run_program.h"
+    ],
+    "api_server.cpp": [
+      "acp126.h",
+      "acp127.h",
+      "acp201.h",
+      "api_ale.h",
+      "api_audio.h",
+      "api_bbs.h",
+      "api_forms.h",
+      "api_guide.h",
+      "api_inbox.h",
+      "api_key.h",
+      "api_ops.h",
+      "api_roundtrip.h",
+      "api_steps.h",
+      "bbs.h",
+      "bundle.h",
+      "cipher_slot.h",
+      "codress.h",
+      "compose.h",
+      "crypto.h",
+      "digest.h",
+      "filemsg.h",
+      "forms.h",
+      "json.h",
+      "keys.h",
+      "net.h",
+      "ops.h",
+      "parts.h",
+      "received.h",
+      "records.h",
+      "s5066_client.h",
+      "settings.h",
+      "station.h",
+      "station_view.h",
+      "store_mode.h",
+      "training.h"
+    ],
+    "api_server.h": [
+      "core.h"
+    ],
+    "api_station.cpp": [
+      "ale_host.h",
+      "api_key.h",
+      "frame.h",
+      "gale_key.h",
+      "json.h",
+      "link_monitor.h",
+      "services.h",
+      "station_view.h",
+      "tuner.h"
+    ],
+    "api_steps.cpp": [
+      "ale_host.h",
+      "json.h"
+    ],
+    "appa_modem.h": [
+      "modem.h"
+    ],
+    "bbs.cpp": [
+      "acp201.h",
+      "codress.h",
+      "core.h",
+      "crypto.h",
+      "frame.h",
+      "keys.h",
+      "received.h",
+      "sqlite_stmt.h"
+    ],
+    "bundle.cpp": [
+      "compose.h",
+      "crypto.h",
+      "forms.h",
+      "keys.h",
+      "parts.h",
+      "sha256.h"
+    ],
+    "bundle.h": [
+      "channels.h",
+      "ops.h",
+      "station.h"
+    ],
+    "cipher_slot.cpp": [
+      "../modules/pna_aes.h"
+    ],
+    "cipher_slot.h": [
+      "../sdk/pna_cipher.h"
+    ],
+    "compose.cpp": [
+      "acp126.h",
+      "acp127.h",
+      "acp201.h",
+      "codress.h",
+      "digest.h",
+      "json.h",
+      "parts.h",
+      "run_program.h",
+      "services.h"
+    ],
+    "compose.h": [
+      "frequency_text.h"
+    ],
+    "config.cpp": [
+      "services.h"
+    ],
+    "core.cpp": [
+      "acp201.h",
+      "channels.h",
+      "codress.h",
+      "compose.h",
+      "crypto.h",
+      "filemsg.h",
+      "ops.h",
+      "parts.h",
+      "received.h",
+      "route.h",
+      "s5066_client.h",
+      "settings.h",
+      "sha256.h",
+      "station_view.h"
+    ],
+    "core.h": [
+      "ale_host.h",
+      "cipher_slot.h",
+      "gale_key.h",
+      "keys.h",
+      "link_monitor.h",
+      "modem.h",
+      "ops.h",
+      "route.h",
+      "services.h",
+      "station.h",
+      "store.h",
+      "tuner.h"
+    ],
+    "core_startup.cpp": [
+      "compose.h",
+      "services.h"
+    ],
+    "first_start.cpp": [
+      "frame.h"
+    ],
+    "first_start_core.cpp": [
+      "forms.h",
+      "guide.h",
+      "station.h"
+    ],
+    "forms.cpp": [
+      "channels.h",
+      "frame.h",
+      "json.h"
+    ],
+    "forms.h": [
+      "guide.h"
+    ],
+    "forms_guide.cpp": [
+      "guide.h"
+    ],
+    "gale_key.cpp": [
+      "frame.h",
+      "frequency_text.h",
+      "s5066.h",
+      "s5066_client.h",
+      "sha256.h"
+    ],
+    "gale_key.h": [
+      "json.h"
+    ],
+    "greybeard_modem.cpp": [
+      "json.h",
+      "run_program.h",
+      "sha256.h"
+    ],
+    "guide.cpp": [
+      "frequency_text.h",
+      "json.h"
+    ],
+    "help_ask.cpp": [
+      "json.h"
+    ],
+    "line_server.cpp": [
+      "gale_key.h",
+      "json.h",
+      "net.h"
+    ],
+    "link_monitor.cpp": [
+      "json.h"
+    ],
+    "main.cpp": [
+      "api_roundtrip.h",
+      "api_server.h",
+      "appa_modem.h",
+      "bbs.h",
+      "compose.h",
+      "core.h",
+      "gale_key.h",
+      "greybeard_modem.h",
+      "link_monitor.h",
+      "loopback_modem.h",
+      "ops.h",
+      "records.h",
+      "s5066.h",
+      "s5066_client.h",
+      "station.h",
+      "tuner.h",
+      "web_server.h"
+    ],
+    "mars_import.cpp": [
+      "compose.h",
+      "ops.h"
+    ],
+    "mars_import.h": [
+      "table.h"
+    ],
+    "ops.cpp": [
+      "channels.h",
+      "compose.h",
+      "services.h",
+      "sqlite_stmt.h"
+    ],
+    "parts.cpp": [
+      "sha256.h"
+    ],
+    "received.cpp": [
+      "acp201.h",
+      "codress.h"
+    ],
+    "received.h": [
+      "acp127.h"
+    ],
+    "records.cpp": [
+      "json.h"
+    ],
+    "route.cpp": [
+      "frame.h",
+      "ops.h"
+    ],
+    "s5066_client.cpp": [
+      "frame.h"
+    ],
+    "s5066_client.h": [
+      "modem.h"
+    ],
+    "services.cpp": [
+      "json.h"
+    ],
+    "settings.cpp": [
+      "frame.h",
+      "records.h",
+      "services.h"
+    ],
+    "station_view.cpp": [
+      "ale_host.h",
+      "channels.h",
+      "flac.h",
+      "gale_key.h",
+      "link_monitor.h",
+      "services.h",
+      "sha1.h",
+      "sha256.h"
+    ],
+    "store_mode.cpp": [
+      "json.h"
+    ],
+    "training.cpp": [
+      "api_server.h",
+      "bbs.h",
+      "cipher_slot.h",
+      "compose.h",
+      "core.h",
+      "json.h",
+      "keys.h",
+      "loopback_modem.h",
+      "ops.h",
+      "received.h",
+      "station.h"
+    ],
+    "training.h": [
+      "services.h"
+    ],
+    "tuner.h": [
+      "channels.h",
+      "json.h"
+    ],
+    "web_server.cpp": [
+      "gale_key.h",
+      "json.h",
+      "net.h",
+      "sha1.h"
+    ]
+  },
+  "modules": {
+    "acp126.cpp": "FORMAT",
+    "acp126.h": "FORMAT",
+    "acp127.cpp": "FORMAT",
+    "acp127.h": "FORMAT",
+    "acp201.cpp": "FORMAT",
+    "acp201.h": "FORMAT",
+    "ale_api.cpp": "LINK",
+    "ale_api.h": "LINK",
+    "ale_host.cpp": "LINK",
+    "ale_host.h": "LINK",
+    "api_ale.cpp": "LINK",
+    "api_ale.h": "LINK",
+    "api_audio.cpp": "RADIO",
+    "api_audio.h": "RADIO",
+    "api_bbs.cpp": "BBS",
+    "api_bbs.h": "BBS",
+    "api_channels.cpp": "NET",
+    "api_channels.h": "NET",
+    "api_forms.cpp": "FORMS",
+    "api_forms.h": "FORMS",
+    "api_guide.cpp": "GUIDE",
+    "api_guide.h": "GUIDE",
+    "api_help.cpp": "API",
+    "api_help.h": "API",
+    "api_inbox.cpp": "MSG",
+    "api_inbox.h": "MSG",
+    "api_key.cpp": "CONTROL",
+    "api_key.h": "CONTROL",
+    "api_ops.cpp": "LOG",
+    "api_ops.h": "LOG",
+    "api_roundtrip.cpp": "HARNESS",
+    "api_roundtrip.h": "HARNESS",
+    "api_server.cpp": "API",
+    "api_server.h": "API",
+    "api_station.cpp": "API",
+    "api_station.h": "API",
+    "api_steps.cpp": "CONTROL",
+    "api_steps.h": "CONTROL",
+    "appa.cpp": "APPA",
+    "appa.h": "APPA",
+    "appa_modem.cpp": "APPA",
+    "appa_modem.h": "APPA",
+    "bbs.cpp": "BBS",
+    "bbs.h": "BBS",
+    "bundle.cpp": "BUNDLE",
+    "bundle.h": "BUNDLE",
+    "channels.cpp": "NET",
+    "channels.h": "NET",
+    "cipher_check.cpp": "SEC",
+    "cipher_check.h": "SEC",
+    "cipher_slot.cpp": "SEC",
+    "cipher_slot.h": "SEC",
+    "codress.cpp": "SEC",
+    "codress.h": "SEC",
+    "compose.cpp": "MSG",
+    "compose.h": "MSG",
+    "config.cpp": "RUNTIME",
+    "config.h": "RUNTIME",
+    "core.cpp": "QUEUE",
+    "core.h": "QUEUE",
+    "core_startup.cpp": "RUNTIME",
+    "crypto.cpp": "SEC",
+    "crypto.h": "SEC",
+    "digest.cpp": "SEC",
+    "digest.h": "SEC",
+    "filemsg.cpp": "FILE",
+    "filemsg.h": "FILE",
+    "first_start.cpp": "RUNTIME",
+    "first_start.h": "RUNTIME",
+    "first_start_core.cpp": "RUNTIME",
+    "flac.cpp": "CAP",
+    "flac.h": "CAP",
+    "forms.cpp": "FORMS",
+    "forms.h": "FORMS",
+    "forms_guide.cpp": "FORMS",
+    "frame.cpp": "QUEUE",
+    "frame.h": "QUEUE",
+    "frequency_text.cpp": "NET",
+    "frequency_text.h": "NET",
+    "gale_key.cpp": "CONTROL",
+    "gale_key.h": "CONTROL",
+    "greybeard_modem.cpp": "ADAPTER",
+    "greybeard_modem.h": "ADAPTER",
+    "guide.cpp": "GUIDE",
+    "guide.h": "GUIDE",
+    "help_ask.cpp": "GUIDE",
+    "help_ask.h": "GUIDE",
+    "json.cpp": "RUNTIME",
+    "json.h": "RUNTIME",
+    "keys.cpp": "SEC",
+    "keys.h": "SEC",
+    "line_server.cpp": "API",
+    "line_server.h": "API",
+    "link_monitor.cpp": "LINK",
+    "link_monitor.h": "LINK",
+    "loopback_modem.cpp": "ADAPTER",
+    "loopback_modem.h": "ADAPTER",
+    "main.cpp": "RUNTIME",
+    "mars_import.cpp": "NET",
+    "mars_import.h": "NET",
+    "modem.h": "ADAPTER",
+    "net.cpp": "RUNTIME",
+    "net.h": "RUNTIME",
+    "ops.cpp": "LOG",
+    "ops.h": "LOG",
+    "parts.cpp": "PARTS",
+    "parts.h": "PARTS",
+    "received.cpp": "MSG",
+    "received.h": "MSG",
+    "records.cpp": "DB",
+    "records.h": "DB",
+    "route.cpp": "NET",
+    "route.h": "NET",
+    "run_program.cpp": "RUNTIME",
+    "run_program.h": "RUNTIME",
+    "s5066.cpp": "SIS",
+    "s5066.h": "SIS",
+    "s5066_client.cpp": "SIS",
+    "s5066_client.h": "SIS",
+    "services.cpp": "NET",
+    "services.h": "NET",
+    "settings.cpp": "RUNTIME",
+    "settings.h": "RUNTIME",
+    "sha1.cpp": "SEC",
+    "sha1.h": "SEC",
+    "sha256.cpp": "SEC",
+    "sha256.h": "SEC",
+    "sqlite_stmt.h": "DB",
+    "station.cpp": "SEC",
+    "station.h": "SEC",
+    "station_view.cpp": "RUNTIME",
+    "station_view.h": "RUNTIME",
+    "store.cpp": "DB",
+    "store.h": "DB",
+    "store_mode.cpp": "DB",
+    "store_mode.h": "DB",
+    "table.cpp": "RUNTIME",
+    "table.h": "RUNTIME",
+    "training.cpp": "GUIDE",
+    "training.h": "GUIDE",
+    "tuner.cpp": "TUNER",
+    "tuner.h": "TUNER",
+    "web_server.cpp": "API",
+    "web_server.h": "API"
+  }
+}

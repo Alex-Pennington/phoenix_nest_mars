@@ -116,6 +116,11 @@ target_link_libraries(pna_ale PUBLIC Threads::Threads SQLite::SQLite3)
 # This test links pna_ale and no other library of ours, so it fails to link if
 # pna_ale ever needs the message core.
 enable_testing()
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME layer_dependencies COMMAND "${Python3_EXECUTABLE}" -B
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_layers.py")
+endif()
 add_executable(test_ale_only tests/test_ale_only.cpp)
 target_link_libraries(test_ale_only PRIVATE pna_ale)
 target_compile_definitions(test_ale_only PRIVATE PNA_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}" PNA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
