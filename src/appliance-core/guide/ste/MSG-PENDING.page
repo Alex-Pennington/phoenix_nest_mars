@@ -1,0 +1,14 @@
+; EN_SHA256 d92ae769aae6ae7639ebeead2f859ffbf3e0ee210506af2e2d2b69e071665e4a
+PAGE MSG-PENDING
+TITLE Pending
+KIND screen
+SCREENS MSG-PENDING
+SEE MSG-INBOX MSG-VIEW
+BEGIN_TEXT
+The top list shows all messages that still need action. The bottom list
+shows all incoming messages with format errors. It identifies the errors.
+
+The station keeps each message with errors exactly as it arrived. Open the
+message to read it. You can often read a garbled line even when the band is
+noisy. Request a repeat if the information is important.
+END

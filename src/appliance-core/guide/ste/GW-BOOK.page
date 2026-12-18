@@ -1,0 +1,22 @@
+; EN_SHA256 404cce03e628f01dd6b0ffbee39ef35740e69356ca879c69a7d4071d3f5f6281
+; gale-web: the station book.
+PAGE GW-BOOK
+TITLE Station book
+KIND screen
+SCREENS GW-BOOK BOOK
+SEE GW-STATION GW-SCHEDULE FORM-BOOK
+BEGIN_TEXT
+The station book gives a call and a name for each station you use. A
+collective contains several names. If you send a message to a name, the
+station sends it to each call for that name.
+
+Each entry specifies a service. Your station has a table for that service.
+A message goes only to stations of the same service.
+
+The station rejects a send to an entry of a different service. It also
+rejects a send to a collective with such an entry. The station gives the
+reason. It never sends the message to a different destination.
+
+You can export the book to a file and import it again. The file includes
+the service for each entry.
+END

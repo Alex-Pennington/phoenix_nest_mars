@@ -1,0 +1,18 @@
+; EN_SHA256 00cca64adc911facf1ba8ade55563dc885ea27327cf5fb32d30eab10acf7b4d3
+PAGE RX-LOG
+TITLE Modem receive log
+KIND screen
+SCREENS RX-LOG
+SEE CAPTURES RADIO NO-DATA
+BEGIN_TEXT
+The log shows reception events from all receivers. The most recent event is
+first. Check the stream, waveform, quality and result. If a filter hides an
+event, press c. Press g to read the log again.
+
+Select a row. Press Enter to see the full time and reason. Check the
+recording source and channel. If audio is available, press A to play the
+recording. Press t to stop playback. On the classic screen, press S to stop
+playback.
+
+If the log is unavailable, read the reason on the screen.
+END

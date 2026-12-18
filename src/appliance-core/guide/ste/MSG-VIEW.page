@@ -1,0 +1,35 @@
+; EN_SHA256 b68c363355cfe36a304a34e01aa13cffed850560c20430264c6f4055bc64265e
+PAGE MSG-VIEW
+TITLE Reading a message
+KIND screen
+SCREENS MSG-VIEW
+SEE MSG-INBOX MSG-OUTBOX EMCON
+BEGIN_TEXT
+TEXT shows the message as it arrived over the air. If this station has the
+key, DECODED shows the clear text of an enciphered message. Otherwise,
+DECODED tells you that the station has no key.
+
+EVENTS shows the message history, oldest event first. PROPS lists
+precedence, key name, source, destination, ALE address, data rate and
+checksum. It never shows the key itself.
+
+The message heading follows format lines 5 to 7 of AM 6 Net Plan Annex J,
+J.1.3, Table J-1. Precedence and DTG come first, then From, then To. The
+record number, times, state, tag and stations that sent a QSL follow the
+heading.
+
+For a message you sent, Arrived? shows Frame ACK, Delivery and Station
+receipt (QSL). Each comes from a separate message field, as in Waiting to
+send (OUTBOX).
+
+Press r to start a reply. Compose puts the sender in To and keeps the
+original Subject. Write the text. Nothing goes out until you send the reply
+from Compose.
+
+Press t to add your own tag. Only this station sees the note.
+
+CAUTION
+Only the a key can transmit from this screen. The screen shows the route
+and asks for confirmation first. If the route goes over the air, forwarding
+the message keys the radio. While EMCON is on, nothing goes out.
+END

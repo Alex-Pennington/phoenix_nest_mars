@@ -1,0 +1,13 @@
+; EN_SHA256 4424ca9857685d42f3ada0692df9b22a0265a8da0d0eadc50203df943ce4551e
+PAGE CISA-FOG
+TITLE CISA field operations guides
+KIND topic
+SCREENS CISA-FOG
+SEE GUIDE HELP
+BEGIN_TEXT
+Press F1 to open the guide. Press f or a to read a PDF on this station. The
+guide opens the document.
+
+If you are in the Ask box, press Esc to exit the box. Press Left to change
+the topic. Then select the document.
+END

@@ -1,0 +1,30 @@
+; EN_SHA256 3f3e6d32a29f0b988b226146a47b52ac7ec95aa9a12ef2636751c4c2127d83c8
+PAGE RADIO
+TITLE The scanner
+KIND screen
+SCREENS RADIO
+SEE CALLS HEALTH CAPTURES
+BEGIN_TEXT
+The radio scans each window of the scan plan in sequence. It decodes each
+ALE call that it receives. The screen shows the current operation. The
+radio can scan, stay on one window, record or get a WWV clock reading.
+
+INCOMING means that the radio received a call to your address in the last
+minute. The Calls screen identifies the caller and channel.
+
+For a channel in your channel plan, the screen shows the designator.
+Otherwise, it shows the scan plan label if available. For other channels,
+it shows the position in the scan plan. For example, W2C1 means window 2,
+channel 1.
+
+The radio table gives the name, role, keying, channel, service, mode, state
+and claim for each radio.
+
+Hold, release and record are scanner commands. The scanner accepts commands
+between visits to windows. Until then, the screen shows "order pending".
+Each hold and each recording stops automatically within 15 minutes. These
+commands never cause a transmission. The scanner only receives.
+
+If the scanner does not answer, the screen shows its last report in grey.
+You cannot give commands in this condition.
+END

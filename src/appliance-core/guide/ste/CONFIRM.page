@@ -1,0 +1,15 @@
+; EN_SHA256 188383894b57888369de27d63bf3ff74659275df82b744cb7f55d46253d29f9b
+PAGE CONFIRM
+TITLE Answer a confirmation question
+KIND topic
+SCREENS CONFIRM
+SEE HELP MSG-SENDING
+BEGIN_TEXT
+Read the question. Check the details before you answer. If the panel
+requests text, type the exact text with the keyboard. Press Enter to check
+the text. Read the question again.
+
+The default answer is No. At a yes or no question, Enter gives the answer
+No. To answer Yes, press y once on the keyboard. A click on Yes shows a
+reminder. You cannot answer Yes with a paste or a continuous key press.
+END

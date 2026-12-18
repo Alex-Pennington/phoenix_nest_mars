@@ -1,0 +1,17 @@
+; EN_SHA256 285ef8f411eaadca8d3bfd974f8bb8de26ed76f76956a2f8c744d65affdf7d24
+PAGE FIRST-RUN
+TITLE First start
+KIND screen
+SCREENS FIRST-RUN
+SEE START GW-STATION CONFIRM
+BEGIN_TEXT
+This screen opens if the station has no call. Enter the station call. Press
+Enter. Correct the errors that the form shows.
+
+Read the call in the question. After you set the call, you cannot change it
+here. If the call is incorrect, press Esc. Correct the call. If the call is
+correct, press y on the keyboard.
+
+The station makes its keys and card. When the station starts, check the
+call and fingerprint on the Station screen.
+END

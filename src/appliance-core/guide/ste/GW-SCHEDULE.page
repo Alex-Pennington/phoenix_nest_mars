@@ -1,0 +1,34 @@
+; EN_SHA256 fe8e316226921e97ee9d1e6b92808784b474b20d59fd260e976eecf47c3cc518
+; gale-web: the net schedule, edited on this screen.
+PAGE GW-SCHEDULE
+TITLE Net schedule
+KIND screen
+SCREENS GW-SCHEDULE SCHEDULE
+SEE GW-CHANNELS GW-BOOK FORM-SCHEDULE
+BEGIN_TEXT
+You can see and set all schedule data here. Each net has a name, days,
+start time (Zulu), duration, channel plan label, net control and roster.
+
+Use DAILY, WEEKDAYS, WEEKENDS or a list of days with commas between them.
+1SAT means the first Saturday. LSUN means the last Sunday.
+
+Select By itself to open a sitting automatically at the start time. Select
+By hand to open it from Net.
+
+The Now column shows upcoming before the start time. It shows due if the
+start time has arrived and the sitting is not open. It shows open during an
+open sitting.
+
+During an open sitting, the station automatically checks in stations it
+hears on the net channel. It never checks in stations on other channels or
+stations of other services. It does not check in stations after the sitting
+ends.
+
+The schedule shows channel labels only. The private channel plan of the
+station gives the frequency for each label.
+END
+BEGIN_EXAMPLE
+A net meets each Tuesday at 0100Z for 60 minutes on channel QXA. The roster
+has three stations. With By itself, the sitting opens at 0100Z. The station
+hears STA-B on QXA at 0104Z and checks it in.
+END

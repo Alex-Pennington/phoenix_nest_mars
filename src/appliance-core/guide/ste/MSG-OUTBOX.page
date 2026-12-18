@@ -1,0 +1,42 @@
+; EN_SHA256 1c2f6ce1b929a00c65a31d984ff0297f765c5cc86f2e867fbf9155fe0329bddb
+PAGE MSG-OUTBOX
+TITLE Out Box
+KIND screen
+SCREENS MSG-OUTBOX
+SEE MSG-COMPOSE MSG-SENDING EMCON RESENDS
+BEGIN_TEXT
+The Out Box shows messages that wait for transmission, messages on the air,
+messages that wait for acknowledgement and failed messages. When the radio
+is free, the station sends messages in precedence order. If no
+acknowledgement arrives, the station tries again.
+
+With a station controller, you must answer y for each send of your own. If
+no acknowledgement arrives, the station shows UNACKED. It does not
+automatically try again. To send the message again, put it back in the
+queue.
+
+CAUTION
+Press x to request cancellation before transmission or after transfer to
+the station controller. Even after you cancel, the controller may still key
+the radio. Check the log before you use a to send again.
+
+Press a to retry a failed message. If the station controller has the
+message, wait for its result. Do not retry it during this time.
+
+Held messages wait for a link to the destination station, a net slot or the
+end of EMCON. Parts for retransmission wait for a net slot.
+
+Arrived? shows three separate message fields.
+
+Frame ACK gives the link acknowledgement from the next station (STANAG 5066
+node to node). It shows yes, no if no acknowledgement came back, or -
+before this stage.
+
+Delivery shows what the core knows about delivery beyond that link. The
+values are Delivered, Queued for forwarding, Next hop receipted and
+Unconfirmed.
+
+Station receipt (QSL) gives the sender and time of the receipt from the far
+station (ACP 131). It shows - until a receipt arrives. A frame ACK is not a
+receipt. A receipt can arrive without a frame ACK.
+END

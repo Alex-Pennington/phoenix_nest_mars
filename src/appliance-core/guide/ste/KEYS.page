@@ -1,0 +1,33 @@
+; EN_SHA256 24e5231261f67a86126b0eb4920c0dd46e2a148cb506bb261c0584d9dd2aa289
+PAGE KEYS
+TITLE Cards, keymasters and key tapes
+KIND topic
+SCREENS KEYS
+SEE START MSG-SENDING FORM-KEYMASTER FORM-KEY_OPEN FORM-HANDOUT_LOAD
+BEGIN_TEXT
+Your public station card contains your call and fingerprint. You can give
+the card to anyone. Another station can verify your card by voice or in
+person. Read the fingerprint aloud or show it in person.
+
+A keymaster issues key tapes. You select the keymaster whose tapes you
+accept. Check the fingerprint of the keymaster by voice or in person. Then
+accept the keymaster. No bundle, handout or message can select a keymaster
+for you.
+
+"In use now" lists the keys that the station uses to send traffic now.
+"Keys held" lists all keys on the station. The station does not send with a
+key that appears only in "Keys held".
+
+Press L to load a tape. The station adds the keys to "Keys held". A key
+that is current today appears in "In use now" immediately.
+
+The keymaster seals a tape to your card. Only your station can open it. A
+long tape arrives over the air in numbered parts. The station keeps the
+parts until it has all of them. Use PARTS_ASK to request missing parts by
+number.
+
+When you issue and send a tape, each sealed copy waits in the Out Box. Each
+part of a long tape also waits there. You must answer y for each copy or
+part. Standing machine mode does not key a tape. Nothing goes on the air
+before you answer y.
+END

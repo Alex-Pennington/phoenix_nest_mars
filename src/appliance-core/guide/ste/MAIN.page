@@ -1,0 +1,43 @@
+; EN_SHA256 d955e3c29b4fff41c30af32274b6a7abd8fd21c38bb61d79dfdea12428de8ec8
+PAGE MAIN
+TITLE Main screen
+KIND screen
+SCREENS MAIN
+SEE START TRAINING EMCON
+BEGIN_TEXT
+The top line shows your call and the UTC clock. The help line is near the
+bottom. Below it, the status strip shows queued messages, transmissions,
+failures, link state, EMCON and sends in the last hour. The count includes
+keying events that the controller reports.
+
+Received lists recent messages and modem decodes. The line for a decode
+shows "no content check". No comparison with the original transmission
+occurred. Click the button for the decode to read it in Message View.
+
+On the new screens, the line also gives the time, waveform (for example
+110A), channel label and size. Click a Received row or use Up and Down to
+select it. On a decode, press Enter or double-click to open the details.
+
+The details show the modem, waveform, channel, service, radio and reception
+time. They include the byte count, whether the bytes are text and the
+content check. Press Enter in the details to open Message View. Press Esc
+to close the details. On a message, press Enter to open Message View
+directly.
+
+On the new screens, only the status strip shows the link. It shows "linked"
+with each connected station call or "no link". The station controller makes
+and answers calls. It supplies the link status.
+
+The Call panel shows the last station, which station called, the channel,
+the service, the end time and the reason the call ended. If there was no
+call, it shows "Last call: none". A new call shows as calling until it
+connects or fails.
+
+On the new screens, only the main screen has the screen rail. Each other
+screen shows its code before its name in the title bar. Its action bar ends
+with q Start. Press q to return here.
+
+The main menu includes training and forms for setup, cards, keymasters,
+channels, schedules, tapes and bundles. Getting started (START) gives the
+first steps in sequence.
+END

@@ -1,0 +1,15 @@
+; EN_SHA256 3d8c97ec30ed725789c61014fb1c6f91cf381df1a96302f8f46a54354679da9e
+PAGE MSG-SEARCH
+TITLE Search
+KIND screen
+SCREENS MSG-SEARCH
+SEE MSG-INBOX MSG-VIEW
+BEGIN_TEXT
+Search by sender, serial number, date-time group (DTG), recipient or
+message type. The % symbol matches any text. For example, 18% finds all
+DTGs that start with 18.
+
+You can enter a filter on the advanced line. For example,
+  sender = NCS-A AND (prec = P OR prec = O)
+The line below the results shows the active filter.
+END

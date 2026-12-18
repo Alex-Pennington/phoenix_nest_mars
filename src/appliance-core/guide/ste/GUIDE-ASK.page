@@ -1,0 +1,46 @@
+; EN_SHA256 75beb67732a9f2f023e2bb350c48fe11bf5335320aa1a3694a76048096d7777a
+PAGE GUIDE-ASK
+TITLE Ask for help
+KIND topic
+SCREENS GUIDE-ASK
+SEE MAIN START TRAINING
+BEGIN_TEXT
+Press ? or F1 on any screen. Press Left to go to the previous topic. From
+the first topic, Left opens Ask, the last topic in GUIDE.
+
+Type your question. Press Enter. The box shows waiting. The answer can take
+some minutes.
+
+A help agent reads the station program code and the guide pages to answer
+you. It never operates the station. It sends nothing, keys nothing and
+changes nothing.
+
+The agent sees screen titles, labels, key hints and the IDs of screen
+parts. It never sees message text, keys, recordings, frequencies or calls.
+
+If your question is unclear, the answer gives numbered options. Press a
+number from 1 to 9 to select an option. You can also type a new question.
+
+Outside the box, press Enter to return to the box in the same conversation.
+Press N to start a new conversation. When you exit GUIDE, the station does
+not keep the conversation.
+
+If the answer identifies parts of the previous screen, press Esc to return
+to that screen. Outlines and numbers identify those parts. Press Esc again
+to remove the outlines and numbers.
+
+"Help cannot be reached from this station now" means the station has no
+network or the help service is unavailable. Try again later.
+
+"Help cannot answer this question" means the agent refused the question.
+Use different words to ask the question.
+
+In training, Ask still reads data about the real station. It does not see
+your practice traffic.
+END
+BEGIN_EXAMPLE
+You want to mark a message as processed in the In Box. Press ?. From the
+first topic, press Left to open Ask. Type "how do I mark a message
+processed". Press Enter. When you get the answer, press Esc to return to
+the In Box. An outline and a number identify the part in the answer.
+END

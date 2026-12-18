@@ -1,0 +1,15 @@
+; EN_SHA256 abbefc897cd972251599eb0b629e79c112da8ec0d3924d6cb7029798c75fc28f
+PAGE FORMS
+TITLE Forms and templates
+KIND screen
+SCREENS FORMS
+SEE GW-FORM-EDIT KEYS FIRST-RUN
+BEGIN_TEXT
+In Station setup, use Up and Down to select a form. Press Enter to complete
+the form. First start has a separate screen.
+
+To change the template, press E. Edit the text. Press Ctrl+Enter to check
+the change. To close the editor, press Esc.
+
+Read the question. Press y only if you want the change.
+END

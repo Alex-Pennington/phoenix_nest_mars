@@ -1,0 +1,19 @@
+; EN_SHA256 22f149dc901664aefc9ccd89676278d5c12fd1365ef0b152b3e14867edf20cd3
+; gale-web: this station.
+PAGE GW-STATION
+TITLE This station
+KIND screen
+SCREENS GW-STATION STATION
+SEE KEYS GW-BOOK START
+BEGIN_TEXT
+This screen shows your station call, fingerprint and the card that contains
+them. Read the fingerprint to your keymaster by voice or show it in person.
+The keymaster uses the fingerprint to verify that the card is yours.
+
+Some services key the radio with their own calls. Set the calls that this
+station answers for each such service here. Each service keeps its calls in
+a separate file. Services never share calls.
+
+Practice (training) checks the calls you enter. It never changes them. The
+calls belong to the entire unit.
+END

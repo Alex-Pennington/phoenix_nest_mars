@@ -1,0 +1,19 @@
+; EN_SHA256 69480bd255ab08a0a716bad8b3f2381528415faaaed406cae1ef6b155be5b547
+PAGE FKEYS
+TITLE Function keys
+KIND topic
+SCREENS FKEYS
+SEE HELP GUIDE EMCON
+BEGIN_TEXT
+The key bar shows the function keys for the current layer. Some keys
+operate only in Station setup. To use these keys from Operate, first press
+F8.
+
+In Station setup, F4 opens Pending.
+In Station setup, F6 opens Search.
+In Station setup, F7 opens Activity.
+In Station setup, F9 opens routing rules.
+
+You can use F1 and F12 at first start. Function keys have no effect during
+a confirmation question.
+END

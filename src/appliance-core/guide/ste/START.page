@@ -1,0 +1,43 @@
+; EN_SHA256 5b10f3f5053fc94566ce91f543952e60dd43a302da24b12b290f2558a5b0d208
+; The first-start walkthrough. guide_start adds the steps, done or not,
+; from what the station holds.
+PAGE START
+TITLE Getting started
+KIND start
+SCREENS START
+SEE MAIN TRAINING KEYS
+BEGIN_TEXT
+You can send and receive traffic without a shell or a settings file. Use
+forms to enter all data. Press ? on any screen to see its guide page.
+
+These seven steps take a new station to its first message. The station
+marks each step when it detects completion. You can stop and continue
+later.
+
+ 1. Enter your station call.
+ 2. Show your card to your keymaster.
+ 3. Select the keymaster whose authority you accept.
+ 4. Enter your channels.
+ 5. Check when your nets meet.
+ 6. Load your key tape.
+ 7. Send your first message.
+
+Only you can select your keymaster. The station, a bundle or a handout
+cannot make this selection for you.
+
+For practice, set training to on. The station loads sample traffic into a
+separate practice store. You can try each screen. No training action causes
+a radio transmission. Practice traffic stays separate from real traffic.
+END
+BEGIN_EXAMPLE
+After an outage, a member opens a sealed unit. The unit requests the call
+(step 1).
+
+At the rally point, net control reads its fingerprint aloud. The member
+checks the fingerprint and accepts net control as keymaster (steps 2 and
+3).
+
+The startup bundle from net control supplies channels and schedules (steps
+4 and 5). The sealed tape arrives over the air (step 6). The member sends a
+check-in (step 7).
+END

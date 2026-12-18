@@ -1,0 +1,17 @@
+; EN_SHA256 f1947258c11dc669673e34f44c1e1033ee75f26759a521e214ed7db8fa0c5e34
+PAGE CHAT
+TITLE Chat
+KIND screen
+SCREENS CHAT
+SEE CONFIRM MSG-OUTBOX MAIN
+BEGIN_TEXT
+Use Chat to send one line to one station. You must have a plain link to
+that station. Enter the destination. Check for the plain link notice.
+
+If the list shows more than one service, select a service. Type one line of
+printable ASCII text. Press Ctrl+Enter. Check the destination and the text.
+Then press y.
+
+The list shows recent messages that you sent and received. Each line gives
+the station, service and text.
+END

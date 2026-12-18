@@ -1,0 +1,50 @@
+; EN_SHA256 a7564b674d714765cfe0b2e8c803230214fb06fc5b7399ed8cf19db06151f8c3
+; gale-web: the channel plan, by label, beside the channel table of record.
+PAGE GW-CHANNELS
+TITLE Channels
+KIND screen
+SCREENS GW-CHANNELS CHANNELS
+SEE GW-SCHEDULE RADIO TUNER
+BEGIN_TEXT
+This screen shows each channel by its plan label (designator). It also
+shows the usual label, service, use and tuner ports. The station controller
+keeps frequencies in its channel table of record. This unit keeps only
+channel labels. No screen shows a frequency.
+
+Each channel has one service. A net, a schedule and a send use the service
+of their channel. A message can use only a channel of its own service.
+
+The screen also shows the table of record. For each channel in the table,
+you can read the mode, for example USB. This unit never sets the mode.
+
+Rows that the unit has not loaded follow the plan. They show "not loaded".
+If the unit cannot accept a label as a designator, the row stays "not
+loaded".
+
+The line above the list gives the time of the last table read. If the table
+does not show, the line gives the reason. There is no table of record or
+the controller did not answer.
+
+Press r to reload. The controller reads the table again. The unit updates
+its labels. If the table gives a different service for a channel, the unit
+uses that service. The unit keeps and identifies channels that it loaded
+from the table but that the table no longer contains.
+
+The unit rejects a reload if a claim on the radio is active or a send is
+pending. It also rejects a reload if it rejects a table file. In these
+conditions, nothing changes. A reload never keys the radio or sends
+traffic. Training prevents a reload because the table belongs to the real
+station.
+
+A channel in the table keeps the service in the table. You cannot remove
+the channel manually. It leaves with the table. You can change its label,
+use and tuner ports here.
+
+Nets, schedules and the tuner use channel labels. When you set the radio to
+a channel through the tuner, nets on that channel accept check-ins from
+stations that the radio hears on that channel.
+
+The channel plan on this unit supplies the labels. For a channel without a
+label, the screen shows the scan plan position. For example, W1C2 means
+window 1, channel 2.
+END

@@ -1,0 +1,31 @@
+; EN_SHA256 7c535630a57c8ec56afe26212064ba638fdeeef76f6a7106972bc87bef75c0ab
+PAGE HEALTH
+TITLE Station health
+KIND screen
+SCREENS HEALTH
+SEE RADIO START
+BEGIN_TEXT
+This screen shows the status of the radio system.
+
+Clock
+The screen identifies the time source. WWV is the best source. The unit
+receives WWV and sets the clock from it. A reading more than 8 hours old
+shows as stale. GPS is the next choice if the unit has a GPS receiver. "Not
+set" means the computer clock supplies the time. That time can be
+incorrect.
+
+Health check
+The unit checks itself every few minutes and lists problems. The engine is
+the decoder. It should have a connection to the radio. The scanner log
+shows if the scanner operates and if decoding occurs on the engine or on
+this unit. It also gives the number of radio overloads from strong signals
+nearby and the number of restarts.
+
+Radio
+If the unit cannot find a radio, the screen gives the reason.
+
+Data store
+The unit first stores all received data on its own data drive. If the drive
+is not mounted, all screens show a notice. In this condition, the screens
+do not show the stored data.
+END

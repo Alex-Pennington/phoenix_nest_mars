@@ -1,0 +1,21 @@
+; EN_SHA256 8be5a6620b5a467b9de1f7da72260a0c59cb7518aed67886a87e65f76bc154b0
+PAGE NET
+TITLE Nets and check-ins
+KIND screen
+SCREENS NET
+SEE GW-SCHEDULE DUTY CONFIRM
+BEGIN_TEXT
+To use the schedule, press s. Select a slot with Up or Down. Press Enter to
+check the net.
+
+To open a net manually, press a in the net list. Enter the name. Enter the
+roster with commas between stations. Press Ctrl+Enter.
+
+Use Up and Down to select an open net. Press i. Enter the station and its
+traffic count. Press Ctrl+Enter to check the check-in. Use j and k to
+select a station for check-out.
+
+A call-up requires a service. Check the question before you send. Both
+call-ups go to all stations. The lower-case c requests check-in only from
+the missing stations.
+END

@@ -1,0 +1,20 @@
+; EN_SHA256 0b4eb210ac4a2157cb405e92a27bd778aabbd28fe4c300e113ca66f95438a71e
+PAGE CAPTURES
+TITLE Recordings
+KIND screen
+SCREENS CAPTURES
+SEE RADIO CALLS
+BEGIN_TEXT
+The list shows the most recent recording first. Each entry gives the time,
+duration, channel and reason for the recording. A call, a data burst, a
+scheduled net or your command can start a recording. The entry shows if a
+modem decoded data.
+
+An open recording is still in progress. The In Box shows UNVERIFIED for
+messages that a modem decoded from recordings. These messages passed the
+modem quality check. No comparison with the original transmission occurred.
+
+The station keeps recordings in its data store. Select a closed recording.
+If audio is available, press A to play the recording through the kiosk
+audio output.
+END

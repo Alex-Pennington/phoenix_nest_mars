@@ -1,0 +1,23 @@
+; EN_SHA256 74758c991fe98634bc8b7d98482e8f070321af4f27bef71eeed85e54c48d68e4
+PAGE CALLS
+TITLE Calls heard
+KIND screen
+SCREENS CALLS
+SEE RADIO HEARD
+BEGIN_TEXT
+The list shows all ALE transmissions that the radio decoded. The most
+recent transmission is first. Each entry shows the time, channel, caller,
+destination, transmission type and signal quality. A higher SINAD value in
+dB indicates a cleaner signal.
+
+A sounding announces a station without a specific destination. A call
+identifies the destination station. A call-end closes a link. The list
+shows short messages (AMD) with the call that contains them.
+
+If the radio received a call to your address in the last minute, INCOMING
+shows at the top. The station includes your address in own_address.txt. Do
+not enter it here.
+
+The lost samples mark identifies words that the radio decoded across a gap
+in reception. These calls can be incomplete.
+END

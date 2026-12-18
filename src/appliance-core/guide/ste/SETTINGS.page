@@ -1,0 +1,25 @@
+; EN_SHA256 5c9c6ceda54a6d4bbf6f86037aea9a19e07caeb8a7a90618390af0b6ecb13a98
+PAGE SETTINGS
+TITLE Settings
+KIND screen
+SCREENS SETTINGS
+SEE EMCON KEYS GW-SCHEDULE GW-CHANNELS GW-BOOK GW-STEPS START
+BEGIN_TEXT
+Radio silence and ALE answers come first for quick access. Press e to set
+radio silence (EMCON) to on or off. Press a to set ALE answers to on or
+off. Each action requires confirmation first.
+
+The screen then lists the services of this station. One table shows the
+settings in the order from the core.
+
+To find a setting, press /. Type part of the label. Press Enter or Esc to
+exit the box. The text stays in the box. Clear the box to see all settings
+again.
+
+You can change settings here. The selected row shows when a change takes
+effect, immediately or at the next start. The station rejects a change to a
+row with the locked mark. Press Enter to see the reason. Press r to remove
+your value and restore the default.
+
+DETAILS has a read-only table that shows what the unit includes.
+END

@@ -1,0 +1,45 @@
+; EN_SHA256 b669cce706123cd74ba58012f16db4f050cdd385a0fc864e36e8b8b0601390f9
+; gale-web: the station's steps (bench, dummy load, PTT line, first on air).
+PAGE GW-STEPS
+TITLE Station steps
+KIND screen
+SCREENS GW-STEPS STEPS
+SEE GW-CHANNELS RADIO EMCON
+BEGIN_TEXT
+A new transmitter has four steps. Do the steps in the sequence below. The
+screen shows the status from the station controller for each step. It shows
+completion, the reason for an incomplete step, the age and the next step.
+For a step on hold, it shows the service, channel and remaining seconds. No
+screen shows a frequency or a call.
+
+Open the step. The controller checks all its conditions and asks a
+question. Type the specified answer. Then press y. Complete both parts on
+the same screen before the question expires (120 s maximum). Until then,
+the controller does not key the radio or write data.
+
+1. Dummy load. Type DUMMY LOAD to confirm that the radio now feeds a dummy
+load.
+2. Bench. Type y. The radio transmits a tone into the dummy load for 5 s.
+3. PTT line. Type IT KEYED to confirm that the bench test switched the
+radio to transmit and back.
+4. First on air. Type ON AIR. The radio transmits on air for the first
+time.
+
+CAUTION
+Bench and First on air key the radio on the service and channel on the
+screen. The controller claims and tunes the radio for these steps. You get
+the result when transmission stops. The other two steps do not key the
+radio. Under EMCON, no step keys the radio.
+
+If the answer is incorrect, the controller rejects it. It does not key the
+radio or write data. Open the step again. If you exit the screen or answer
+No, the controller cancels the step and releases the radio.
+
+The dummy load step applies to one bench session for a maximum of one hour.
+It applies only on the same day. Repeat the step to renew it.
+
+No schedule or automatic mode can do a step. If the radio keys itself
+without a keying service, the screen gives a reason for each step. The
+station does no steps in this condition. Training permits no steps because
+the radio belongs to the real station.
+END

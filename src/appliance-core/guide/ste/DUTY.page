@@ -1,0 +1,16 @@
+; EN_SHA256 a3b3d7910549f56783ca801ef12dcb936f86d951bfcba08987382e6b18e5f44a
+PAGE DUTY
+TITLE Duty and station log
+KIND screen
+SCREENS DUTY
+SEE NET MONTHLY CONFIRM
+BEGIN_TEXT
+Check the name of the operator on duty and the start time of the shift. If
+there is a turnover note, read the last note. The log uses UTC.
+
+If no operator is on duty, press o. Enter the operator name. At the end of
+your shift, press f to leave a note for the next operator.
+
+To add a log entry, press a. Select the entry type. Type the text. Press
+Ctrl+Enter to check the entry. Press Esc to close the box.
+END

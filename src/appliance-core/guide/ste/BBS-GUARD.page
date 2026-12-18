@@ -1,0 +1,12 @@
+; EN_SHA256 4c88aaeee9432295928d01884c7eb82a44dcd0690b3cf813452ca44451b220cd
+PAGE BBS-GUARD
+TITLE Guard list and aliases
+KIND screen
+SCREENS BBS-GUARD
+SEE BBS-SETUP BBS-ROUTES
+BEGIN_TEXT
+The guard list shows calls and routing indicators. Your station must
+deliver traffic for these calls and routing indicators.
+
+The alias map gives the member stations for a collective routing indicator.
+END

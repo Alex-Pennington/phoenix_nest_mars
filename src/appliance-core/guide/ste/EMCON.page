@@ -1,0 +1,15 @@
+; EN_SHA256 4154fe574f8d16a7b027327e60ac2e4f64a6a66748f4da58bf9cf4a7f9257aad
+PAGE EMCON
+TITLE EMCON: radio silence
+KIND topic
+SCREENS EMCON
+SEE MSG-OUTBOX RESENDS
+BEGIN_TEXT
+EMCON stops all transmissions from this station. The station keeps all
+messages. Queued messages stay in the queue. Held messages stay on hold.
+Reception continues as usual.
+
+While EMCON is on, the station rejects all requests to send immediately.
+When you set EMCON to off, the station sends queued messages in precedence
+order.
+END

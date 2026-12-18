@@ -1,0 +1,14 @@
+; EN_SHA256 661dc4523eb0b5c76365d56b62b3e0d95df52361fd20f181dd3ef10a7d5cde19
+PAGE HELP
+TITLE Keys and states
+KIND screen
+SCREENS HELP
+SEE FKEYS GUIDE MAIN
+BEGIN_TEXT
+Press Shift+F1 to find a key. Look below the screen name. The list shows
+the actions available on that screen when you opened the list.
+
+Other tables show common keys, function keys for this layer and letters for
+the start screen. Use the list of states to find a state word from the
+title bar.
+END

@@ -1,0 +1,14 @@
+; EN_SHA256 0abceb054bd90189ab695b2b849ddd63a988f2037911386067704867499e32cd
+PAGE DETAILS
+TITLE Details
+KIND screen
+SCREENS DETAILS
+SEE HEALTH CALLS HEARD SETTINGS START
+BEGIN_TEXT
+This screen shows the scanner clock, GPS, health, most recent calls and
+stations with the best reception. You cannot make changes here.
+
+The last table shows what the unit includes and the status of each data
+source. If the core supplies no data for an entry, the row shows this. To
+change a setting, go to SETTINGS.
+END

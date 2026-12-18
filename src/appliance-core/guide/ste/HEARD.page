@@ -1,0 +1,24 @@
+; EN_SHA256 e23f3792cd455095a5f74700b642c98b2c4bdb791b6274d5c9a69837f221bea6
+PAGE HEARD
+TITLE Stations heard
+KIND screen
+SCREENS HEARD
+SEE CALLS RADIO
+BEGIN_TEXT
+The list shows all stations from which the radio received calls or
+soundings. The station with the most recent reception is first.
+
+Each entry gives the last reception time and channel. It gives reception
+counts for the last day and for all time. It also gives the number of
+channels and the best SINAD in dB. A higher value indicates a cleaner
+signal. A good recent SINAD indicates that a call to that station on that
+channel will probably succeed now.
+
+A star and a name identify a favourite. Favourites with no reception
+history are at the end. The unit includes the list in favourites.txt. You
+do not enter it here.
+
+If the unit keeps a link quality database, the data comes from that
+database. Otherwise, the data comes from recent calls. The screen
+identifies the source.
+END

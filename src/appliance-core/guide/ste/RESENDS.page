@@ -1,0 +1,24 @@
+; EN_SHA256 ad1a70ab7f3fd887a5efccfe4e5a232e96b2df8db1a00f6f13ac8c29733e1bb7
+PAGE RESENDS
+TITLE Resends: missing parts other stations asked for
+KIND screen
+SCREENS RESENDS
+SEE FORM-PARTS_ASK FORM-PARTS_QUEUE FORM-PARTS_REPEAT EMCON MSG-VIEW
+BEGIN_TEXT
+The station sends long key tapes and bundles in numbered parts. Members use
+PARTS_ASK to request missing parts by number. Each row shows one request.
+
+The station combines requests. If several members need the same part, the
+station sends it once to the entire net. If only one member needs a part,
+the station sends it to that member. One transmission can answer many
+requests. After transmission, each row for those parts shows SENT.
+
+WAIT means the station can send now. HELD-EMCON waits for the end of EMCON.
+HELD-NET waits for the next net slot. Repeat requests can go with the other
+items in the queue.
+END
+BEGIN_EXAMPLE
+Twenty members request parts of the tape and bundle from last night. The
+station combines the requests into 7 sends. Press A. The screen shows "7
+sends. Send? y".
+END

@@ -1,0 +1,42 @@
+; EN_SHA256 53f3cca83f2ddb69203352b08e28f6810aac0bed5f5f8c2033e568ec03f4ac67
+PAGE TUNER
+TITLE The antenna tuner
+KIND topic
+SCREENS TUNER
+SEE FORM-CHANNEL EMCON
+BEGIN_TEXT
+The LDG tuner has two antenna ports, 1 and 2. On the CHANNEL form, each
+channel specifies a receive port (RX antenna) and a transmit port (TX
+antenna). If you specify no ports, the channel uses port 1 for both.
+
+You can use one port for both functions. You can also receive on a quiet
+antenna and transmit on the other antenna.
+
+The tuner never switches ports with RF on. When you change channels, the
+tuner selects the RX port for the new channel. It recalls the tuner memory
+for that channel.
+
+Before each transmission, the tuner selects the TX port with RF off. The
+radio keys only after the tuner confirms the TX port. After transmission,
+the tuner waits until the radio stops keying and the keying program stops.
+Then it returns to the RX port. If the switch fails, the receiver can stay
+on the TX antenna. The log reports this condition.
+
+CAUTION
+A tune transmits a steady carrier of 25 W or less on the TX port. The tuner
+tunes the antenna and stores the result in the channel memory. The unit
+limits power to 25 W. The tuner rejects higher power. You must answer Y for
+each tune.
+
+A tune is a transmission. The station currently restricts transmission to
+recorded files. It rejects a tune while this restriction applies. EMCON
+also prevents a tune.
+
+Only CAT or the radio PTT line can key the radio. The station never uses
+VOX.
+
+Without a tuner connection, the unit sends as it does without a tuner. If
+the station has no tuner, the rail has no TUNER screen. Press l to open the
+screen. It shows "no tuner is fitted" and has no action keys. This is
+normal for this configuration.
+END

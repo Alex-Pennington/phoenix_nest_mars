@@ -1,0 +1,18 @@
+; EN_SHA256 534bc093051f031fefb5e047ec2c07ba16fb30b277c1451ad33a2c99c3b1a225
+PAGE GUIDE
+TITLE Use the guide
+KIND screen
+SCREENS GUIDE
+SEE GUIDE-ASK CISA-FOG START HELP
+BEGIN_TEXT
+For help with this screen, press F1 or ?. At first start, the guide shows
+the first steps.
+
+Select All pages to find a screen, topic, form or message type. Use Up and
+Down to select a row. Press Enter. Use Page Up and Page Down to read a long
+page.
+
+In Station setup, press E to edit a page that permits changes. Press
+Ctrl+Enter to check the change. To close the editor, press Esc. On the
+page, press R. The guide asks if you want to restore the built-in text.
+END

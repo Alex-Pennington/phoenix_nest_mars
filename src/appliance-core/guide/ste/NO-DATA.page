@@ -1,0 +1,17 @@
+; EN_SHA256 cb94a52a344efc933ea8b01a66526a426fb9a8d056095d3b595b09f758e58782
+PAGE NO-DATA
+TITLE Radio store unavailable
+KIND screen
+SCREENS NO-DATA
+SEE RADIO HEALTH MSG-INBOX
+BEGIN_TEXT
+If the radio store drive is unavailable, this notice can open from the
+start screen. Read the reason above the UTC clock.
+
+The radio cannot write recordings, decodes or log entries to the drive.
+Radio screens can show data different from the stored data. You can still
+use messages.
+
+Press Enter to continue. This closes the notice. It does not restore the
+drive.
+END
