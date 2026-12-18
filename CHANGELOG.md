@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed QTextToSpeech dependency (unused)
 
 ### Fixed
+- appliance-core: `identity_get` and `word_feed` list own addresses in identity file order, with the send address first.
 - appliance-core: Record matching receipts that arrive before the controller confirms ARQ delivery.
 - appliance-core logs UNVERIFIED decodes at storage time, naming the capture waveform and mode when known and pointing to the reception event for live bursts (greybeard-ale #233).
 - appliance-core retains MELPe voice profiles when the station controller reports 600H, 1200H, or 2400V preamble modes.
