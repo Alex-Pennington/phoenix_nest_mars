@@ -1,5 +1,14 @@
 # Phoenix Nest MARS
 
+> **Archived. This repository is read-only.** Work continues in **[mARScom](https://github.com/Alex-Pennington/mARScom)**, the project index.
+> Its code now lives in these repos:
+> - [mARScom-network](https://github.com/Alex-Pennington/mARScom-network): HFNC, routing, queue, precedence, retries, receipts and the SIS clients
+> - [mARScom-apps](https://github.com/Alex-Pennington/mARScom-apps): sessions, ACP, messages and files, BBS, forms, voice, storage and the API host
+> - [mARScom-web](https://github.com/Alex-Pennington/mARScom-web): the operator terminal and the browser client
+>
+> The legacy Communications Processor, SMLinux and propagation code stays here until it is moved separately.
+> Report problems in the [mARScom issues](https://github.com/Alex-Pennington/mARScom/issues).
+
 Open-source HF digital communications software for Military Auxiliary Radio System (MARS) operations.
 
 ## Project Status
